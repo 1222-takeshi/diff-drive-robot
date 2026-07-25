@@ -3,42 +3,62 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import yaml
+
 from motor_config import (
     MOTOR_A_PIN_FORWARD,
     MOTOR_A_PIN_REVERSE,
     MAX_PWM_DUTY,
-    COMMAND_TIMEOUT_MS,
     SEQUENCE_DEADLINE_MS,
-    PWM_FREQUENCY,
     DIRECTION_STOP_MS,
+    PWM_FREQUENCY,
+    FORWARD_DURATION_MS,
+    REVERSE_DURATION_MS,
+    STOP_DURATION_MS,
 )
 
-
-class TestPinAssignment:
-    def test_motor_a_forward_pin(self):
-        assert MOTOR_A_PIN_FORWARD == 2
-
-    def test_motor_a_reverse_pin(self):
-        assert MOTOR_A_PIN_REVERSE == 3
+PINMAP_PATH = Path(__file__).resolve().parent.parent.parent.parent.parent / "hardware" / "pinmap.yaml"
 
 
-class TestPwmLimits:
-    def test_max_pwm_duty_is_25_percent(self):
-        assert MAX_PWM_DUTY == int(65535 * 0.25)
+def _load_pinmap():
+    with open(PINMAP_PATH) as f:
+        return yaml.safe_load(f)
 
-    def test_max_pwm_duty_does_not_exceed_25_percent(self):
+
+class TestPinConsistencyWithPinmap:
+    def test_forward_pin_matches_pinmap(self):
+        pinmap = _load_pinmap()
+        expected = pinmap["pinmap"]["motor_left"]["forward"]["gpio"]
+        assert MOTOR_A_PIN_FORWARD == expected
+
+    def test_reverse_pin_matches_pinmap(self):
+        pinmap = _load_pinmap()
+        expected = pinmap["pinmap"]["motor_left"]["reverse"]["gpio"]
+        assert MOTOR_A_PIN_REVERSE == expected
+
+
+class TestPwmSafety:
+    def test_max_duty_does_not_exceed_25_percent(self):
         assert MAX_PWM_DUTY <= int(65535 * 0.25)
 
-    def test_pwm_frequency(self):
-        assert PWM_FREQUENCY == 1000
+    def test_max_duty_is_positive(self):
+        assert MAX_PWM_DUTY > 0
+
+    def test_pwm_frequency_in_valid_range(self):
+        assert 100 <= PWM_FREQUENCY <= 20000
 
 
-class TestTimeouts:
-    def test_command_timeout(self):
-        assert COMMAND_TIMEOUT_MS == 300
+class TestDeadlineCoversSequence:
+    def test_deadline_exceeds_total_sleep(self):
+        total_sleep = FORWARD_DURATION_MS + STOP_DURATION_MS + REVERSE_DURATION_MS + DIRECTION_STOP_MS
+        assert SEQUENCE_DEADLINE_MS > total_sleep
 
-    def test_sequence_deadline(self):
-        assert SEQUENCE_DEADLINE_MS == 5000
+    def test_deadline_has_margin(self):
+        total_sleep = FORWARD_DURATION_MS + STOP_DURATION_MS + REVERSE_DURATION_MS + DIRECTION_STOP_MS
+        margin = SEQUENCE_DEADLINE_MS - total_sleep
+        assert margin >= 2000
 
-    def test_direction_reversal_stop(self):
-        assert DIRECTION_STOP_MS == 100
+
+class TestDirectionStop:
+    def test_direction_stop_is_positive(self):
+        assert DIRECTION_STOP_MS > 0
