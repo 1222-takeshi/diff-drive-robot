@@ -39,7 +39,7 @@ class TestPinConsistencyWithPinmap:
 
 class TestPwmSafety:
     def test_max_duty_does_not_exceed_25_percent(self):
-        assert MAX_PWM_DUTY <= int(65535 * 0.25)
+        assert MAX_PWM_DUTY <= 16383
 
     def test_max_duty_is_positive(self):
         assert MAX_PWM_DUTY > 0

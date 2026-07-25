@@ -28,10 +28,6 @@ def _all_stop(pwm_fwd, pwm_rev):
     pwm_rev.duty_u16(0)
 
 
-def _brake(pwm_fwd, pwm_rev):
-    pwm_fwd.duty_u16(65535)
-    pwm_rev.duty_u16(65535)
-
 
 def _drive_forward(pwm_fwd, pwm_rev):
     pwm_rev.duty_u16(0)
@@ -94,14 +90,13 @@ def run():
     except TimeoutError as e:
         print(f"[ABORT] {e}")
     finally:
-        if pwm_fwd is not None and pwm_rev is not None:
-            _brake(pwm_fwd, pwm_rev)
-            _all_stop(pwm_fwd, pwm_rev)
-            pwm_fwd.deinit()
-            pwm_rev.deinit()
+        for pwm in (pwm_fwd, pwm_rev):
+            if pwm is not None:
+                pwm.duty_u16(0)
+                pwm.deinit()
         pin_fwd.value(0)
         pin_rev.value(0)
-        print("[SAFETY] Brake + PWM deinit + GPIO LOW applied.")
+        print("[SAFETY] PWM deinit + GPIO LOW applied.")
 
 
 if __name__ == "__main__":
