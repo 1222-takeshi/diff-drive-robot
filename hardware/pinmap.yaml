@@ -5,13 +5,15 @@
 pinmap:
   motor_left:
     forward:
-      gpio: 2
-      physical_pin: 4
-      l9110s: A-1A
-    reverse:
       gpio: 3
       physical_pin: 5
       l9110s: A-1B
+      verified: 2026-07-25
+    reverse:
+      gpio: 2
+      physical_pin: 4
+      l9110s: A-1A
+      verified: 2026-07-25
 
   motor_right:
     forward:
@@ -30,6 +32,6 @@ pinmap:
     notes: Pico GND - L9110S GND - モーター電源マイナスを共通接続
 
 notes:
-  - 左右モーターは鏡向きのため、前進時の極性が逆になる可能性があります
-  - 極性は実機確認後に確定し、このファイルを更新してください
+  - 左モーター(Motor A)の極性は2026-07-25に実機確認済み（A-1B=正転、A-1A=逆転）
+  - 右モーター(Motor B)の極性は未確認（M0-03で実施）
   - PWM出力はGP2-GP5のいずれにも適用可能です
