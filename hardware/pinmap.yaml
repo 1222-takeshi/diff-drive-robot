@@ -24,7 +24,7 @@ pinmap:
       l9110s: B-1B
 
   ground:
-    gpio: null
+    gpio: null  # GND is not a GPIO
     physical_pin: 8
     l9110s: GND
     notes: Pico GND - L9110S GND - モーター電源マイナスを共通接続

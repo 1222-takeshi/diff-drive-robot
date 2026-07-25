@@ -52,17 +52,17 @@ wiring:
     notes: 3点を1箇所で共通接続（スターグラウンド推奨）
 
   forbidden_connections:
-    - l9110s/VCC → pico/3V3
+    - connection: l9110s/VCC → pico/3V3
       reason: モーター電源をPicoロジック電源に注入する危険
 
-    - motor_terminal → pico/GPIO
+    - connection: motor_terminal → pico/GPIO
       reason: モーター逆起電力でGPIO破損
 
-    - pico/3V3 → motor
+    - connection: pico/3V3 → motor
       reason: 電流不足・Pico破損
 
-    - motor_power/positive → pico (初期試験時)
+    - connection: motor_power/positive → pico (初期試験時)
       reason: 未確認電源のPicoへの注入防止
 
-    - unverified_external_power → pico (USB給電中)
+    - connection: unverified_external_power → pico (USB給電中)
       reason: 電源競合による破損防止
