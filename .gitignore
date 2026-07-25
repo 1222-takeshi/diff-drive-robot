@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# MicroPython / Pico
+*.uf2
+*.mpy
+
+# ROS 2
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+.env.*
+*.pem
+credentials/
+secrets.yaml
+settings.toml
+
+# Worktrees
+.claude/worktrees/
+
+# Build artifacts
+*.o
+*.elf
+*.hex
+*.bin

@@ -1,0 +1,40 @@
+# TASKS.md
+
+## 現在のタスク
+
+- [x] M0-01: 初期HW構成の文書化
+
+## Milestone 0: HW文書化 + スモークテスト
+
+- [x] M0-01: 初期HW構成の文書化
+- [ ] M0-02: Motor AのみのMicroPythonスモークテスト
+- [ ] M0-03: Motor BのみのMicroPythonスモークテスト
+- [ ] M0-04: 左右モーターの低速手動テスト
+
+## Milestone 1: Pico SDK モーター制御
+
+- [ ] Pico SDKの最小ビルド
+- [ ] L9110Sモーター制御
+- [ ] 指令タイムアウト
+- [ ] USBシリアルプロトコル
+
+## Milestone 2: ROS 2 ワークスペース
+
+- [ ] ROS 2ワークスペース構築
+- [ ] ddr_base_driver
+- [ ] URDF (ddr_description)
+- [ ] teleop
+- [ ] diagnostics
+
+## Milestone 3: センサー融合
+
+- [ ] エンコーダセンサー選定
+- [ ] 車輪速度制御
+- [ ] オドメトリ
+- [ ] BNO055 IMU
+
+## Milestone 4: SLAM + Nav2
+
+- [ ] YDLIDAR X4
+- [ ] SLAM Toolbox
+- [ ] Nav2
