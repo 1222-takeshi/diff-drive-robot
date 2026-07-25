@@ -94,8 +94,8 @@ def run():
             if pwm is not None:
                 pwm.duty_u16(0)
                 pwm.deinit()
-        pin_fwd.value(0)
-        pin_rev.value(0)
+        Pin(MOTOR_A_PIN_FORWARD, Pin.OUT, value=0)
+        Pin(MOTOR_A_PIN_REVERSE, Pin.OUT, value=0)
         print("[SAFETY] PWM deinit + GPIO LOW applied.")
 
 
