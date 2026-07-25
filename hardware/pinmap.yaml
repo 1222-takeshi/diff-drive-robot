@@ -17,13 +17,15 @@ pinmap:
 
   motor_right:
     forward:
-      gpio: 4
-      physical_pin: 6
-      l9110s: B-1A
-    reverse:
       gpio: 5
       physical_pin: 7
       l9110s: B-1B
+      verified: 2026-07-25
+    reverse:
+      gpio: 4
+      physical_pin: 6
+      l9110s: B-1A
+      verified: 2026-07-25
 
   ground:
     gpio: null  # GND is not a GPIO
@@ -33,5 +35,5 @@ pinmap:
 
 notes:
   - 左モーター(Motor A)の極性は2026-07-25に実機確認済み（A-1B=正転、A-1A=逆転）
-  - 右モーター(Motor B)の極性は未確認（M0-03で実施）
+  - 右モーター(Motor B)の極性は2026-07-25に実機確認済み（B-1B=正転、B-1A=逆転）
   - PWM出力はGP2-GP5のいずれにも適用可能です
