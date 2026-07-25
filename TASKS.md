@@ -2,14 +2,14 @@
 
 ## 現在のタスク
 
-- [x] M0-01: 初期HW構成の文書化
+- [ ] M1: Pico SDK モーター制御 + USBシリアルプロトコル
 
-## Milestone 0: HW文書化 + スモークテスト
+## Milestone 0: HW文書化 + スモークテスト (完了)
 
 - [x] M0-01: 初期HW構成の文書化
-- [ ] M0-02: Motor AのみのMicroPythonスモークテスト
-- [ ] M0-03: Motor BのみのMicroPythonスモークテスト
-- [ ] M0-04: 左右モーターの低速手動テスト
+- [x] M0-02: Motor AのみのMicroPythonスモークテスト
+- [x] M0-03: Motor BのみのMicroPythonスモークテスト
+- [x] M0-04: 左右モーターの低速手動テスト
 
 ## Milestone 1: Pico SDK モーター制御
 
