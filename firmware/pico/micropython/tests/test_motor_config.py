@@ -8,6 +8,8 @@ import yaml
 from motor_config import (
     MOTOR_A_PIN_FORWARD,
     MOTOR_A_PIN_REVERSE,
+    MOTOR_B_PIN_FORWARD,
+    MOTOR_B_PIN_REVERSE,
     MAX_PWM_DUTY,
     SEQUENCE_DEADLINE_MS,
     DIRECTION_STOP_MS,
@@ -26,15 +28,25 @@ def _load_pinmap():
 
 
 class TestPinConsistencyWithPinmap:
-    def test_forward_pin_matches_pinmap(self):
+    def test_motor_a_forward_pin_matches_pinmap(self):
         pinmap = _load_pinmap()
         expected = pinmap["pinmap"]["motor_left"]["forward"]["gpio"]
         assert MOTOR_A_PIN_FORWARD == expected
 
-    def test_reverse_pin_matches_pinmap(self):
+    def test_motor_a_reverse_pin_matches_pinmap(self):
         pinmap = _load_pinmap()
         expected = pinmap["pinmap"]["motor_left"]["reverse"]["gpio"]
         assert MOTOR_A_PIN_REVERSE == expected
+
+    def test_motor_b_forward_pin_matches_pinmap(self):
+        pinmap = _load_pinmap()
+        expected = pinmap["pinmap"]["motor_right"]["forward"]["gpio"]
+        assert MOTOR_B_PIN_FORWARD == expected
+
+    def test_motor_b_reverse_pin_matches_pinmap(self):
+        pinmap = _load_pinmap()
+        expected = pinmap["pinmap"]["motor_right"]["reverse"]["gpio"]
+        assert MOTOR_B_PIN_REVERSE == expected
 
 
 class TestPwmSafety:
