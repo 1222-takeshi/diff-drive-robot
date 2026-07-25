@@ -1,0 +1,79 @@
+power_budget:
+  domains:
+    logic:
+      name: Pico USB Power Domain
+      source: USB 5V
+      regulator: Pico onboard 3.3V LDO
+      consumers:
+        - rp2040
+        - gpio_logic
+      notes: PCまたはUSB電源から給電
+
+    motor:
+      name: Motor Power Domain
+      source: AA NiMH 4-cell battery pack
+      voltage_nominal: 4.8V
+      voltage_range: 4.0V-5.6V
+      consumers:
+        - left_motor
+        - right_motor
+      notes: >
+        L9110S VCCに直接接続。
+        L9110Sの逆極性保護はないため、電池の極性に注意。
+
+  common_ground:
+    description: ロジックGNDとモーターGNDを1点で共通接続
+    required: true
+
+  logic_level_compatibility:
+    pico_gpio_high: 3.3V
+    l9110s_input_threshold: 1.5V
+    compatible: true
+    notes: レベルシフタ不要
+
+  current:
+    pico_usb:
+      typical: unknown
+      max: unknown
+      notes: TODO - USB電流を測定する
+
+    motor_no_load:
+      value: unknown
+      notes: TODO - モーター単体で無負荷電流を測定する
+
+    motor_stall:
+      value: unknown
+      notes: TODO - 拘束電流を測定する（短時間のみ）
+
+    l9110s_limit:
+      max_per_channel: 800mA
+      notes: L9110Sの絶対最大定格。これを超えるモーターは使用不可。
+
+  future_measurements:
+    - item: モーター無負荷電流
+      method: モーター単体に定格電圧を印加し電流測定
+      blocks: 電源容量の確定
+
+    - item: モーター拘束電流
+      method: 車輪を固定し短時間(1秒以内)で電流測定
+      blocks: L9110S適合判断
+
+    - item: PWM25%時の実消費電流
+      method: スモークテスト時に測定
+      blocks: 電池寿命の推定
+
+  battery_candidates:
+    - name: 単3 NiMH 4本
+      nominal_voltage: 4.8V
+      status: first_choice
+      notes: 容量は使用する電池に依存
+
+    - name: 単3 アルカリ 3本
+      nominal_voltage: 4.5V
+      status: alternative
+      notes: 電圧低下が早い
+
+    - name: 単3 アルカリ 4本
+      nominal_voltage: 6.0V
+      status: forbidden_until_motor_rated
+      notes: モーター定格電圧確認まで使用禁止

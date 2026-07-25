@@ -1,0 +1,35 @@
+# GPIO Pin Assignment - Single Source of Truth
+# このファイルがGPIO割り当ての唯一の正です。
+# ファームウェア・ROS driverはこのファイルと整合している必要があります。
+
+pinmap:
+  motor_left:
+    forward:
+      gpio: 2
+      physical_pin: 4
+      l9110s: A-1A
+    reverse:
+      gpio: 3
+      physical_pin: 5
+      l9110s: A-1B
+
+  motor_right:
+    forward:
+      gpio: 4
+      physical_pin: 6
+      l9110s: B-1A
+    reverse:
+      gpio: 5
+      physical_pin: 7
+      l9110s: B-1B
+
+  ground:
+    gpio: null
+    physical_pin: 8
+    l9110s: GND
+    notes: Pico GND - L9110S GND - モーター電源マイナスを共通接続
+
+notes:
+  - 左右モーターは鏡向きのため、前進時の極性が逆になる可能性があります
+  - 極性は実機確認後に確定し、このファイルを更新してください
+  - PWM出力はGP2-GP5のいずれにも適用可能です

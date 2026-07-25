@@ -1,0 +1,104 @@
+bom:
+  - id: mcu-001
+    category: microcontroller
+    name: Raspberry Pi Pico
+    quantity: 1
+    status: confirmed
+    specifications:
+      mcu: RP2040
+      flash: 2MB
+      gpio_count: 26
+      logic_voltage: 3.3V
+    notes: USB給電で動作
+
+  - id: drv-001
+    category: motor_driver
+    name: L9110S Dual DC Motor Driver
+    quantity: 1
+    status: confirmed
+    specifications:
+      channels: 2
+      max_current_per_channel: 800mA
+      input_logic_threshold: 1.5V
+      supply_voltage_range: 2.5V-12V
+    notes: >
+      Pico 3.3V GPIOはL9110S入力しきい値(1.5V以上)を満たすため
+      レベルシフタ不要。逆極性保護なし。
+
+  - id: mot-001
+    category: motor
+    name: DC Gear Motor (Left)
+    quantity: 1
+    status: confirmed
+    specifications:
+      model: unknown
+      rated_voltage: unknown
+      no_load_current: unknown
+      stall_current: unknown
+      gear_ratio: unknown
+    notes: L9110S MOTOR Aに接続。正転方向は実機確認待ち。
+
+  - id: mot-002
+    category: motor
+    name: DC Gear Motor (Right)
+    quantity: 1
+    status: confirmed
+    specifications:
+      model: unknown
+      rated_voltage: unknown
+      no_load_current: unknown
+      stall_current: unknown
+      gear_ratio: unknown
+    notes: L9110S MOTOR Bに接続。鏡向きのため極性が逆の可能性あり。
+
+  - id: chassis-001
+    category: chassis
+    name: Avoidance Tracking Motor Smart Car Set
+    quantity: 1
+    status: confirmed
+    specifications:
+      drive_type: differential
+      wheel_count: 2
+      caster_count: 1
+    notes: AliExpress購入品
+
+  - id: wheel-001
+    category: wheel
+    name: Drive Wheel
+    quantity: 2
+    status: confirmed
+    specifications:
+      diameter: unknown
+      width: unknown
+    notes: 車輪径は実測待ち
+
+  - id: caster-001
+    category: caster
+    name: Caster Wheel
+    quantity: 1
+    status: confirmed
+    specifications: null
+    notes: null
+
+  - id: enc-001
+    category: encoder
+    name: Encoder Disc
+    quantity: 2
+    status: owned_no_sensor
+    specifications:
+      slit_count: unknown
+    notes: >
+      ディスクは車体に付属。読み取りセンサー（フォトインタラプタ等）は未所持。
+      TODO: スリット数を実測する。センサー選定はM3で実施。
+
+  - id: pwr-001
+    category: power
+    name: AA NiMH Battery Pack (4-cell)
+    quantity: 1
+    status: planned
+    specifications:
+      cells: 4
+      chemistry: NiMH
+      nominal_voltage: 4.8V
+      capacity: unknown
+    notes: モーター電源第一候補。容量は使用する電池に依存。

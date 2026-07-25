@@ -1,0 +1,68 @@
+wiring:
+  signal_connections:
+    - from: pico/GP2 (pin 4)
+      to: l9110s/A-1A
+      type: signal
+      function: left motor direction A
+
+    - from: pico/GP3 (pin 5)
+      to: l9110s/A-1B
+      type: signal
+      function: left motor direction B
+
+    - from: pico/GP4 (pin 6)
+      to: l9110s/B-1A
+      type: signal
+      function: right motor direction A
+
+    - from: pico/GP5 (pin 7)
+      to: l9110s/B-1B
+      type: signal
+      function: right motor direction B
+
+  motor_connections:
+    - from: l9110s/MOTOR_A
+      to: left_motor
+      notes: 左モーター。極性は実機確認待ち。
+
+    - from: l9110s/MOTOR_B
+      to: right_motor
+      notes: 右モーター。鏡向きのため極性が逆の可能性あり。
+
+  power_connections:
+    pico_power:
+      source: USB (PC or USB power supply)
+      voltage: 5V
+      notes: Pico内蔵レギュレータで3.3V生成
+
+    motor_power:
+      source: AA NiMH 4-cell battery pack
+      voltage_nominal: 4.8V
+      to: l9110s/VCC
+      notes: >
+        第一候補。単3アルカリ3本(4.5V)も候補。
+        単3アルカリ4本(6V)はモーター定格確認まで使用禁止。
+
+  ground:
+    type: common_ground
+    connections:
+      - pico/GND (pin 8)
+      - l9110s/GND
+      - motor_power/negative
+    notes: 3点を1箇所で共通接続（スターグラウンド推奨）
+
+  forbidden_connections:
+    - l9110s/VCC → pico/3V3
+      reason: モーター電源をPicoロジック電源に注入する危険
+
+    - motor_terminal → pico/GPIO
+      reason: モーター逆起電力でGPIO破損
+
+    - pico/3V3 → motor
+      reason: 電流不足・Pico破損
+
+    - motor_power/positive → pico (初期試験時)
+      reason: 未確認電源のPicoへの注入防止
+
+    - unverified_external_power → pico (USB給電中)
+      reason: 電源競合による破損防止
