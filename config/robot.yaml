@@ -3,7 +3,7 @@ robot:
   hardware_revision: rev-a0
 
 motion:
-  max_pwm_ratio: 0.25
+  max_pwm_ratio: 0.50
   command_timeout_ms: 300
   direction_reversal_stop_ms: 100
 
