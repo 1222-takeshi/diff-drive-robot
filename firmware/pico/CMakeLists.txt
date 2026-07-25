@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.13)
 
-set(PICO_SDK_PATH $ENV{HOME}/pico/pico-sdk)
+if(NOT DEFINED PICO_SDK_PATH)
+    if(DEFINED ENV{PICO_SDK_PATH})
+        set(PICO_SDK_PATH $ENV{PICO_SDK_PATH})
+    else()
+        set(PICO_SDK_PATH $ENV{HOME}/pico/pico-sdk)
+    endif()
+endif()
 include(${PICO_SDK_PATH}/pico_sdk_init.cmake)
 
 project(ddr_firmware C CXX ASM)
@@ -27,3 +33,11 @@ pico_enable_stdio_usb(ddr_firmware 1)
 pico_enable_stdio_uart(ddr_firmware 0)
 
 pico_add_extra_outputs(ddr_firmware)
+
+option(BUILD_TESTS "Build host-side unit tests" OFF)
+if(BUILD_TESTS)
+    enable_testing()
+    add_executable(test_protocol tests/test_protocol.cpp src/protocol.cpp)
+    target_include_directories(test_protocol PRIVATE src)
+    add_test(NAME protocol_tests COMMAND test_protocol)
+endif()

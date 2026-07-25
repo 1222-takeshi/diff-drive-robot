@@ -21,8 +21,9 @@ void Motor::init() {
     pwm_set_wrap(pwm_rev_, PWM_RANGE);
     pwm_set_chan_level(pwm_fwd_, pwm_gpio_to_channel(pin_fwd_), 0);
     pwm_set_chan_level(pwm_rev_, pwm_gpio_to_channel(pin_rev_), 0);
-    pwm_set_clkdiv_int_frac(pwm_fwd_, 125000000 / (PWM_FREQUENCY * (PWM_RANGE + 1)), 0);
-    pwm_set_clkdiv_int_frac(pwm_rev_, 125000000 / (PWM_FREQUENCY * (PWM_RANGE + 1)), 0);
+    // 125MHz / (1kHz * 65536) = 1.907 -> int=1, frac=232
+    pwm_set_clkdiv_int_frac(pwm_fwd_, 1, 232);
+    pwm_set_clkdiv_int_frac(pwm_rev_, 1, 232);
     pwm_set_enabled(pwm_fwd_, true);
     pwm_set_enabled(pwm_rev_, true);
 

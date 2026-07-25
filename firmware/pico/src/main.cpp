@@ -54,7 +54,4 @@ int main() {
             line_buf[line_pos++] = static_cast<char>(c);
         }
     }
-
-    drive.deinit();
-    return 0;
 }
