@@ -35,6 +35,9 @@ credentials/
 secrets.yaml
 settings.toml
 
+# Worktrees
+.claude/worktrees/
+
 # Build artifacts
 *.o
 *.elf
