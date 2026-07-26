@@ -76,9 +76,12 @@ class BaseDriverNode(Node):
                 self.ser = None
 
         if self.needs_stop_on_reconnect and (self.conn or self.ser):
-            self._raw_send(b'VEL 0 0\n')
+            try:
+                self._raw_send(b'VEL 0 0\n')
+                self.get_logger().info('Sent stop command after reconnect')
+            except (OSError, serial.SerialException):
+                self.get_logger().warn('Failed to send stop after reconnect')
             self.needs_stop_on_reconnect = False
-            self.get_logger().info('Sent stop command after reconnect')
 
     def _raw_send(self, data: bytes):
         if self.use_tcp and self.conn:
@@ -156,7 +159,7 @@ class BaseDriverNode(Node):
         self.y += v_linear * math.sin(self.theta) * dt
 
         odom = Odometry()
-        odom.header.stamp = now.to_msg() if (now := self.get_clock().now()) else None
+        odom.header.stamp = self.get_clock().now().to_msg()
         odom.header.frame_id = 'odom'
         odom.child_frame_id = 'base_link'
         odom.pose.pose.position.x = self.x
