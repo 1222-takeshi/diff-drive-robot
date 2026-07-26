@@ -9,7 +9,7 @@
 
   <depend>ddr_base_driver</depend>
   <depend>ddr_description</depend>
-  <depend>teleop_twist_keyboard</depend>
+  <exec_depend>launch_ros</exec_depend>
 
   <export>
     <build_type>ament_python</build_type>
