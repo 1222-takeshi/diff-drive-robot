@@ -1,0 +1,16 @@
+services:
+  ros2:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: ddr-ros2
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ../ros2_ws/src:/ros2_ws/src
+    environment:
+      - PICO_SERIAL_PORT=/dev/ttyPICO
+      - PICO_TCP_HOST=host.docker.internal
+      - PICO_TCP_PORT=9000
+    stdin_open: true
+    tty: true
