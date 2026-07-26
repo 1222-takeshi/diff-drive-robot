@@ -9,7 +9,6 @@ services:
     volumes:
       - ../ros2_ws/src:/ros2_ws/src
     environment:
-      - PICO_SERIAL_PORT=/dev/ttyPICO
       - PICO_TCP_HOST=host.docker.internal
       - PICO_TCP_PORT=9000
     stdin_open: true
