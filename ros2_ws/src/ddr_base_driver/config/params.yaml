@@ -1,0 +1,11 @@
+base_driver:
+  ros__parameters:
+    serial_port: "/dev/ttyACM0"
+    baud_rate: 115200
+    tcp_host: ""
+    tcp_port: 0
+    wheel_separation: 0.14
+    max_vel_value: 255
+    max_linear_speed: 0.3
+    command_rate_hz: 5.0
+    timeout_sec: 0.3
