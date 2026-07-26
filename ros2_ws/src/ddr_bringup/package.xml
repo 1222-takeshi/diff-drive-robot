@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>ddr_bringup</name>
+  <version>0.1.0</version>
+  <description>Bringup launch for differential drive robot</description>
+  <maintainer email="takeshimiura@users.noreply.github.com">takeshimiura</maintainer>
+  <license>MIT</license>
+
+  <depend>ddr_base_driver</depend>
+  <depend>ddr_description</depend>
+  <depend>teleop_twist_keyboard</depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
