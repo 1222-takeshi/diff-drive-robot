@@ -14,7 +14,7 @@ amcl:
     lambda_short: 0.1
     laser_likelihood_max_dist: 2.0
     laser_max_range: 8.0
-    laser_min_range: 0.15
+    laser_min_range: 0.12
     laser_model_type: likelihood_field
     max_beams: 60
     max_particles: 2000
@@ -260,7 +260,15 @@ collision_monitor:
       max_height: 0.5
       enabled: True
 
-lifecycle_manager:
+lifecycle_manager_localization:
+  ros__parameters:
+    autostart: True
+    node_names:
+      - map_server
+      - amcl
+    bond_timeout: 4.0
+
+lifecycle_manager_navigation:
   ros__parameters:
     autostart: True
     node_names:
