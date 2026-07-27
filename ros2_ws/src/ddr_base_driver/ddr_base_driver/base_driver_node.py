@@ -110,7 +110,9 @@ class BaseDriverNode(Node):
                 if data == b'':
                     raise OSError('connection closed')
                 return data
-            except (OSError, socket.timeout):
+            except socket.timeout:
+                return b''
+            except OSError:
                 self.get_logger().warn('TCP recv failed, reconnecting...')
                 self.conn.close()
                 self.conn = None
