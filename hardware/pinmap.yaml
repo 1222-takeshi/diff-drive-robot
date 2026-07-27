@@ -27,6 +27,35 @@ pinmap:
       l9110s: B-1A
       verified: 2026-07-25
 
+  imu:
+    model: BNO055
+    interface: I2C0
+    sda:
+      gpio: 8
+      physical_pin: 11
+    scl:
+      gpio: 9
+      physical_pin: 12
+    i2c_address: 0x28
+    power: 3V3
+    notes: ADR pin to GND (address 0x28 fixed)
+
+  encoder_left:
+    model: LM393
+    signal:
+      gpio: 6
+      physical_pin: 9
+    power: 3V3
+    status: pending_delivery
+
+  encoder_right:
+    model: LM393
+    signal:
+      gpio: 7
+      physical_pin: 10
+    power: 3V3
+    status: pending_delivery
+
   ground:
     gpio: null  # GND is not a GPIO
     physical_pin: 8
@@ -37,3 +66,6 @@ notes:
   - 左モーター(Motor A)の極性は2026-07-25に実機確認済み（A-1B=正転、A-1A=逆転）
   - 右モーター(Motor B)の極性は2026-07-25に実機確認済み（B-1B=正転、B-1A=逆転）
   - PWM出力はGP2-GP5のいずれにも適用可能です
+  - BNO055はI2C0 (GP8/GP9)、アドレス0x28
+  - LM393エンコーダはGP6/GP7（到着待ち）
+  - I2Cラインはモーター配線と並走させないこと（ノイズ対策）
