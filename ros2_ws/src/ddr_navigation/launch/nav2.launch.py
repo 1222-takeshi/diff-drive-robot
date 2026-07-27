@@ -1,7 +1,7 @@
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
@@ -13,6 +13,21 @@ def generate_launch_description():
     lidar_params = PathJoinSubstitution([
         FindPackageShare('ddr_navigation'), 'config', 'ydlidar_x4_params.yaml'
     ])
+    map_file = LaunchConfiguration('map')
+
+    declare_map = DeclareLaunchArgument(
+        'map',
+        default_value=PathJoinSubstitution([
+            FindPackageShare('ddr_navigation'), 'maps', 'map.yaml'
+        ]),
+        description='Full path to map yaml file',
+    )
+
+    static_tf = Node(
+        package='tf2_ros',
+        executable='static_transform_publisher',
+        arguments=['0.05', '0', '0.05', '0', '0', '0', 'base_link', 'laser_frame'],
+    )
 
     lidar_node = Node(
         package='ydlidar_ros2_driver',
@@ -30,13 +45,13 @@ def generate_launch_description():
         ),
         launch_arguments={
             'params_file': nav2_params,
-            'map': PathJoinSubstitution([
-                FindPackageShare('ddr_navigation'), 'maps', 'map.yaml'
-            ]),
+            'map': map_file,
         }.items(),
     )
 
     return LaunchDescription([
+        declare_map,
+        static_tf,
         lidar_node,
         nav2_bringup,
     ])
