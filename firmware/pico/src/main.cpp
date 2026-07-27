@@ -7,10 +7,10 @@
 #include "config.h"
 #include "motor.h"
 #include "protocol.h"
-#include "bno055.h"
+#include "imu.h"
 
 static DriveSystem drive;
-static BNO055 imu;
+static IMU imu;
 static absolute_time_t last_command_time;
 static absolute_time_t last_imu_report;
 static absolute_time_t last_imu_reconnect;

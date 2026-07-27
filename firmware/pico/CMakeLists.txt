@@ -19,7 +19,7 @@ add_executable(ddr_firmware
     src/main.cpp
     src/motor.cpp
     src/protocol.cpp
-    src/bno055.cpp
+    src/imu.cpp
 )
 
 target_include_directories(ddr_firmware PRIVATE src)

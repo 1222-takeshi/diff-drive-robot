@@ -18,7 +18,6 @@
 #define I2C_SDA_PIN 8
 #define I2C_SCL_PIN 9
 #define I2C_BAUD 400000
-#define BNO055_ADDR 0x28
 
 #define ENCODER_LEFT_PIN 6
 #define ENCODER_RIGHT_PIN 7
