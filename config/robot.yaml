@@ -16,11 +16,11 @@ sensors:
     enabled: false
     slit_count: null
   imu:
-    enabled: false
-    model: null
+    enabled: true
+    model: Pololu MiniIMU-9 v5
   lidar:
-    enabled: false
-    model: null
+    enabled: true
+    model: YDLIDAR X4
 
 ros2:
-  enabled: false
+  enabled: true
