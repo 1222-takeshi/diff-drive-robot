@@ -10,6 +10,7 @@ static constexpr uint8_t REG_EULER_H = 0x1A;
 static constexpr uint8_t REG_GYRO_X = 0x14;
 static constexpr uint8_t MODE_NDOF = 0x0C;
 static constexpr uint8_t CHIP_ID_EXPECTED = 0xA0;
+static constexpr uint32_t I2C_TIMEOUT_US = 5000;
 
 void BNO055::init() {
     i2c_init(i2c0, I2C_BAUD);
@@ -19,17 +20,26 @@ void BNO055::init() {
     gpio_pull_up(I2C_SCL_PIN);
 
     sleep_ms(100);
+    try_connect();
+}
 
+void BNO055::try_connect() {
     uint8_t chip_id = read_reg(REG_CHIP_ID);
     if (chip_id != CHIP_ID_EXPECTED) {
         connected_ = false;
         return;
     }
 
-    write_reg(REG_OPR_MODE, 0x00);
-    sleep_ms(20);
-    write_reg(REG_OPR_MODE, MODE_NDOF);
-    sleep_ms(20);
+    if (!write_reg(REG_OPR_MODE, 0x00)) {
+        connected_ = false;
+        return;
+    }
+    sleep_ms(30);
+    if (!write_reg(REG_OPR_MODE, MODE_NDOF)) {
+        connected_ = false;
+        return;
+    }
+    sleep_ms(30);
 
     connected_ = true;
 }
@@ -47,6 +57,7 @@ ImuData BNO055::read() {
         data.roll = roll / 16.0f;
         data.pitch = pitch / 16.0f;
     } else {
+        connected_ = false;
         return data;
     }
 
@@ -59,6 +70,7 @@ ImuData BNO055::read() {
         data.gyro_y = gy / 16.0f;
         data.gyro_z = gz / 16.0f;
     } else {
+        connected_ = false;
         return data;
     }
 
@@ -68,17 +80,18 @@ ImuData BNO055::read() {
 
 bool BNO055::write_reg(uint8_t reg, uint8_t value) {
     uint8_t buf[2] = {reg, value};
-    return i2c_write_blocking(i2c0, BNO055_ADDR, buf, 2, false) == 2;
+    int ret = i2c_write_timeout_us(i2c0, BNO055_ADDR, buf, 2, false, I2C_TIMEOUT_US);
+    return ret == 2;
 }
 
 uint8_t BNO055::read_reg(uint8_t reg) {
     uint8_t value = 0;
-    i2c_write_blocking(i2c0, BNO055_ADDR, &reg, 1, true);
-    i2c_read_blocking(i2c0, BNO055_ADDR, &value, 1, false);
+    if (i2c_write_timeout_us(i2c0, BNO055_ADDR, &reg, 1, true, I2C_TIMEOUT_US) != 1) return 0;
+    if (i2c_read_timeout_us(i2c0, BNO055_ADDR, &value, 1, false, I2C_TIMEOUT_US) != 1) return 0;
     return value;
 }
 
 bool BNO055::read_bytes(uint8_t reg, uint8_t *buf, uint8_t len) {
-    if (i2c_write_blocking(i2c0, BNO055_ADDR, &reg, 1, true) != 1) return false;
-    return i2c_read_blocking(i2c0, BNO055_ADDR, buf, len, false) == len;
+    if (i2c_write_timeout_us(i2c0, BNO055_ADDR, &reg, 1, true, I2C_TIMEOUT_US) != 1) return false;
+    return i2c_read_timeout_us(i2c0, BNO055_ADDR, buf, len, false, I2C_TIMEOUT_US) == len;
 }

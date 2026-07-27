@@ -13,9 +13,11 @@ static DriveSystem drive;
 static BNO055 imu;
 static absolute_time_t last_command_time;
 static absolute_time_t last_imu_report;
+static absolute_time_t last_imu_reconnect;
 static bool timeout_triggered = false;
 
 static constexpr int64_t IMU_REPORT_INTERVAL_US = 100000;
+static constexpr int64_t IMU_RECONNECT_INTERVAL_US = 5000000;
 
 static void handle_command(const char *line) {
     VelocityCommand cmd = parse_velocity_command(line);
@@ -40,6 +42,7 @@ int main() {
     imu.init();
     last_command_time = get_absolute_time();
     last_imu_report = get_absolute_time();
+    last_imu_reconnect = get_absolute_time();
 
     char line_buf[64];
     int line_pos = 0;
@@ -49,20 +52,25 @@ int main() {
 
         if (c == PICO_ERROR_TIMEOUT) {
             absolute_time_t now = get_absolute_time();
+            int64_t since_command = absolute_time_diff_us(last_command_time, now) / 1000;
 
-            if (!timeout_triggered &&
-                absolute_time_diff_us(now, last_command_time) < 0) {
-                int64_t elapsed = absolute_time_diff_us(last_command_time, now) / 1000;
-                if (elapsed > COMMAND_TIMEOUT_MS) {
-                    drive.stop();
-                    timeout_triggered = true;
-                }
+            if (!timeout_triggered && since_command > COMMAND_TIMEOUT_MS) {
+                drive.stop();
+                timeout_triggered = true;
             }
 
-            if (imu.is_connected() &&
-                absolute_time_diff_us(now, last_imu_report) > IMU_REPORT_INTERVAL_US) {
-                report_imu();
-                last_imu_report = now;
+            if (imu.is_connected()) {
+                int64_t since_report = absolute_time_diff_us(last_imu_report, now);
+                if (since_report > IMU_REPORT_INTERVAL_US) {
+                    report_imu();
+                    last_imu_report = now;
+                }
+            } else {
+                int64_t since_reconnect = absolute_time_diff_us(last_imu_reconnect, now);
+                if (since_reconnect > IMU_RECONNECT_INTERVAL_US) {
+                    imu.try_connect();
+                    last_imu_reconnect = now;
+                }
             }
             continue;
         }

@@ -16,6 +16,7 @@ struct ImuData {
 class BNO055 {
 public:
     void init();
+    void try_connect();
     ImuData read();
     bool is_connected() const { return connected_; }
 
