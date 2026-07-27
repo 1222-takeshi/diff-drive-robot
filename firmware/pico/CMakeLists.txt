@@ -19,6 +19,7 @@ add_executable(ddr_firmware
     src/main.cpp
     src/motor.cpp
     src/protocol.cpp
+    src/bno055.cpp
 )
 
 target_include_directories(ddr_firmware PRIVATE src)
@@ -27,6 +28,7 @@ target_link_libraries(ddr_firmware
     pico_stdlib
     hardware_pwm
     hardware_gpio
+    hardware_i2c
 )
 
 pico_enable_stdio_usb(ddr_firmware 1)
