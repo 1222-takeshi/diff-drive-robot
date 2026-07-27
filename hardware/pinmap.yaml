@@ -62,6 +62,12 @@ pinmap:
     power: 3V3
     status: pending_delivery
 
+  lidar:
+    model: YDLIDAR X4
+    interface: USB
+    connection: Mac/Pi4/Jetson Nano USB port
+    notes: Picoには接続しない。ホスト側USBに直接接続。
+
   ground:
     gpio: null  # GND is not a GPIO
     physical_pin: 8
@@ -74,4 +80,5 @@ notes:
   - PWM出力はGP2-GP5のいずれにも適用可能です
   - Pololu MiniIMU-9 v5はI2C0 (GP8/GP9)、LSM6DS33=0x6B, LIS3MDL=0x1E
   - LM393エンコーダはGP6/GP7（到着待ち）
+  - YDLIDAR X4はホスト側USBに直接接続（Picoには接続しない）
   - I2Cラインはモーター配線と並走させないこと（ノイズ対策）

@@ -102,3 +102,33 @@ bom:
       nominal_voltage: 4.8V
       capacity: unknown
     notes: モーター電源第一候補。容量は使用する電池に依存。
+
+  - id: lidar-001
+    category: lidar
+    name: YDLIDAR X4
+    quantity: 1
+    status: planned
+    specifications:
+      type: 2D LiDAR
+      fov: 360
+      range_min: 0.12
+      range_max: 8.0
+      angular_resolution: 0.5
+      scan_frequency: 5-12
+      interface: USB
+    notes: M4 SLAM/Nav2用。USB接続（シリアル変換不要）。
+
+  - id: imu-001
+    category: imu
+    name: Pololu MiniIMU-9 v5
+    quantity: 1
+    status: owned
+    specifications:
+      chips:
+        - LSM6DS33 (accel+gyro)
+        - LIS3MDL (magnetometer)
+      interface: I2C
+      addresses:
+        LSM6DS33: 0x6B
+        LIS3MDL: 0x1E
+    notes: Pico GP8(SDA)/GP9(SCL)に接続済み。
