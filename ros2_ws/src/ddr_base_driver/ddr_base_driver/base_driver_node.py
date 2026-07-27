@@ -3,6 +3,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+from sensor_msgs.msg import Imu
 
 import socket
 import serial
@@ -23,6 +24,7 @@ class BaseDriverNode(Node):
         self.declare_parameter('max_linear_speed', 0.3)
         self.declare_parameter('command_rate_hz', 5.0)
         self.declare_parameter('timeout_sec', 0.3)
+        self.declare_parameter('use_imu_yaw', True)
 
         self.serial_port = self.get_parameter('serial_port').value
         self.baud_rate = self.get_parameter('baud_rate').value
@@ -33,6 +35,7 @@ class BaseDriverNode(Node):
         self.max_linear_speed = self.get_parameter('max_linear_speed').value
         self.command_rate = self.get_parameter('command_rate_hz').value
         self.timeout_sec = self.get_parameter('timeout_sec').value
+        self.use_imu_yaw = self.get_parameter('use_imu_yaw').value
 
         self.use_tcp = bool(self.tcp_host and self.tcp_port > 0)
         self.conn = None
@@ -42,9 +45,15 @@ class BaseDriverNode(Node):
         self.last_cmd_time = self.get_clock().now()
         self.needs_stop_on_reconnect = False
 
+        self.imu_yaw = None
+        self.imu_gyro_z = 0.0
+        self.read_buffer = b''
+
         self.odom_pub = self.create_publisher(Odometry, 'odom', qos_profile_sensor_data)
+        self.imu_pub = self.create_publisher(Imu, 'imu', qos_profile_sensor_data)
         self.cmd_sub = self.create_subscription(Twist, 'cmd_vel', self.cmd_vel_callback, 10)
         self.timer = self.create_timer(1.0 / self.command_rate, self.timer_callback)
+        self.read_timer = self.create_timer(0.02, self.read_callback)
 
         self.x = 0.0
         self.y = 0.0
@@ -89,6 +98,19 @@ class BaseDriverNode(Node):
         elif not self.use_tcp and self.ser:
             self.ser.write(data)
 
+    def _raw_recv(self) -> bytes:
+        if self.use_tcp and self.conn:
+            try:
+                return self.conn.recv(256)
+            except (OSError, socket.timeout):
+                return b''
+        elif not self.use_tcp and self.ser:
+            try:
+                return self.ser.read(256)
+            except serial.SerialException:
+                return b''
+        return b''
+
     def send_command(self, data: bytes):
         if self.use_tcp:
             if self.conn is None:
@@ -112,6 +134,45 @@ class BaseDriverNode(Node):
                 self.ser.close()
                 self.ser = None
                 self.needs_stop_on_reconnect = True
+
+    def read_callback(self):
+        data = self._raw_recv()
+        if not data:
+            return
+        self.read_buffer += data
+        while b'\n' in self.read_buffer:
+            line, self.read_buffer = self.read_buffer.split(b'\n', 1)
+            self.parse_line(line.decode(errors='ignore').strip())
+
+    def parse_line(self, line: str):
+        if not line.startswith('IMU '):
+            return
+        parts = line.split()
+        if len(parts) != 7:
+            return
+        try:
+            yaw = float(parts[1])
+            gyro_z = float(parts[6])
+        except ValueError:
+            return
+
+        yaw_rad = math.radians(yaw)
+        if self.imu_yaw is None:
+            self.imu_yaw = yaw_rad
+            self.theta = yaw_rad
+        else:
+            self.imu_yaw = yaw_rad
+        self.imu_gyro_z = gyro_z
+        self.publish_imu(yaw_rad, gyro_z)
+
+    def publish_imu(self, yaw_rad: float, gyro_z: float):
+        msg = Imu()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'imu_link'
+        msg.orientation.z = math.sin(yaw_rad / 2.0)
+        msg.orientation.w = math.cos(yaw_rad / 2.0)
+        msg.angular_velocity.z = math.radians(gyro_z)
+        self.imu_pub.publish(msg)
 
     def cmd_vel_callback(self, msg: Twist):
         linear = msg.linear.x
@@ -152,9 +213,13 @@ class BaseDriverNode(Node):
         v_right_m = self.right_vel / self.max_vel_value * self.max_linear_speed
 
         v_linear = (v_left_m + v_right_m) / 2.0
-        v_angular = (v_right_m - v_left_m) / self.wheel_separation
 
-        self.theta += v_angular * dt
+        if self.use_imu_yaw and self.imu_yaw is not None:
+            self.theta = self.imu_yaw
+        else:
+            v_angular = (v_right_m - v_left_m) / self.wheel_separation
+            self.theta += v_angular * dt
+
         self.x += v_linear * math.cos(self.theta) * dt
         self.y += v_linear * math.sin(self.theta) * dt
 
@@ -167,7 +232,7 @@ class BaseDriverNode(Node):
         odom.pose.pose.orientation.z = math.sin(self.theta / 2.0)
         odom.pose.pose.orientation.w = math.cos(self.theta / 2.0)
         odom.twist.twist.linear.x = v_linear
-        odom.twist.twist.angular.z = v_angular
+        odom.twist.twist.angular.z = self.imu_gyro_z if self.use_imu_yaw else 0.0
         self.odom_pub.publish(odom)
 
     def destroy_node(self):
