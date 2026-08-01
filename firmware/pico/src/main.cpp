@@ -36,7 +36,7 @@ static float encoder_to_rpm(int32_t pulses, float dt_sec) {
 }
 
 static float vel_to_target_rpm(int16_t vel) {
-    return static_cast<float>(vel) / 255.0f * 100.0f;
+    return static_cast<float>(vel) / 255.0f * TARGET_RPM_MAX;
 }
 
 static void handle_command(const char *line) {
@@ -81,8 +81,8 @@ static void pid_control(float dt_sec) {
     float out_l = pid_left.compute(target_rpm_l, measured_rpm_l, dt_sec);
     float out_r = pid_right.compute(target_rpm_r, measured_rpm_r, dt_sec);
 
-    int16_t pwm_l = static_cast<int16_t>(out_l * 255.0f);
-    int16_t pwm_r = static_cast<int16_t>(out_r * 255.0f);
+    int16_t pwm_l = static_cast<int16_t>(out_l * 255.0f * PWM_TRIM_LEFT);
+    int16_t pwm_r = static_cast<int16_t>(out_r * 255.0f * PWM_TRIM_RIGHT);
 
     if (pwm_l > 255) pwm_l = 255;
     if (pwm_l < -255) pwm_l = -255;
