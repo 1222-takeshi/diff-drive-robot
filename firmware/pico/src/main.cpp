@@ -8,22 +8,44 @@
 #include "motor.h"
 #include "protocol.h"
 #include "imu.h"
+#include "encoder.h"
+#include "pid.h"
 
 static DriveSystem drive;
 static IMU imu;
+static EncoderPair encoders;
+static PidController pid_left;
+static PidController pid_right;
+
 static absolute_time_t last_command_time;
 static absolute_time_t last_imu_report;
 static absolute_time_t last_imu_reconnect;
+static absolute_time_t last_pid_control;
+static absolute_time_t last_encoder_report;
 static bool timeout_triggered = false;
+
+static int16_t target_left = 0;
+static int16_t target_right = 0;
 
 static constexpr int64_t IMU_REPORT_INTERVAL_US = 100000;
 static constexpr int64_t IMU_RECONNECT_INTERVAL_US = 5000000;
+
+static float encoder_to_rpm(int32_t pulses, float dt_sec) {
+    if (dt_sec <= 0.0f) return 0.0f;
+    float revolutions = static_cast<float>(pulses) / ENCODER_SLITS;
+    return revolutions / dt_sec * 60.0f;
+}
+
+static float vel_to_target_rpm(int16_t vel) {
+    return static_cast<float>(vel) / 255.0f * 100.0f;
+}
 
 static void handle_command(const char *line) {
     VelocityCommand cmd = parse_velocity_command(line);
     if (!cmd.valid) return;
 
-    drive.set_velocity(cmd.left, cmd.right);
+    target_left = cmd.left;
+    target_right = cmd.right;
     last_command_time = get_absolute_time();
     timeout_triggered = false;
 }
@@ -36,13 +58,58 @@ static void report_imu() {
            data.gyro_x, data.gyro_y, data.gyro_z);
 }
 
+static void report_encoders(float rpm_left, float rpm_right) {
+    printf("ENC %.2f %.2f\n", rpm_left, rpm_right);
+}
+
+static void pid_control(float dt_sec) {
+    float target_rpm_l = vel_to_target_rpm(target_left);
+    float target_rpm_r = vel_to_target_rpm(target_right);
+
+    int32_t pulses_l = encoders.read_left_and_reset();
+    int32_t pulses_r = encoders.read_right_and_reset();
+
+    float measured_rpm_l = encoder_to_rpm(pulses_l, dt_sec);
+    float measured_rpm_r = encoder_to_rpm(pulses_r, dt_sec);
+
+    if (target_left == 0 && target_right == 0) {
+        drive.set_velocity(0, 0);
+        pid_left.reset();
+        pid_right.reset();
+        return;
+    }
+
+    float out_l = pid_left.compute(target_rpm_l, measured_rpm_l, dt_sec);
+    float out_r = pid_right.compute(target_rpm_r, measured_rpm_r, dt_sec);
+
+    int16_t pwm_l = static_cast<int16_t>(out_l * 255.0f);
+    int16_t pwm_r = static_cast<int16_t>(out_r * 255.0f);
+
+    if (pwm_l > 255) pwm_l = 255;
+    if (pwm_l < -255) pwm_l = -255;
+    if (pwm_r > 255) pwm_r = 255;
+    if (pwm_r < -255) pwm_r = -255;
+
+    drive.set_velocity(pwm_l, pwm_r);
+
+    report_encoders(measured_rpm_l, measured_rpm_r);
+}
+
 int main() {
     stdio_init_all();
     drive.init();
     imu.init();
+    encoders.init();
+
+    PidConfig pid_cfg = {PID_KP, PID_KI, PID_KD, -1.0f, 1.0f, 10.0f};
+    pid_left.configure(pid_cfg);
+    pid_right.configure(pid_cfg);
+
     last_command_time = get_absolute_time();
     last_imu_report = get_absolute_time();
     last_imu_reconnect = get_absolute_time();
+    last_pid_control = get_absolute_time();
+    last_encoder_report = get_absolute_time();
 
     char line_buf[64];
     int line_pos = 0;
@@ -55,8 +122,19 @@ int main() {
             int64_t since_command = absolute_time_diff_us(last_command_time, now) / 1000;
 
             if (!timeout_triggered && since_command > COMMAND_TIMEOUT_MS) {
+                target_left = 0;
+                target_right = 0;
                 drive.stop();
+                pid_left.reset();
+                pid_right.reset();
                 timeout_triggered = true;
+            }
+
+            int64_t since_pid = absolute_time_diff_us(last_pid_control, now);
+            if (since_pid > PID_CONTROL_INTERVAL_US) {
+                float dt_sec = static_cast<float>(since_pid) / 1000000.0f;
+                pid_control(dt_sec);
+                last_pid_control = now;
             }
 
             if (imu.is_connected()) {
