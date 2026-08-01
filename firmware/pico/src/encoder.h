@@ -2,8 +2,7 @@
 #define DDR_ENCODER_H
 
 #include <cstdint>
-
-typedef unsigned int uint;
+#include "pico/types.h"
 
 class EncoderPair {
 public:
