@@ -1,8 +1,8 @@
 #include "pid.h"
 
 PidController::PidController()
-    : config_{1.0f, 0.5f, 0.0f, -1.0f, 1.0f, 10.0f},
-      integral_(0.0f), prev_error_(0.0f), first_run_(true) {}
+    : config_{1.0f, 0.5f, 0.0f, -1.0f, 1.0f, 2.0f},
+      integral_(0.0f), prev_measurement_(0.0f), first_run_(true) {}
 
 void PidController::configure(const PidConfig &config) {
     config_ = config;
@@ -20,10 +20,10 @@ float PidController::compute(float setpoint, float measurement, float dt) {
 
     float derivative = 0.0f;
     if (!first_run_) {
-        derivative = (error - prev_error_) / dt;
+        derivative = -(measurement - prev_measurement_) / dt;
     }
     first_run_ = false;
-    prev_error_ = error;
+    prev_measurement_ = measurement;
 
     float output = config_.kp * error + config_.ki * integral_ + config_.kd * derivative;
 
@@ -35,6 +35,6 @@ float PidController::compute(float setpoint, float measurement, float dt) {
 
 void PidController::reset() {
     integral_ = 0.0f;
-    prev_error_ = 0.0f;
+    prev_measurement_ = 0.0f;
     first_run_ = true;
 }

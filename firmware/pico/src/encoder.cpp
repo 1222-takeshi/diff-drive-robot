@@ -2,6 +2,7 @@
 #include "config.h"
 
 #include "hardware/gpio.h"
+#include "hardware/sync.h"
 
 EncoderPair *EncoderPair::instance_ = nullptr;
 
@@ -25,14 +26,18 @@ void EncoderPair::init() {
 }
 
 int32_t EncoderPair::read_left_and_reset() {
+    uint32_t irq = save_and_disable_interrupts();
     int32_t val = left_count_;
     left_count_ = 0;
+    restore_interrupts(irq);
     return val;
 }
 
 int32_t EncoderPair::read_right_and_reset() {
+    uint32_t irq = save_and_disable_interrupts();
     int32_t val = right_count_;
     right_count_ = 0;
+    restore_interrupts(irq);
     return val;
 }
 

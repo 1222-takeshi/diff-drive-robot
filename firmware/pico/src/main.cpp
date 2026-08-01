@@ -21,7 +21,6 @@ static absolute_time_t last_command_time;
 static absolute_time_t last_imu_report;
 static absolute_time_t last_imu_reconnect;
 static absolute_time_t last_pid_control;
-static absolute_time_t last_encoder_report;
 static bool timeout_triggered = false;
 
 static int16_t target_left = 0;
@@ -101,7 +100,7 @@ int main() {
     imu.init();
     encoders.init();
 
-    PidConfig pid_cfg = {PID_KP, PID_KI, PID_KD, -1.0f, 1.0f, 10.0f};
+    PidConfig pid_cfg = {PID_KP, PID_KI, PID_KD, -1.0f, 1.0f, 2.0f};
     pid_left.configure(pid_cfg);
     pid_right.configure(pid_cfg);
 
@@ -109,47 +108,46 @@ int main() {
     last_imu_report = get_absolute_time();
     last_imu_reconnect = get_absolute_time();
     last_pid_control = get_absolute_time();
-    last_encoder_report = get_absolute_time();
 
     char line_buf[64];
     int line_pos = 0;
 
     while (true) {
         int c = getchar_timeout_us(1000);
+        absolute_time_t now = get_absolute_time();
+
+        int64_t since_command = absolute_time_diff_us(last_command_time, now) / 1000;
+        if (!timeout_triggered && since_command > COMMAND_TIMEOUT_MS) {
+            target_left = 0;
+            target_right = 0;
+            drive.stop();
+            pid_left.reset();
+            pid_right.reset();
+            timeout_triggered = true;
+        }
+
+        int64_t since_pid = absolute_time_diff_us(last_pid_control, now);
+        if (since_pid > PID_CONTROL_INTERVAL_US) {
+            float dt_sec = static_cast<float>(since_pid) / 1000000.0f;
+            pid_control(dt_sec);
+            last_pid_control = now;
+        }
+
+        if (imu.is_connected()) {
+            int64_t since_report = absolute_time_diff_us(last_imu_report, now);
+            if (since_report > IMU_REPORT_INTERVAL_US) {
+                report_imu();
+                last_imu_report = now;
+            }
+        } else {
+            int64_t since_reconnect = absolute_time_diff_us(last_imu_reconnect, now);
+            if (since_reconnect > IMU_RECONNECT_INTERVAL_US) {
+                imu.try_connect();
+                last_imu_reconnect = now;
+            }
+        }
 
         if (c == PICO_ERROR_TIMEOUT) {
-            absolute_time_t now = get_absolute_time();
-            int64_t since_command = absolute_time_diff_us(last_command_time, now) / 1000;
-
-            if (!timeout_triggered && since_command > COMMAND_TIMEOUT_MS) {
-                target_left = 0;
-                target_right = 0;
-                drive.stop();
-                pid_left.reset();
-                pid_right.reset();
-                timeout_triggered = true;
-            }
-
-            int64_t since_pid = absolute_time_diff_us(last_pid_control, now);
-            if (since_pid > PID_CONTROL_INTERVAL_US) {
-                float dt_sec = static_cast<float>(since_pid) / 1000000.0f;
-                pid_control(dt_sec);
-                last_pid_control = now;
-            }
-
-            if (imu.is_connected()) {
-                int64_t since_report = absolute_time_diff_us(last_imu_report, now);
-                if (since_report > IMU_REPORT_INTERVAL_US) {
-                    report_imu();
-                    last_imu_report = now;
-                }
-            } else {
-                int64_t since_reconnect = absolute_time_diff_us(last_imu_reconnect, now);
-                if (since_reconnect > IMU_RECONNECT_INTERVAL_US) {
-                    imu.try_connect();
-                    last_imu_reconnect = now;
-                }
-            }
             continue;
         }
 

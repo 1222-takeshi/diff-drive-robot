@@ -22,7 +22,7 @@ public:
 private:
     PidConfig config_;
     float integral_;
-    float prev_error_;
+    float prev_measurement_;
     bool first_run_;
 };
 

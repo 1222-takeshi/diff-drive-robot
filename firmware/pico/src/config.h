@@ -28,6 +28,5 @@
 #define PID_KI 0.5f
 #define PID_KD 0.0f
 #define PID_CONTROL_INTERVAL_US 20000
-#define ENCODER_REPORT_INTERVAL_US 100000
 
 #endif
