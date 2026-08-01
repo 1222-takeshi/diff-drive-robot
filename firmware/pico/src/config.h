@@ -21,5 +21,12 @@
 
 #define ENCODER_LEFT_PIN 6
 #define ENCODER_RIGHT_PIN 7
+#define ENCODER_SLITS 24
+#define WHEEL_DIAMETER_MM 65.0f
+
+#define PID_KP 1.0f
+#define PID_KI 0.5f
+#define PID_KD 0.0f
+#define PID_CONTROL_INTERVAL_US 20000
 
 #endif
