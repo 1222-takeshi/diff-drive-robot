@@ -28,8 +28,8 @@
 #define PID_KI 0.1f
 #define PID_KD 0.0f
 #define PID_CONTROL_INTERVAL_US 100000
-#define TARGET_RPM_MAX 200.0f
-#define PWM_TRIM_LEFT 1.1f
+#define TARGET_RPM_MAX 50.0f
+#define PWM_TRIM_LEFT 1.0f
 #define PWM_TRIM_RIGHT 1.0f
 
 #endif
