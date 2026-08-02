@@ -94,8 +94,10 @@ static void pid_control(float dt_sec) {
     float dir_l = (target_left >= 0) ? -1.0f : 1.0f;
     float dir_r = (target_right >= 0) ? -1.0f : 1.0f;
 
-    ramped_rpm_l = ramp_toward(ramped_rpm_l, abs_target_l, RAMP_RPM_PER_STEP);
-    ramped_rpm_r = ramp_toward(ramped_rpm_r, abs_target_r, RAMP_RPM_PER_STEP);
+    if (target_left != 0 || target_right != 0) {
+        ramped_rpm_l = ramp_toward(ramped_rpm_l, abs_target_l, RAMP_RPM_PER_STEP);
+        ramped_rpm_r = ramp_toward(ramped_rpm_r, abs_target_r, RAMP_RPM_PER_STEP);
+    }
 
     float out_l = (ramped_rpm_l == 0.0f) ? 0.0f : pid_left.compute(ramped_rpm_l, measured_rpm_l, dt_sec);
     float out_r = (ramped_rpm_r == 0.0f) ? 0.0f : pid_right.compute(ramped_rpm_r, measured_rpm_r, dt_sec);
@@ -142,6 +144,8 @@ int main() {
         if (!timeout_triggered && since_command > COMMAND_TIMEOUT_MS) {
             target_left = 0;
             target_right = 0;
+            ramped_rpm_l = 0.0f;
+            ramped_rpm_r = 0.0f;
             drive.stop();
             pid_left.reset();
             pid_right.reset();
