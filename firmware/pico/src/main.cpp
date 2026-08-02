@@ -26,6 +26,8 @@ static bool timeout_triggered = false;
 
 static int16_t target_left = 0;
 static int16_t target_right = 0;
+static float ramped_rpm_l = 0.0f;
+static float ramped_rpm_r = 0.0f;
 
 static constexpr int64_t IMU_REPORT_INTERVAL_US = 100000;
 static constexpr int64_t IMU_RECONNECT_INTERVAL_US = 5000000;
@@ -62,6 +64,13 @@ static void report_encoders(float rpm_left, float rpm_right) {
     printf("ENC %.2f %.2f\n", rpm_left, rpm_right);
 }
 
+static float ramp_toward(float current, float target, float max_step) {
+    float diff = target - current;
+    if (diff > max_step) return current + max_step;
+    if (diff < -max_step) return current - max_step;
+    return target;
+}
+
 static void pid_control(float dt_sec) {
     int32_t pulses_l = encoders.read_left_and_reset();
     int32_t pulses_r = encoders.read_right_and_reset();
@@ -70,10 +79,14 @@ static void pid_control(float dt_sec) {
     float measured_rpm_r = encoder_to_rpm(pulses_r, dt_sec);
 
     if (target_left == 0 && target_right == 0) {
-        drive.set_velocity(0, 0);
-        pid_left.reset();
-        pid_right.reset();
-        return;
+        ramped_rpm_l = ramp_toward(ramped_rpm_l, 0.0f, RAMP_RPM_PER_STEP);
+        ramped_rpm_r = ramp_toward(ramped_rpm_r, 0.0f, RAMP_RPM_PER_STEP);
+        if (ramped_rpm_l == 0.0f && ramped_rpm_r == 0.0f) {
+            drive.set_velocity(0, 0);
+            pid_left.reset();
+            pid_right.reset();
+            return;
+        }
     }
 
     float abs_target_l = fabsf(vel_to_target_rpm(target_left));
@@ -81,11 +94,14 @@ static void pid_control(float dt_sec) {
     float dir_l = (target_left >= 0) ? -1.0f : 1.0f;
     float dir_r = (target_right >= 0) ? -1.0f : 1.0f;
 
-    float out_l = (target_left == 0) ? 0.0f : pid_left.compute(abs_target_l, measured_rpm_l, dt_sec);
-    float out_r = (target_right == 0) ? 0.0f : pid_right.compute(abs_target_r, measured_rpm_r, dt_sec);
+    ramped_rpm_l = ramp_toward(ramped_rpm_l, abs_target_l, RAMP_RPM_PER_STEP);
+    ramped_rpm_r = ramp_toward(ramped_rpm_r, abs_target_r, RAMP_RPM_PER_STEP);
 
-    if (target_left == 0) pid_left.reset();
-    if (target_right == 0) pid_right.reset();
+    float out_l = (ramped_rpm_l == 0.0f) ? 0.0f : pid_left.compute(ramped_rpm_l, measured_rpm_l, dt_sec);
+    float out_r = (ramped_rpm_r == 0.0f) ? 0.0f : pid_right.compute(ramped_rpm_r, measured_rpm_r, dt_sec);
+
+    if (ramped_rpm_l == 0.0f) pid_left.reset();
+    if (ramped_rpm_r == 0.0f) pid_right.reset();
 
     int16_t pwm_l = static_cast<int16_t>(dir_l * out_l * 255.0f * PWM_TRIM_LEFT);
     int16_t pwm_r = static_cast<int16_t>(dir_r * out_r * 255.0f * PWM_TRIM_RIGHT);
