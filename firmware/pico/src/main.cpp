@@ -81,8 +81,11 @@ static void pid_control(float dt_sec) {
     float dir_l = (target_left >= 0) ? -1.0f : 1.0f;
     float dir_r = (target_right >= 0) ? -1.0f : 1.0f;
 
-    float out_l = pid_left.compute(abs_target_l, measured_rpm_l, dt_sec);
-    float out_r = pid_right.compute(abs_target_r, measured_rpm_r, dt_sec);
+    float out_l = (target_left == 0) ? 0.0f : pid_left.compute(abs_target_l, measured_rpm_l, dt_sec);
+    float out_r = (target_right == 0) ? 0.0f : pid_right.compute(abs_target_r, measured_rpm_r, dt_sec);
+
+    if (target_left == 0) pid_left.reset();
+    if (target_right == 0) pid_right.reset();
 
     int16_t pwm_l = static_cast<int16_t>(dir_l * out_l * 255.0f * PWM_TRIM_LEFT);
     int16_t pwm_r = static_cast<int16_t>(dir_r * out_r * 255.0f * PWM_TRIM_RIGHT);
