@@ -18,6 +18,9 @@ RUN apt-get update && apt-get install -y \
     git \
     cmake \
     build-essential \
+    # upstream's default branch doesn't build against ROS 2 Jazzy's rclcpp
+    # (declare_parameter single-arg overload was removed); this fork's
+    # 'humble' branch already carries the Jazzy-compatible fix.
     && git clone --depth 1 --branch humble --recurse-submodules https://github.com/1222-takeshi/ydlidar_ros2_driver.git \
     && git clone --depth 1 https://github.com/YDLIDAR/YDLidar-SDK.git /tmp/YDLidar-SDK \
     && cmake -S /tmp/YDLidar-SDK -B /tmp/YDLidar-SDK/build \
