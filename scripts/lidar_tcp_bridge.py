@@ -14,6 +14,10 @@ Docker 側 (PTY を作って serial のまま接続):
   socat PTY,link=/tmp/ttyV0,raw,echo=0 TCP:host.docker.internal:9001
   ydlidar params: port=/tmp/ttyV0, baudrate=128000, device_type=0,
                   support_motor_dtr=false (PTY に制御線はないため)
+
+注意: デフォルトの --host 0.0.0.0 は LAN 内に LiDAR 制御を公開する。
+Docker 連携には host.docker.internal 解決のため 0.0.0.0 が必要。
+信頼できないネットワークでは使用しないこと。
 """
 import argparse
 import selectors
@@ -26,66 +30,90 @@ BAUD = 128000
 CMD_STOP = bytes([0xA5, 0x65])
 
 
-def serve(serial_port, tcp_port):
+def stop_motor(ser):
+    """モーター停止コマンド送信 + DTR=False。失敗時はログ出力。"""
+    try:
+        ser.write(CMD_STOP)
+        ser.flush()
+        ser.dtr = False
+    except Exception as e:  # noqa: BLE001
+        print(f"[bridge] モーター停止失敗: {e}")
+
+
+def serve(serial_port, tcp_port, host):
     ser = serial.Serial(serial_port, baudrate=BAUD, timeout=0)
     ser.rts = False  # 測距許可 (アサートすると X4 が点群を出さない)
     ser.dtr = False  # 待機中はモーター停止
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", tcp_port))
+    srv.bind((host, tcp_port))
     srv.listen(1)
-    print(f"[bridge] {serial_port} @ {BAUD} <-> tcp/{tcp_port} 待機中")
+    print(f"[bridge] {serial_port} @ {BAUD} <-> {host}:{tcp_port} 待機中")
 
-    while True:
-        conn, addr = srv.accept()
-        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        print(f"[bridge] 接続: {addr}")
-        ser.reset_input_buffer()
-        ser.dtr = True   # モーター ON
-        ser.rts = False  # 念のため毎接続で保証
-        sel = selectors.DefaultSelector()
-        sel.register(conn, selectors.EVENT_READ, "tcp")
-        sel.register(ser.fd, selectors.EVENT_READ, "ser")
-        try:
-            up = down = 0
-            last = time.monotonic()
-            while True:
-                for key, _ in sel.select(timeout=1.0):
-                    if key.data == "tcp":
-                        buf = conn.recv(4096)
-                        if not buf:
-                            raise ConnectionResetError
-                        ser.write(buf)
-                        up += len(buf)
-                    else:
-                        buf = ser.read(4096)
-                        if buf:
-                            conn.sendall(buf)
-                            down += len(buf)
-                now = time.monotonic()
-                if now - last >= 10:
-                    print(f"[bridge] up {up} B / down {down} B")
-                    last = now
-        except (ConnectionResetError, BrokenPipeError, OSError):
-            print("[bridge] 切断。モーター停止して待機に戻ります")
-        finally:
-            sel.close()
-            conn.close()
+    try:
+        while True:
+            conn, addr = srv.accept()
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            print(f"[bridge] 接続: {addr}")
+            ser.reset_input_buffer()
+            ser.dtr = True   # モーター ON
+            ser.rts = False  # 念のため毎接続で保証
+            sel = selectors.DefaultSelector()
             try:
-                ser.write(CMD_STOP)
-                ser.flush()
-                ser.dtr = False  # モーター停止
-            except Exception:  # noqa: BLE001
-                pass
+                sel.register(conn, selectors.EVENT_READ, "tcp")
+                sel.register(ser.fd, selectors.EVENT_READ, "ser")
+                up = down = 0
+                last = time.monotonic()
+                while True:
+                    for key, _ in sel.select(timeout=1.0):
+                        if key.data == "tcp":
+                            buf = conn.recv(4096)
+                            if not buf:
+                                raise ConnectionResetError
+                            ser.write(buf)
+                            up += len(buf)
+                        else:
+                            buf = ser.read(4096)
+                            if buf:
+                                conn.sendall(buf)
+                                down += len(buf)
+                    now = time.monotonic()
+                    if now - last >= 10:
+                        print(f"[bridge] up {up} B / down {down} B")
+                        last = now
+            except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, OSError) as e:
+                if isinstance(e, OSError) and not isinstance(
+                    e, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)
+                ):
+                    print(f"[bridge] シリアルエラー: {e}. ブリッジを終了します")
+                    stop_motor(ser)
+                    return
+                print("[bridge] 切断。モーター停止して待機に戻ります")
+            finally:
+                sel.close()
+                conn.close()
+                stop_motor(ser)
+    except KeyboardInterrupt:
+        print("\n[bridge] 終了します")
+    finally:
+        stop_motor(ser)
+        try:
+            ser.close()
+        except Exception as e:  # noqa: BLE001
+            print(f"[bridge] シリアルクローズ失敗: {e}")
+        srv.close()
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--serial", default="/dev/cu.usbserial-0001")
     ap.add_argument("--tcp", type=int, default=9001)
+    ap.add_argument("--host", default="0.0.0.0",
+                    help="バインドアドレス (Docker連携には0.0.0.0が必要)")
     args = ap.parse_args()
-    serve(args.serial, args.tcp)
+    serve(args.serial, args.tcp, args.host)
 
 
 if __name__ == "__main__":
