@@ -31,17 +31,25 @@ CMD_STOP = bytes([0xA5, 0x65])
 
 
 def stop_motor(ser):
-    """モーター停止コマンド送信 + DTR=False。失敗時はログ出力。"""
+    """モーター停止。DTR解除(物理的な停止)を最優先で必ず試みる。
+
+    CMD_STOP 送信が失敗/タイムアウトしても、DTR 解除は独立して実行する
+    (write の成否に連動させると、モーターが回り続けたまま停止処理が
+    完了したように見えてしまうため)。
+    """
     try:
         ser.write(CMD_STOP)
         ser.flush()
+    except Exception as e:  # noqa: BLE001
+        print(f"[bridge] 停止コマンド送信失敗: {e}")
+    try:
         ser.dtr = False
     except Exception as e:  # noqa: BLE001
-        print(f"[bridge] モーター停止失敗: {e}")
+        print(f"[bridge] DTR解除失敗: {e}")
 
 
 def serve(serial_port, tcp_port, host):
-    ser = serial.Serial(serial_port, baudrate=BAUD, timeout=0)
+    ser = serial.Serial(serial_port, baudrate=BAUD, timeout=0, write_timeout=1.0)
     ser.rts = False  # 測距許可 (アサートすると X4 が点群を出さない)
     ser.dtr = False  # 待機中はモーター停止
 
