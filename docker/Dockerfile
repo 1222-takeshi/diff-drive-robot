@@ -12,9 +12,19 @@ RUN apt-get update && apt-get install -y \
     socat \
     && rm -rf /var/lib/apt/lists/*
 
-RUN apt-get update && apt-get install -y git \
-    && cd /ros2_ws/src \
-    && git clone --depth 1 --recurse-submodules https://github.com/YDLIDAR/ydlidar_ros2_driver.git \
+WORKDIR /ros2_ws/src
+
+RUN apt-get update && apt-get install -y \
+    git \
+    cmake \
+    build-essential \
+    && git clone --depth 1 --branch humble --recurse-submodules https://github.com/1222-takeshi/ydlidar_ros2_driver.git \
+    && git clone --depth 1 https://github.com/YDLIDAR/YDLidar-SDK.git /tmp/YDLidar-SDK \
+    && cmake -S /tmp/YDLidar-SDK -B /tmp/YDLidar-SDK/build \
+    && cmake --build /tmp/YDLidar-SDK/build -j"$(nproc)" \
+    && cmake --install /tmp/YDLidar-SDK/build \
+    && ldconfig \
+    && rm -rf /tmp/YDLidar-SDK \
     && apt-get purge -y git && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
