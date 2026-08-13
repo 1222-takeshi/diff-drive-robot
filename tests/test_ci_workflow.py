@@ -23,6 +23,10 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("diff-drive-robot-gate", workflow)
         self.assertIn("diff-drive-robot-fallback", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
+        self.assertIn("github.event.workflow_run.head_repository.full_name", workflow)
+        self.assertIn("github.event.workflow_run.triggering_actor.login", workflow)
+        self.assertIn("github.repository_owner", workflow)
+        self.assertIn("actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803", workflow)
 
 
 if __name__ == "__main__":
