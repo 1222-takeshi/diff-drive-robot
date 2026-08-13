@@ -32,6 +32,17 @@ jobs:
       - name: Verify required files exist
         run: bash scripts/ci/run-check.sh structure
 
+  base-driver-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run base driver launch configuration tests
+        run: python -m unittest discover -s ros2_ws/src/ddr_base_driver/test -v
+
   secrets-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
