@@ -28,6 +28,15 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("github.repository_owner", workflow)
         self.assertIn("actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803", workflow)
 
+    def test_reconcile_workflow_is_owner_only_and_fails_closed(self):
+        workflow = (ROOT / ".github/workflows/ci-fallback-reconcile.yml").read_text()
+
+        self.assertIn("workflow_dispatch", workflow)
+        self.assertIn("check-id", workflow)
+        self.assertIn("github.actor == github.repository_owner", workflow)
+        self.assertIn("checks: write", workflow)
+        self.assertIn("--conclusion failure", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()
