@@ -10,6 +10,8 @@ import serial
 import math
 import os
 
+from ddr_base_driver.config import tcp_parameters_from_environment
+
 MAX_READ_BUFFER = 4096
 IMU_STALE_TIMEOUT_SEC = 1.0
 
@@ -20,8 +22,9 @@ class BaseDriverNode(Node):
 
         self.declare_parameter('serial_port', os.environ.get('PICO_SERIAL_PORT', '/dev/ttyACM0'))
         self.declare_parameter('baud_rate', 115200)
-        self.declare_parameter('tcp_host', os.environ.get('PICO_TCP_HOST', ''))
-        self.declare_parameter('tcp_port', int(os.environ.get('PICO_TCP_PORT', '0')))
+        tcp_host_default, tcp_port_default = tcp_parameters_from_environment()
+        self.declare_parameter('tcp_host', tcp_host_default)
+        self.declare_parameter('tcp_port', tcp_port_default)
         self.declare_parameter('wheel_separation', 0.14)
         self.declare_parameter('max_vel_value', 255)
         self.declare_parameter('max_linear_speed', 0.3)
