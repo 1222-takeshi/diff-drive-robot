@@ -15,7 +15,7 @@ jobs:
       github.event.workflow_run.conclusion != 'cancelled' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.triggering_actor.login == github.repository_owner
-    runs-on: [self-hosted, Linux, ARM64, diff-drive-robot-gate]
+    runs-on: [self-hosted, macOS, ARM64, diff-drive-robot-gate]
     timeout-minutes: 10
     permissions:
       actions: read
@@ -77,7 +77,7 @@ jobs:
   fallback:
     needs: inspect
     if: needs.inspect.outputs.decision == 'billing_fallback'
-    runs-on: [self-hosted, Linux, ARM64, diff-drive-robot-fallback]
+    runs-on: [self-hosted, macOS, ARM64, diff-drive-robot-fallback]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -99,7 +99,7 @@ jobs:
   finalize:
     needs: [inspect, fallback]
     if: always() && needs.inspect.outputs.decision == 'billing_fallback'
-    runs-on: [self-hosted, Linux, ARM64, diff-drive-robot-gate]
+    runs-on: [self-hosted, macOS, ARM64, diff-drive-robot-gate]
     timeout-minutes: 10
     permissions:
       checks: write
