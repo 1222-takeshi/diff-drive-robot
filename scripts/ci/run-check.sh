@@ -42,6 +42,10 @@ run_structure() {
   echo "Structure check passed."
 }
 
+run_base_driver_tests() {
+  python3 -m unittest discover -s ros2_ws/src/ddr_base_driver/test -v
+}
+
 run_secrets() {
   local found=0
   if grep -r --include="*.yaml" --include="*.yml" --include="*.md" --include="*.py" --include="*.sh" \
@@ -62,16 +66,20 @@ case "$MODE" in
   structure)
     run_structure
     ;;
+  base-driver-tests)
+    run_base_driver_tests
+    ;;
   secrets)
     run_secrets
     ;;
   all)
     run_yaml_lint
     run_structure
+    run_base_driver_tests
     run_secrets
     ;;
   *)
-    echo "Usage: scripts/ci/run-check.sh {yaml-lint|structure|secrets|all}" >&2
+    echo "Usage: scripts/ci/run-check.sh {yaml-lint|structure|base-driver-tests|secrets|all}" >&2
     exit 2
     ;;
 esac
