@@ -11,6 +11,10 @@ concurrency:
 
 jobs:
   inspect:
+    if: >-
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.triggering_actor.login == github.repository_owner
     runs-on: [self-hosted, macOS, ARM64, diff-drive-robot-gate]
     timeout-minutes: 10
     permissions:
@@ -25,7 +29,7 @@ jobs:
       check_id: ${{ steps.inspect.outputs.check_id }}
     steps:
       - name: Check out trusted control code
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: control
@@ -39,9 +43,7 @@ jobs:
           python3 control/scripts/ci/github_actions_gate.py inspect
           --event "$GITHUB_EVENT_PATH"
           --trusted-actor "${{ github.repository_owner }}"
-          --expected "yaml-lint"
-          --expected "structure-check"
-          --expected "secrets-scan"
+          --expected "checks"
           --github-output "$GITHUB_OUTPUT"
 
       - name: Record GitHub-hosted success
@@ -54,7 +56,7 @@ jobs:
           --check-id "${{ steps.inspect.outputs.check_id }}"
           --conclusion success
           --title "GitHub-hosted CI passed"
-          --summary "GitHub-hosted yaml-lint, structure-check, and secrets-scan passed. Local fallback was not executed."
+          --summary "GitHub-hosted checks passed. Local fallback was not executed."
 
       - name: Record non-billing failure
         if: steps.inspect.outputs.decision == 'hard_failure'
@@ -81,13 +83,13 @@ jobs:
       contents: read
     steps:
       - name: Check out trusted repository commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.inspect.outputs.head_sha }}
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
 
@@ -104,7 +106,7 @@ jobs:
       contents: read
     steps:
       - name: Check out trusted control code
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: control
@@ -120,7 +122,7 @@ jobs:
           --check-id "${{ needs.inspect.outputs.check_id }}"
           --conclusion success
           --title "Local fallback CI passed"
-          --summary "GitHub-hosted jobs could not start because of billing limits. The self-hosted Mac runner completed all checks successfully."
+          --summary "GitHub-hosted jobs could not start because of billing limits. The self-hosted runner completed all checks successfully."
 
       - name: Record failed local fallback
         if: needs.fallback.result != 'success'
@@ -132,7 +134,7 @@ jobs:
           --check-id "${{ needs.inspect.outputs.check_id }}"
           --conclusion failure
           --title "Local fallback CI failed"
-          --summary "The self-hosted Mac runner did not complete the fallback checks successfully."
+          --summary "The self-hosted runner did not complete the fallback checks successfully."
 
       - name: Enforce local fallback result
         if: needs.fallback.result != 'success'
