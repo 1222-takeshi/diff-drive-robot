@@ -13,7 +13,7 @@ permissions: {}
 jobs:
   reconcile:
     if: github.actor == github.repository_owner
-    runs-on: [self-hosted, Linux, ARM64, diff-drive-robot-gate]
+    runs-on: [self-hosted, macOS, ARM64, diff-drive-robot-gate]
     timeout-minutes: 10
     permissions:
       checks: write
