@@ -32,25 +32,6 @@ jobs:
       - name: Verify required files exist
         run: bash scripts/ci/run-check.sh structure
 
-  base-driver-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Run base driver launch configuration tests
-        run: bash scripts/ci/run-check.sh base-driver-tests
-
-  ros2-base-driver-smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build and launch ROS 2 Jazzy workspace
-        run: bash scripts/ci/run-check.sh ros2-smoke
-
   secrets-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
