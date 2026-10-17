@@ -2,6 +2,9 @@
 
 ENC values are rpm computed by the firmware with firmware_encoder_slits (F),
 while the wheel really gives P pulses per revolution, so wheel rpm = R * F / P.
+Each ENC line is the average over one firmware control period, so every line is
+integrated over encoder_period_sec, independent of when it arrives (TCP/serial
+can deliver several lines at once).
 """
 import math
 from dataclasses import dataclass
@@ -20,8 +23,7 @@ class EncoderParams:
     encoder_pulses_per_rev: float = 0.0  # > 0 overrides the product above
     encoder_signed: bool = False
     encoder_timeout_sec: float = 0.3
-    encoder_period_sec: float = 0.1  # firmware control period (config.h)
-    max_dt_sec: float = 0.5
+    encoder_period_sec: float = 0.1  # firmware control period (config.h CONTROL_PERIOD_MS)
 
     def pulses_per_rev(self):
         if self.encoder_pulses_per_rev > 0:
@@ -69,12 +71,9 @@ class EncoderOdometry:
         return sign * rpm * scale * 2.0 * math.pi / 60.0 * self.p.radius(side)
 
     def update_enc(self, rpm_left, rpm_right, now):
-        """Integrate one ENC sample (rates measured since the previous sample)."""
-        last, self._last_enc_time = self._last_enc_time, now
-        if last is None or now - last >= self.p.encoder_timeout_sec:
-            dt = self.p.encoder_period_sec  # first sample after a stop
-        else:
-            dt = min(max(now - last, 0.0), self.p.max_dt_sec)
+        """Integrate one ENC sample over one firmware control period."""
+        self._last_enc_time = now  # only used for the silence timeout
+        dt = self.p.encoder_period_sec
         self.v_left = self.wheel_speed('left', rpm_left)
         self.v_right = self.wheel_speed('right', rpm_right)
         ds = (self.v_right + self.v_left) / 2.0 * dt

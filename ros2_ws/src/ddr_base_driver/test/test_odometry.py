@@ -40,7 +40,7 @@ class EncoderOdometryTests(unittest.TestCase):
     def test_straight(self):
         odom = EncoderOdometry()
         odom.set_command(100, 100)
-        run(odom, 30.0, 30.0, 11)  # first sample uses encoder_period_sec
+        run(odom, 30.0, 30.0, 11)  # every sample is one encoder_period_sec
         self.assertAlmostEqual(odom.x, v_of(30.0) * 1.1, places=9)
         self.assertAlmostEqual(odom.y, 0.0, places=12)
         self.assertAlmostEqual(odom.twist(1.0)[0], v_of(30.0), places=12)
@@ -73,11 +73,31 @@ class EncoderOdometryTests(unittest.TestCase):
         self.assertNotEqual(odom.twist(0.25)[0], 0.0)
         self.assertEqual(odom.twist(0.2 + 0.3), (0.0, 0.0))
 
-    def test_dt_is_clamped(self):
+    def test_gap_does_not_change_the_step(self):
         odom = EncoderOdometry(EncoderParams(encoder_timeout_sec=2.0))
         odom.update_enc(0.0, 0.0, 0.0)
-        odom.update_enc(10.0, 10.0, 1.5)
-        self.assertAlmostEqual(odom.x, v_of(10.0) * 0.5, places=12)
+        odom.update_enc(10.0, 10.0, 1.5)  # e.g. first line after a stop
+        self.assertAlmostEqual(odom.x, v_of(10.0) * 0.1, places=12)
+
+    def test_burst_arrival_gives_same_distance(self):
+        """Lines delayed and delivered together (TCP) integrate like evenly spaced ones."""
+        even, burst = EncoderOdometry(), EncoderOdometry()
+        for odom in (even, burst):
+            odom.set_command(100, 60)
+        times = [0.0, 0.0, 0.0, 0.31, 0.31, 0.32, 0.6, 0.6, 0.6, 0.6]
+        for k, t in enumerate(times):
+            rpm = (20.0 + k, 12.0 + k)
+            even.update_enc(*rpm, k * 0.1)
+            burst.update_enc(*rpm, t)
+        for attr in ('x', 'y', 'theta'):
+            self.assertAlmostEqual(getattr(burst, attr), getattr(even, attr), places=12)
+        self.assertGreater(even.x, 0.0)
+
+    def test_custom_period(self):
+        odom = EncoderOdometry(EncoderParams(encoder_period_sec=0.05))
+        odom.set_command(1, 1)
+        run(odom, 30.0, 30.0, 4, dt=0.05)
+        self.assertAlmostEqual(odom.x, v_of(30.0) * 0.2, places=12)
 
     def test_per_wheel_radius(self):
         odom = EncoderOdometry(EncoderParams(wheel_radius_left=0.03))
