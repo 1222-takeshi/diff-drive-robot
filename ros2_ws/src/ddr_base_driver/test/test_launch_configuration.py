@@ -20,6 +20,7 @@ PARAMS_FILE = PACKAGE_ROOT / "config" / "params.yaml"
 SRC_ROOT = PACKAGE_ROOT.parent
 DISPLAY_LAUNCH = SRC_ROOT / "ddr_description" / "launch" / "display.launch.py"
 ROBOT_LAUNCH = SRC_ROOT / "ddr_bringup" / "launch" / "robot.launch.py"
+REPO_ROOT = SRC_ROOT.parents[1]
 
 
 class TestLaunchConfiguration(unittest.TestCase):
@@ -83,6 +84,21 @@ class TestLaunchConfiguration(unittest.TestCase):
         for name in ("'use_sim_time': use_sim_time", "'params_file': LaunchConfiguration('params_file')",
                      "'pico_tcp': LaunchConfiguration('pico_tcp')"):
             self.assertIn(name, robot)
+
+    def test_robot_description_is_passed_as_string(self):
+        # Without value_type=str launch_ros parses the URDF text as YAML ("a: b" in a comment breaks it).
+        display = DISPLAY_LAUNCH.read_text()
+        self.assertIn("from launch_ros.parameter_descriptions import ParameterValue", display)
+        self.assertRegex(display, r"'robot_description': ParameterValue\(\s*Command\(\['xacro ', urdf_path\]\), value_type=str\)")
+
+    def test_compose_keeps_legacy_tcp_variables_during_transition(self):
+        compose = (REPO_ROOT / "docker" / "docker-compose.yml").read_text()
+        for line in ("PICO_TCP=host.docker.internal:9000", "PICO_TCP_HOST=host.docker.internal",
+                     "PICO_TCP_PORT=9000"):
+            self.assertIn(line, compose)
+
+    def test_dockerfile_installs_xacro(self):
+        self.assertIn("ros-jazzy-xacro", (REPO_ROOT / "docker" / "Dockerfile").read_text())
 
     def test_manifest_declares_launch_runtime_dependencies(self):
         source = PACKAGE_MANIFEST.read_text()

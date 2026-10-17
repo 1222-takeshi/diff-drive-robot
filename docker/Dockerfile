@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y \
     ros-jazzy-teleop-twist-keyboard \
     ros-jazzy-robot-state-publisher \
     ros-jazzy-joint-state-publisher \
+    ros-jazzy-xacro \
     ros-jazzy-nav2-bringup \
     ros-jazzy-slam-toolbox \
     ros-jazzy-navigation2 \
