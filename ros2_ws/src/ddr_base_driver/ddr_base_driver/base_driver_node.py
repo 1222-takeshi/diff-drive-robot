@@ -11,9 +11,11 @@ import math
 import os
 
 from ddr_base_driver.config import tcp_parameters_from_environment
+from ddr_base_driver.odometry import (
+    CommandOdometry, EncoderOdometry, EncoderParams, ImuState, covariance, parse_enc,
+    resolve_yaw_source)
 
 MAX_READ_BUFFER = 4096
-IMU_STALE_TIMEOUT_SEC = 1.0
 
 
 class BaseDriverNode(Node):
@@ -31,6 +33,26 @@ class BaseDriverNode(Node):
         self.declare_parameter('command_rate_hz', 5.0)
         self.declare_parameter('timeout_sec', 0.3)
         self.declare_parameter('use_imu_yaw', True)
+        # Odometry (defaults keep the previous behaviour: odom_source=command)
+        self.declare_parameter('odom_source', 'command')
+        self.declare_parameter('yaw_source', '')
+        self.declare_parameter('wheel_radius', 0.0336)
+        self.declare_parameter('wheel_radius_left', 0.0)
+        self.declare_parameter('wheel_radius_right', 0.0)
+        self.declare_parameter('encoder_slits', 20)
+        self.declare_parameter('encoder_gear_ratio', 1.0)
+        self.declare_parameter('encoder_edges_per_slit', 1)
+        self.declare_parameter('firmware_encoder_slits', 24)
+        self.declare_parameter('encoder_pulses_per_rev', 0.0)
+        self.declare_parameter('encoder_signed', False)
+        self.declare_parameter('encoder_timeout_sec', 0.3)
+        self.declare_parameter('encoder_period_sec', 0.1)
+        self.declare_parameter('odom_frame', 'odom')
+        self.declare_parameter('base_frame', 'base_link')
+        self.declare_parameter('odom_rate_hz', 5.0)
+        self.declare_parameter('imu_yaw_zero_on_start', False)
+        self.declare_parameter('pose_covariance_diagonal', [0.0] * 6)
+        self.declare_parameter('twist_covariance_diagonal', [0.0] * 6)
 
         self.serial_port = self.get_parameter('serial_port').value
         self.baud_rate = self.get_parameter('baud_rate').value
@@ -42,6 +64,7 @@ class BaseDriverNode(Node):
         self.command_rate = self.get_parameter('command_rate_hz').value
         self.timeout_sec = self.get_parameter('timeout_sec').value
         self.use_imu_yaw = self.get_parameter('use_imu_yaw').value
+        self.setup_odometry()
 
         self.use_tcp = bool(self.tcp_host and self.tcp_port > 0)
         self.conn = None
@@ -51,9 +74,6 @@ class BaseDriverNode(Node):
         self.last_cmd_time = self.get_clock().now()
         self.needs_stop_on_reconnect = False
 
-        self.imu_yaw = None
-        self.imu_gyro_z = 0.0
-        self.last_imu_time = None
         self.read_buffer = b''
 
         odom_qos = QoSProfile(depth=10)
@@ -62,13 +82,39 @@ class BaseDriverNode(Node):
         self.cmd_sub = self.create_subscription(Twist, 'cmd_vel', self.cmd_vel_callback, 10)
         self.timer = self.create_timer(1.0 / self.command_rate, self.timer_callback)
         self.read_timer = self.create_timer(0.02, self.read_callback)
-
-        self.x = 0.0
-        self.y = 0.0
-        self.theta = 0.0
+        self.odom_timer = self.create_timer(1.0 / self.odom_rate_hz, self.odom_timer_callback)
         self.last_time = self.get_clock().now()
 
         self.connect()
+
+    def setup_odometry(self):
+        param = lambda name: self.get_parameter(name).value  # noqa: E731
+        self.odom_source = param('odom_source')
+        if self.odom_source not in ('command', 'encoder'):
+            raise ValueError(f"odom_source must be 'command' or 'encoder', got {self.odom_source!r}")
+        yaw_source, warning = resolve_yaw_source(param('yaw_source'), self.use_imu_yaw)
+        if warning:
+            self.get_logger().warn(warning)
+        self.odom_frame = param('odom_frame')
+        self.base_frame = param('base_frame')
+        self.odom_rate_hz = param('odom_rate_hz')
+        self.pose_covariance = covariance(param('pose_covariance_diagonal'))
+        self.twist_covariance = covariance(param('twist_covariance_diagonal'))
+        imu = ImuState(zero_on_start=param('imu_yaw_zero_on_start'))
+        if self.odom_source == 'command':
+            self.odom = CommandOdometry(
+                self.wheel_separation, self.max_vel_value, self.max_linear_speed, yaw_source, imu)
+        else:
+            names = ('wheel_radius', 'wheel_radius_left', 'wheel_radius_right', 'encoder_slits',
+                     'encoder_gear_ratio', 'encoder_edges_per_slit', 'firmware_encoder_slits',
+                     'encoder_pulses_per_rev', 'encoder_signed', 'encoder_timeout_sec',
+                     'encoder_period_sec')
+            params = EncoderParams(wheel_separation=self.wheel_separation,
+                                   **{n: param(n) for n in names})
+            self.odom = EncoderOdometry(params, yaw_source, imu)
+        self.get_logger().info(
+            f'odom_source={self.odom_source} yaw_source={yaw_source} '
+            f'odom_rate_hz={self.odom_rate_hz} frames={self.odom_frame}->{self.base_frame}')
 
     def connect(self):
         if self.use_tcp:
@@ -168,6 +214,11 @@ class BaseDriverNode(Node):
             self.parse_line(line.decode(errors='ignore').strip())
 
     def parse_line(self, line: str):
+        if line.startswith('ENC '):
+            enc = parse_enc(line, self.odom.p.encoder_signed) if self.odom_source == 'encoder' else None
+            if enc is not None:
+                self.odom.update_enc(enc[0], enc[1], self.get_clock().now().nanoseconds / 1e9)
+            return
         if not line.startswith('IMU '):
             return
         parts = line.split()
@@ -180,13 +231,7 @@ class BaseDriverNode(Node):
             return
 
         yaw_rad = math.radians(yaw)
-        if self.imu_yaw is None:
-            self.imu_yaw = yaw_rad
-            self.theta = yaw_rad
-        else:
-            self.imu_yaw = yaw_rad
-        self.imu_gyro_z = math.radians(gyro_z)
-        self.last_imu_time = self.get_clock().now()
+        self.odom.update_imu(yaw, gyro_z, self.get_clock().now().nanoseconds / 1e9)
         self.publish_imu(yaw_rad, gyro_z)
 
     def publish_imu(self, yaw_rad: float, gyro_z: float):
@@ -224,47 +269,34 @@ class BaseDriverNode(Node):
             self.right_vel = 0
 
         self.send_command(f'VEL {self.left_vel} {self.right_vel}\n'.encode())
+        self.odom.set_command(self.left_vel, self.right_vel)
 
+    def odom_timer_callback(self):
+        now = self.get_clock().now()
         dt = (now - self.last_time).nanoseconds / 1e9
         self.last_time = now
-        self.publish_odometry(dt)
-
-    def _imu_is_fresh(self) -> bool:
-        if self.last_imu_time is None:
-            return False
-        age = (self.get_clock().now() - self.last_imu_time).nanoseconds / 1e9
-        return age < IMU_STALE_TIMEOUT_SEC
-
-    def publish_odometry(self, dt):
-        if dt <= 0:
-            return
-
-        v_left_m = self.left_vel / self.max_vel_value * self.max_linear_speed
-        v_right_m = self.right_vel / self.max_vel_value * self.max_linear_speed
-
-        v_linear = (v_left_m + v_right_m) / 2.0
-        v_angular = (v_right_m - v_left_m) / self.wheel_separation
-
-        if self.use_imu_yaw and self.imu_yaw is not None and self._imu_is_fresh():
-            self.theta = self.imu_yaw
+        t = now.nanoseconds / 1e9
+        if self.odom_source == 'command':
+            if dt <= 0:
+                return
+            self.odom.set_command(self.left_vel, self.right_vel)
+            self.odom.update(dt, t)
+            v_linear, v_angular = self.odom.v, self.odom.w
         else:
-            self.theta += v_angular * dt
-
-        self.theta = math.atan2(math.sin(self.theta), math.cos(self.theta))
-
-        self.x += v_linear * math.cos(self.theta) * dt
-        self.y += v_linear * math.sin(self.theta) * dt
+            v_linear, v_angular = self.odom.twist(t)
 
         odom = Odometry()
-        odom.header.stamp = self.get_clock().now().to_msg()
-        odom.header.frame_id = 'odom'
-        odom.child_frame_id = 'base_link'
-        odom.pose.pose.position.x = self.x
-        odom.pose.pose.position.y = self.y
-        odom.pose.pose.orientation.z = math.sin(self.theta / 2.0)
-        odom.pose.pose.orientation.w = math.cos(self.theta / 2.0)
+        odom.header.stamp = now.to_msg()
+        odom.header.frame_id = self.odom_frame
+        odom.child_frame_id = self.base_frame
+        odom.pose.pose.position.x = self.odom.x
+        odom.pose.pose.position.y = self.odom.y
+        odom.pose.pose.orientation.z = math.sin(self.odom.theta / 2.0)
+        odom.pose.pose.orientation.w = math.cos(self.odom.theta / 2.0)
+        odom.pose.covariance = self.pose_covariance
         odom.twist.twist.linear.x = v_linear
-        odom.twist.twist.angular.z = self.imu_gyro_z if (self.use_imu_yaw and self._imu_is_fresh()) else v_angular
+        odom.twist.twist.angular.z = v_angular
+        odom.twist.covariance = self.twist_covariance
         self.odom_pub.publish(odom)
 
     def destroy_node(self):
