@@ -1,7 +1,27 @@
 from launch import LaunchDescription
-from launch.substitutions import PathJoinSubstitution
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+
+from ddr_base_driver.config import driver_parameter_overrides
+
+
+def launch_driver(context):
+    # PICO_TCP is split here; an empty value keeps the serial port (no tcp_* passed).
+    overrides = driver_parameter_overrides(
+        LaunchConfiguration('use_sim_time').perform(context),
+        LaunchConfiguration('pico_tcp').perform(context),
+    )
+    return [
+        Node(
+            package='ddr_base_driver',
+            executable='base_driver_node',
+            name='base_driver',
+            parameters=[LaunchConfiguration('params_file'), overrides],
+            output='screen',
+        ),
+    ]
 
 
 def generate_launch_description():
@@ -10,11 +30,10 @@ def generate_launch_description():
     ])
 
     return LaunchDescription([
-        Node(
-            package='ddr_base_driver',
-            executable='base_driver_node',
-            name='base_driver',
-            parameters=[params_file],
-            output='screen',
-        ),
+        DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument('params_file', default_value=params_file),
+        DeclareLaunchArgument(
+            'pico_tcp', default_value=EnvironmentVariable('PICO_TCP', default_value=''),
+            description='host:port of the Pico TCP endpoint; empty uses the serial port'),
+        OpaqueFunction(function=launch_driver),
     ])

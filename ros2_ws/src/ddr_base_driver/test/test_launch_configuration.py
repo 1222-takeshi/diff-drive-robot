@@ -6,13 +6,20 @@ import sys
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from ddr_base_driver.config import tcp_parameters_from_environment
+from ddr_base_driver.config import (
+    driver_parameter_overrides,
+    split_pico_tcp,
+    tcp_parameters_from_environment,
+)
 
 
 LAUNCH_FILE = PACKAGE_ROOT / "launch" / "base_driver.launch.py"
 NODE_FILE = PACKAGE_ROOT / "ddr_base_driver" / "base_driver_node.py"
 PACKAGE_MANIFEST = PACKAGE_ROOT / "package.xml"
 PARAMS_FILE = PACKAGE_ROOT / "config" / "params.yaml"
+SRC_ROOT = PACKAGE_ROOT.parent
+DISPLAY_LAUNCH = SRC_ROOT / "ddr_description" / "launch" / "display.launch.py"
+ROBOT_LAUNCH = SRC_ROOT / "ddr_bringup" / "launch" / "robot.launch.py"
 
 
 class TestLaunchConfiguration(unittest.TestCase):
@@ -42,6 +49,40 @@ class TestLaunchConfiguration(unittest.TestCase):
             }),
             ("pico.example", 9000),
         )
+
+    def test_split_pico_tcp(self):
+        self.assertEqual(split_pico_tcp("host.docker.internal:9000"), ("host.docker.internal", 9000))
+        self.assertEqual(split_pico_tcp(" 127.0.0.1:1 "), ("127.0.0.1", 1))
+        self.assertEqual(split_pico_tcp("pico:65535"), ("pico", 65535))
+        for empty in ("", "  ", None):
+            self.assertIsNone(split_pico_tcp(empty))
+        for bad in ("abc", ":9000", "pico:", "pico:x", "pico:+90", "pico:0", "pico:65536"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                split_pico_tcp(bad)
+
+    def test_driver_parameter_overrides(self):
+        self.assertEqual(driver_parameter_overrides("false", ""), {"use_sim_time": False})
+        self.assertEqual(
+            driver_parameter_overrides("True", "127.0.0.1:9000"),
+            {"use_sim_time": True, "tcp_host": "127.0.0.1", "tcp_port": 9000},
+        )
+        for args in (("yes", ""), ("false", "abc")):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                driver_parameter_overrides(*args)
+
+    def test_launch_files_forward_sim_time_params_file_and_pico_tcp(self):
+        driver = LAUNCH_FILE.read_text()
+        for name in ("'use_sim_time'", "'params_file'", "'pico_tcp'", "driver_parameter_overrides"):
+            self.assertIn(name, driver)
+        self.assertIn("EnvironmentVariable('PICO_TCP', default_value='')", driver)
+
+        display = DISPLAY_LAUNCH.read_text()
+        self.assertEqual(display.count("'use_sim_time': use_sim_time"), 2)
+
+        robot = ROBOT_LAUNCH.read_text()
+        for name in ("'use_sim_time': use_sim_time", "'params_file': LaunchConfiguration('params_file')",
+                     "'pico_tcp': LaunchConfiguration('pico_tcp')"):
+            self.assertIn(name, robot)
 
     def test_manifest_declares_launch_runtime_dependencies(self):
         source = PACKAGE_MANIFEST.read_text()
