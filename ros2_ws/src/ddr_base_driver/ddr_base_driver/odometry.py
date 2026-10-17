@@ -58,6 +58,10 @@ class EncoderOdometry:
         self.v_left = self.v_right = 0.0
         self._sign = {'left': 1.0, 'right': 1.0}
         self._last_enc_time = None
+        # Diagnostics. A segment is a run of ENC lines without a silence >= encoder_timeout_sec.
+        self._closed = [0.0, 0, 0]  # span [s], intervals, missed lines of finished segments
+        self._seg_start = None
+        self._seg_lines = 0
 
     def set_command(self, left_vel, right_vel):
         """Remember the sign of the last non-zero VEL sent to each wheel."""
@@ -72,7 +76,8 @@ class EncoderOdometry:
 
     def update_enc(self, rpm_left, rpm_right, now):
         """Integrate one ENC sample over one firmware control period."""
-        self._last_enc_time = now  # only used for the silence timeout
+        self._count_line(now)
+        self._last_enc_time = now  # otherwise only used for the silence timeout
         dt = self.p.encoder_period_sec
         self.v_left = self.wheel_speed('left', rpm_left)
         self.v_right = self.wheel_speed('right', rpm_right)
@@ -83,8 +88,29 @@ class EncoderOdometry:
         self.theta = math.atan2(math.sin(self.theta + dtheta), math.cos(self.theta + dtheta))
 
     def twist(self, now):
-        """(linear, angular) velocity; zero once ENC has been silent too long."""
+        """(linear, angular) velocity; zero once ENC has been silent too long (no state change)."""
         if self._last_enc_time is None or now - self._last_enc_time >= self.p.encoder_timeout_sec:
-            self.v_left = self.v_right = 0.0
+            return 0.0, 0.0
         v = (self.v_right + self.v_left) / 2.0
         return v, (self.v_right - self.v_left) / self.p.wheel_separation
+
+    def _segment(self):
+        if self._seg_start is None:
+            return 0.0, 0, 0
+        span, intervals = self._last_enc_time - self._seg_start, self._seg_lines - 1
+        return span, intervals, max(0, round(span / self.p.encoder_period_sec) - intervals)
+
+    def _count_line(self, now):
+        last = self._last_enc_time
+        if last is None or now - last >= self.p.encoder_timeout_sec:
+            self._closed = [a + b for a, b in zip(self._closed, self._segment())]
+            self._seg_start, self._seg_lines = now, 0
+        self._seg_lines += 1
+
+    def diagnostics(self):
+        """missed_lines: ENC lines that should have arrived (span / encoder_period_sec) but did not.
+        mean_period_sec: mean ENC interval while moving, to calibrate encoder_period_sec (None
+        until two lines). Delayed lines that arrive together later are not counted as missed."""
+        span, intervals, missed = (a + b for a, b in zip(self._closed, self._segment()))
+        return {'missed_lines': missed,
+                'mean_period_sec': span / intervals if intervals else None}

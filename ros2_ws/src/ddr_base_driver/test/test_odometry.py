@@ -99,6 +99,28 @@ class EncoderOdometryTests(unittest.TestCase):
         run(odom, 30.0, 30.0, 4, dt=0.05)
         self.assertAlmostEqual(odom.x, v_of(30.0) * 0.2, places=12)
 
+    def test_twist_has_no_side_effect(self):
+        odom = EncoderOdometry()
+        run(odom, 30.0, 30.0, 2)
+        self.assertEqual(odom.twist(5.0), (0.0, 0.0))
+        self.assertAlmostEqual(odom.twist(0.15)[0], v_of(30.0), places=12)  # asked for an earlier time
+
+    def test_diagnostics_count_missed_lines(self):
+        odom = EncoderOdometry()
+        times = [0.0, 0.1, 0.2, 0.4, 0.5, 2.0, 2.1, 2.3]  # 0.3 lost; stop; 2.2 lost
+        for t in times:
+            odom.update_enc(10.0, 10.0, t)
+        self.assertEqual(odom.diagnostics()['missed_lines'], 2)
+
+    def test_diagnostics_burst_is_not_missed_and_period_is_measured(self):
+        odom = EncoderOdometry()
+        for t in (0.0, 0.101, 0.202, 0.45, 0.45, 0.505):  # 0.303 and 0.404 arrive late together
+            odom.update_enc(10.0, 10.0, t)
+        diag = odom.diagnostics()
+        self.assertEqual(diag['missed_lines'], 0)
+        self.assertAlmostEqual(diag['mean_period_sec'], 0.101, places=9)
+        self.assertIsNone(EncoderOdometry().diagnostics()['mean_period_sec'])
+
     def test_per_wheel_radius(self):
         odom = EncoderOdometry(EncoderParams(wheel_radius_left=0.03))
         self.assertAlmostEqual(odom.wheel_speed('left', 10.0), v_of(10.0) * 0.03 / R, places=12)
