@@ -46,6 +46,10 @@ run_base_driver_tests() {
   python3 -m unittest discover -s ros2_ws/src/ddr_base_driver/test -v
 }
 
+run_tools_tests() {
+  python3 -m unittest discover -s tools/mock_pico/tests -t . -v
+}
+
 run_secrets() {
   local found=0
   if grep -r --include="*.yaml" --include="*.yml" --include="*.md" --include="*.py" --include="*.sh" \
@@ -69,6 +73,9 @@ case "$MODE" in
   base-driver-tests)
     run_base_driver_tests
     ;;
+  tools-tests)
+    run_tools_tests
+    ;;
   secrets)
     run_secrets
     ;;
@@ -76,10 +83,11 @@ case "$MODE" in
     run_yaml_lint
     run_structure
     run_base_driver_tests
+    run_tools_tests
     run_secrets
     ;;
   *)
-    echo "Usage: scripts/ci/run-check.sh {yaml-lint|structure|base-driver-tests|secrets|all}" >&2
+    echo "Usage: scripts/ci/run-check.sh {yaml-lint|structure|base-driver-tests|tools-tests|secrets|all}" >&2
     exit 2
     ;;
 esac
