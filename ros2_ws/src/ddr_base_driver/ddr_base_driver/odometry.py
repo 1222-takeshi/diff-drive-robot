@@ -51,9 +51,74 @@ def parse_enc(line, signed=False):
     return values
 
 
+YAW_SOURCES = ('imu', 'gyro', 'encoder')
+IMU_STALE_TIMEOUT_SEC = 1.0  # same as base_driver_node
+
+
+def _wrap(angle):
+    return math.atan2(math.sin(angle), math.cos(angle))
+
+
+def resolve_yaw_source(yaw_source, use_imu_yaw):
+    """FR-B-6: return (source, warning). A non-empty yaw_source always wins."""
+    if not yaw_source:
+        return ('imu' if use_imu_yaw else 'encoder'), None
+    if yaw_source not in YAW_SOURCES:
+        raise ValueError(f'yaw_source must be one of {YAW_SOURCES} or empty, got {yaw_source!r}')
+    implied = {'imu': True, 'encoder': False}.get(yaw_source)
+    if implied is not None and implied != bool(use_imu_yaw):
+        return yaw_source, f'yaw_source={yaw_source} overrides use_imu_yaw={use_imu_yaw}'
+    return yaw_source, None
+
+
+def covariance(diagonal):
+    """FR-B-8: 6 diagonal values -> row-major 6x6 list (36 values)."""
+    if len(diagonal) != 6:
+        raise ValueError(f'covariance diagonal needs 6 values, got {len(diagonal)}')
+    matrix = [0.0] * 36
+    for i, value in enumerate(diagonal):
+        matrix[i * 7] = float(value)
+    return matrix
+
+
+class ImuState:
+    """Latest IMU line, its age, and gz integrated between IMU lines (gyro)."""
+
+    def __init__(self, zero_on_start=False, stale_sec=IMU_STALE_TIMEOUT_SEC):
+        self.zero_on_start = zero_on_start
+        self.stale_sec = stale_sec
+        self.yaw = None
+        self.gz = 0.0
+        self.last_time = None
+        self.first_yaw = None
+        self.pending_gyro = 0.0
+
+    def update(self, yaw_deg, gz_deg, now):
+        """Store one IMU line. Returns True for the first one."""
+        yaw = math.radians(yaw_deg)
+        first = self.first_yaw is None
+        if first:
+            self.first_yaw = yaw
+        if self.fresh(now):
+            self.pending_gyro += math.radians(gz_deg) * (now - self.last_time)
+        self.yaw = _wrap(yaw - self.first_yaw) if self.zero_on_start else yaw
+        self.gz = math.radians(gz_deg)
+        self.last_time = now
+        return first
+
+    def fresh(self, now):
+        return self.last_time is not None and now - self.last_time < self.stale_sec
+
+    def take_gyro(self):
+        delta, self.pending_gyro = self.pending_gyro, 0.0
+        return delta
+
+
 class EncoderOdometry:
-    def __init__(self, params=None):
+    def __init__(self, params=None, yaw_source='encoder', imu=None):
         self.p = params or EncoderParams()
+        self.yaw_source = yaw_source
+        self.imu = imu or ImuState()
         self.x = self.y = self.theta = 0.0
         self.v_left = self.v_right = 0.0
         self._sign = {'left': 1.0, 'right': 1.0}
@@ -74,6 +139,20 @@ class EncoderOdometry:
         scale = self.p.firmware_encoder_slits / self.p.pulses_per_rev()
         return sign * rpm * scale * 2.0 * math.pi / 60.0 * self.p.radius(side)
 
+    def update_imu(self, yaw_deg, gz_deg, now):
+        """FR-B-5: the first IMU yaw is the initial theta (as in the driver)."""
+        if self.imu.update(yaw_deg, gz_deg, now):
+            self.theta = self.imu.yaw
+
+    def _yaw_delta(self, dtheta_enc, now):
+        fresh = self.imu.fresh(now)
+        gyro = self.imu.take_gyro()
+        if self.yaw_source == 'imu' and fresh:
+            return _wrap(self.imu.yaw - self.theta)
+        if self.yaw_source == 'gyro' and fresh:
+            return gyro
+        return dtheta_enc
+
     def update_enc(self, rpm_left, rpm_right, now):
         """Integrate one ENC sample over one firmware control period."""
         self._count_line(now)
@@ -82,16 +161,18 @@ class EncoderOdometry:
         self.v_left = self.wheel_speed('left', rpm_left)
         self.v_right = self.wheel_speed('right', rpm_right)
         ds = (self.v_right + self.v_left) / 2.0 * dt
-        dtheta = (self.v_right - self.v_left) / self.p.wheel_separation * dt
+        dtheta = self._yaw_delta((self.v_right - self.v_left) / self.p.wheel_separation * dt, now)
         self.x += ds * math.cos(self.theta + dtheta / 2.0)
         self.y += ds * math.sin(self.theta + dtheta / 2.0)
-        self.theta = math.atan2(math.sin(self.theta + dtheta), math.cos(self.theta + dtheta))
+        self.theta = _wrap(self.theta + dtheta)
 
     def twist(self, now):
         """(linear, angular) velocity; zero once ENC has been silent too long (no state change)."""
         if self._last_enc_time is None or now - self._last_enc_time >= self.p.encoder_timeout_sec:
             return 0.0, 0.0
         v = (self.v_right + self.v_left) / 2.0
+        if self.yaw_source in ('imu', 'gyro') and self.imu.fresh(now):
+            return v, self.imu.gz
         return v, (self.v_right - self.v_left) / self.p.wheel_separation
 
     def _segment(self):
@@ -114,3 +195,46 @@ class EncoderOdometry:
         span, intervals, missed = (a + b for a, b in zip(self._closed, self._segment()))
         return {'missed_lines': missed,
                 'mean_period_sec': span / intervals if intervals else None}
+
+
+class CommandOdometry:
+    """odom_source=command: base_driver_node.publish_odometry (ba94817) moved as is."""
+
+    def __init__(self, wheel_separation=0.14, max_vel_value=255, max_linear_speed=0.3,
+                 yaw_source='imu', imu=None):
+        self.wheel_separation = wheel_separation
+        self.max_vel_value = max_vel_value
+        self.max_linear_speed = max_linear_speed
+        self.yaw_source = yaw_source
+        self.imu = imu or ImuState()
+        self.left_vel = self.right_vel = 0
+        self.x = self.y = self.theta = 0.0
+        self.v = self.w = 0.0
+
+    def set_command(self, left_vel, right_vel):
+        self.left_vel, self.right_vel = left_vel, right_vel
+
+    def update_imu(self, yaw_deg, gz_deg, now):
+        if self.imu.update(yaw_deg, gz_deg, now):
+            self.theta = self.imu.yaw
+
+    def update(self, dt, now):
+        if dt <= 0:
+            return
+        v_left = self.left_vel / self.max_vel_value * self.max_linear_speed
+        v_right = self.right_vel / self.max_vel_value * self.max_linear_speed
+        v_linear = (v_left + v_right) / 2.0
+        v_angular = (v_right - v_left) / self.wheel_separation
+        fresh = self.imu.fresh(now)
+        gyro = self.imu.take_gyro()
+        if self.yaw_source == 'imu' and self.imu.yaw is not None and fresh:
+            self.theta = self.imu.yaw
+        elif self.yaw_source == 'gyro' and fresh:
+            self.theta += gyro
+        else:
+            self.theta += v_angular * dt
+        self.theta = _wrap(self.theta)
+        self.x += v_linear * math.cos(self.theta) * dt
+        self.y += v_linear * math.sin(self.theta) * dt
+        self.v = v_linear
+        self.w = self.imu.gz if (self.yaw_source in ('imu', 'gyro') and fresh) else v_angular
