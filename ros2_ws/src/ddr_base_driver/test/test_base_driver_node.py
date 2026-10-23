@@ -459,6 +459,28 @@ class NonBlockingRead(unittest.TestCase):
         self.assertEqual(self.lines, ['IMU 1.00 0.00 0.00 0.00 0.00 2.00', 'ENC 5 6'])
         self.assertEqual(ser.reads, [len(p) for p in parts])
 
+    def test_tcp_one_byte_at_a_time(self):
+        # AC-B-12: one byte per recv gives the same lines as one recv; no fragment is a line
+        data = b'ENC 1.00 2.00\nIMU 1.00 0.00 0.00 0.00 0.00 2.00\n'
+        a, b = self.tcp()
+        for k in range(len(data)):
+            b.sendall(data[k:k + 1])
+            self.wait_readable(a)
+            self.node.read_callback()
+            self.assertEqual(len(self.lines), data[:k + 1].count(b'\n'))
+        self.assertEqual(self.lines, ['ENC 1.00 2.00', 'IMU 1.00 0.00 0.00 0.00 0.00 2.00'])
+
+    def test_serial_one_byte_at_a_time(self):
+        data = b'ENC 1.00 2.00\nIMU 1.00 0.00 0.00 0.00 0.00 2.00\n'
+        ser = FakeSerial()
+        self.node.use_tcp, self.node.ser = False, ser
+        for k in range(len(data)):
+            ser.feed(data[k:k + 1])
+            self.node.read_callback()
+            self.assertEqual(len(self.lines), data[:k + 1].count(b'\n'))
+        self.assertEqual(self.lines, ['ENC 1.00 2.00', 'IMU 1.00 0.00 0.00 0.00 0.00 2.00'])
+        self.assertEqual(ser.reads, [1] * len(data))
+
 
 if __name__ == '__main__':
     unittest.main()
