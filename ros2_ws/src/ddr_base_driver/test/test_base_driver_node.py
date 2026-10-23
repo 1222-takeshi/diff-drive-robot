@@ -313,6 +313,29 @@ class CommandModeTimerOrder(unittest.TestCase):
         self.assertEqual(stamps, {TICK_NS})  # stamp = node-clock time of the last integration
 
 
+class EncoderModeStamp(unittest.TestCase):
+    """encoder mode: /odom is stamped with the node-clock time of the ENC line integrated last."""
+
+    def test_stamp_is_the_enc_time(self):
+        CLOCK_NS[0] = 7 * TICK_NS  # startup
+        StubNode.overrides = {'odom_source': 'encoder', 'encoder_signed': True}
+        try:
+            node = bdn.BaseDriverNode()
+        finally:
+            StubNode.overrides = {}
+        CLOCK_NS[0] = 9 * TICK_NS
+        node.odom_timer_callback()  # no ENC yet: still published, stamped with the startup time
+        CLOCK_NS[0] = 10 * TICK_NS
+        node.parse_line('ENC 20.00 20.00')
+        CLOCK_NS[0] = 10 * TICK_NS + 150_000_000  # publish 0.15 s after the ENC line
+        node.odom_timer_callback()
+        first, second = node.pubs['odom'].msgs
+        self.assertEqual((first.header.stamp, first.pose.pose.position.x), (7 * TICK_NS, 0.0))
+        self.assertEqual(second.header.stamp, 10 * TICK_NS)
+        self.assertGreater(second.pose.pose.position.x, 0.0)
+        self.assertGreater(second.twist.twist.linear.x, 0.0)  # within encoder_timeout_sec
+
+
 class StartupParameterCheck(unittest.TestCase):
     """Should-2: invalid values stop the node at startup with a clear FATAL log, no exception."""
 

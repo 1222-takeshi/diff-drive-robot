@@ -249,7 +249,9 @@ class BaseDriverNode(Node):
         if line.startswith('ENC '):
             enc = parse_enc(line, self.odom.p.encoder_signed) if self.odom_source == 'encoder' else None
             if enc is not None:
-                self.odom.update_enc(enc[0], enc[1], self.get_clock().now().nanoseconds / 1e9)
+                now = self.get_clock().now()
+                self.odom.update_enc(enc[0], enc[1], now.nanoseconds / 1e9)
+                self.odom_stamp = now  # the pose and its node-clock time are kept together
             return
         if not line.startswith('IMU '):
             return
@@ -316,8 +318,10 @@ class BaseDriverNode(Node):
             stamp = self.odom_stamp
             v_linear, v_angular = self.odom.v, self.odom.w
         else:
-            stamp = self.get_clock().now()
-            v_linear, v_angular = self.odom.twist(stamp.nanoseconds / 1e9)
+            # Publish only: the pose integrated at the last ENC line, stamped with the node-clock
+            # time of that line (startup time until the first ENC line)
+            stamp = self.odom_stamp
+            v_linear, v_angular = self.odom.twist(self.get_clock().now().nanoseconds / 1e9)
 
         odom = Odometry()
         odom.header.stamp = stamp.to_msg()
