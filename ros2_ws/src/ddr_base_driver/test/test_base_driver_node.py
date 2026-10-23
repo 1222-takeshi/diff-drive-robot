@@ -1,7 +1,10 @@
 """base_driver_node without ROS (rclpy, msgs, pyserial stubbed): PR #81 Should-1, Should-2."""
 import importlib.util
 import math
+import select
+import socket
 import sys
+import time
 import types
 import unittest
 from pathlib import Path
@@ -349,6 +352,112 @@ class StartupParameterCheck(unittest.TestCase):
         self.assertEqual(node.startup_errors, [])
         self.assertEqual(len(node.timers), 3)
         self.assertFalse([m for level, m in node.get_logger().records if level == 'FATAL'])
+
+
+class FakeSerial:
+    """pyserial stand-in: bytes arrive with feed(); read() would block if asked for more."""
+
+    def __init__(self):
+        self.pending = b''
+        self.reads = []
+
+    def feed(self, data):
+        self.pending += data
+
+    @property
+    def in_waiting(self):
+        return len(self.pending)
+
+    def read(self, size):
+        self.reads.append(size)
+        if size > len(self.pending):
+            raise AssertionError('read() would block: asked %d, %d waiting'
+                                 % (size, len(self.pending)))
+        data, self.pending = self.pending[:size], self.pending[size:]
+        return data
+
+    def close(self):
+        pass
+
+
+class NonBlockingRead(unittest.TestCase):
+    """read_callback takes only the bytes already received (TCP, serial); keeps partial lines."""
+
+    def setUp(self):
+        self.node = make_node()
+        self.lines = []
+        self.node.parse_line = self.lines.append
+
+    def tcp(self):
+        a, b = socket.socketpair()
+        a.settimeout(0.1)  # same as connect(): a blocking recv would wait up to 0.1 s
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        self.node.use_tcp, self.node.conn = True, a
+        return a, b
+
+    def wait_readable(self, sock):
+        self.assertTrue(select.select([sock], [], [], 1.0)[0])
+
+    def test_tcp_returns_at_once_when_nothing_arrived(self):
+        self.tcp()
+        t0 = time.monotonic()
+        for _ in range(10):
+            self.node.read_callback()
+        self.assertLess(time.monotonic() - t0, 0.05)  # 10 blocking reads would take 1 s
+        self.assertEqual(self.lines, [])
+        self.assertIsNotNone(self.node.conn)
+
+    def test_tcp_partial_line_is_carried_over(self):
+        a, b = self.tcp()
+        b.sendall(b'ENC 10 2')
+        self.wait_readable(a)
+        self.node.read_callback()
+        self.assertEqual(self.lines, [])
+        b.sendall(b'0\nIMU 1.00 0.00 0.00 0.00 0.00 2.00\nENC')
+        self.wait_readable(a)
+        self.node.read_callback()
+        self.assertEqual(self.lines, ['ENC 10 20', 'IMU 1.00 0.00 0.00 0.00 0.00 2.00'])
+        b.sendall(b' 3 4\n')
+        self.wait_readable(a)
+        self.node.read_callback()
+        self.assertEqual(self.lines[-1], 'ENC 3 4')
+
+    def test_tcp_takes_every_line_that_arrived(self):
+        a, b = self.tcp()
+        b.sendall(b''.join(b'ENC %d %d\n' % (k, k) for k in range(50)))
+        self.wait_readable(a)
+        time.sleep(0.01)
+        self.node.read_callback()
+        self.assertEqual(self.lines, ['ENC %d %d' % (k, k) for k in range(50)])
+
+    def test_tcp_close_after_data(self):
+        a, b = self.tcp()
+        b.sendall(b'ENC 1 1\n')
+        b.close()
+        self.wait_readable(a)
+        self.node.read_callback()
+        self.assertEqual(self.lines, ['ENC 1 1'])
+        self.node.read_callback()
+        self.assertIsNone(self.node.conn)
+        self.assertTrue(self.node.needs_stop_on_reconnect)
+
+    def test_serial_reads_only_what_is_waiting_and_keeps_partial_lines(self):
+        ser = FakeSerial()
+        self.node.use_tcp, self.node.ser = False, ser
+        self.node.read_callback()
+        self.assertEqual(ser.reads, [])  # nothing waiting: read() is not called
+        parts = [b'IMU 1.00 0.00 0.00 0.0', b'0 0.00 2.00\nENC 5 ', b'6\n']
+        ser.feed(parts[0])
+        self.node.read_callback()
+        self.assertEqual(self.lines, [])
+        ser.feed(parts[1])
+        self.node.read_callback()
+        self.assertEqual(self.lines, ['IMU 1.00 0.00 0.00 0.00 0.00 2.00'])
+        ser.feed(parts[2])
+        self.node.read_callback()
+        self.assertEqual(self.lines, ['IMU 1.00 0.00 0.00 0.00 0.00 2.00', 'ENC 5 6'])
+        self.assertEqual(ser.reads, [len(p) for p in parts])
 
 
 if __name__ == '__main__':

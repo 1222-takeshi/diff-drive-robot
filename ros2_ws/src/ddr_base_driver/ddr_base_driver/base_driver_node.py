@@ -5,6 +5,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
 
+import select
 import socket
 import serial
 import math
@@ -175,15 +176,23 @@ class BaseDriverNode(Node):
             self.ser.write(data)
 
     def _raw_recv(self) -> bytes:
+        """Return only the bytes that have already arrived (never waits: one executor thread)."""
         if self.use_tcp and self.conn:
+            chunks = []
+            size = 0
             try:
-                data = self.conn.recv(256)
-                if data == b'':
-                    raise OSError('connection closed')
-                return data
+                while size < MAX_READ_BUFFER and select.select([self.conn], [], [], 0.0)[0]:
+                    data = self.conn.recv(MAX_READ_BUFFER - size)
+                    if data == b'':
+                        if chunks:
+                            break  # keep the bytes before the close; next call sees it
+                        raise OSError('connection closed')
+                    chunks.append(data)
+                    size += len(data)
+                return b''.join(chunks)
             except socket.timeout:
-                return b''
-            except OSError:
+                return b''.join(chunks)
+            except (OSError, ValueError):
                 self.get_logger().warn('TCP recv failed, reconnecting...')
                 self.conn.close()
                 self.conn = None
@@ -191,8 +200,9 @@ class BaseDriverNode(Node):
                 return b''
         elif not self.use_tcp and self.ser:
             try:
-                return self.ser.read(256)
-            except serial.SerialException:
+                waiting = self.ser.in_waiting
+                return self.ser.read(min(waiting, MAX_READ_BUFFER)) if waiting > 0 else b''
+            except (serial.SerialException, OSError):
                 self.get_logger().warn('Serial read failed, reconnecting...')
                 self.ser.close()
                 self.ser = None
