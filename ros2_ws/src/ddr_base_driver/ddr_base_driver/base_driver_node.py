@@ -18,6 +18,19 @@ from ddr_base_driver.odometry import (
 MAX_READ_BUFFER = 4096
 
 
+def startup_parameter_errors(encoder_period_sec, encoder_timeout_sec, odom_rate_hz):
+    """Return messages for parameter values the node cannot run with (empty if all valid)."""
+    errors = []
+    if not encoder_period_sec > 0:
+        errors.append(f'encoder_period_sec must be > 0, got {encoder_period_sec}')
+    elif not encoder_timeout_sec > encoder_period_sec:
+        errors.append(f'encoder_timeout_sec must be > encoder_period_sec ({encoder_period_sec}), '
+                      f'got {encoder_timeout_sec}')
+    if not odom_rate_hz > 0:
+        errors.append(f'odom_rate_hz must be > 0, got {odom_rate_hz}')
+    return errors
+
+
 class BaseDriverNode(Node):
     def __init__(self):
         super().__init__('base_driver_node')
@@ -64,6 +77,14 @@ class BaseDriverNode(Node):
         self.command_rate = self.get_parameter('command_rate_hz').value
         self.timeout_sec = self.get_parameter('timeout_sec').value
         self.use_imu_yaw = self.get_parameter('use_imu_yaw').value
+        self.startup_errors = startup_parameter_errors(
+            self.get_parameter('encoder_period_sec').value,
+            self.get_parameter('encoder_timeout_sec').value,
+            self.get_parameter('odom_rate_hz').value)
+        if self.startup_errors:
+            for error in self.startup_errors:
+                self.get_logger().fatal(f'Invalid parameter: {error}. Not starting.')
+            return
         self.setup_odometry()
 
         self.use_tcp = bool(self.tcp_host and self.tcp_port > 0)
@@ -84,6 +105,7 @@ class BaseDriverNode(Node):
         self.read_timer = self.create_timer(0.02, self.read_callback)
         self.odom_timer = self.create_timer(1.0 / self.odom_rate_hz, self.odom_timer_callback)
         self.last_time = self.get_clock().now()
+        self.odom_stamp = self.last_time
 
         self.connect()
 
@@ -270,23 +292,25 @@ class BaseDriverNode(Node):
 
         self.send_command(f'VEL {self.left_vel} {self.right_vel}\n'.encode())
         self.odom.set_command(self.left_vel, self.right_vel)
+        if self.odom_source == 'command':
+            # Integrate here with the command just sent, so /odom does not depend on timer order
+            dt = (now - self.last_time).nanoseconds / 1e9
+            self.last_time = now
+            if dt > 0:
+                self.odom.update(dt, now.nanoseconds / 1e9)
+                self.odom_stamp = now
 
     def odom_timer_callback(self):
-        now = self.get_clock().now()
-        dt = (now - self.last_time).nanoseconds / 1e9
-        self.last_time = now
-        t = now.nanoseconds / 1e9
         if self.odom_source == 'command':
-            if dt <= 0:
-                return
-            self.odom.set_command(self.left_vel, self.right_vel)
-            self.odom.update(dt, t)
+            # Publish only: the pose integrated last, stamped with the node-clock time of that step
+            stamp = self.odom_stamp
             v_linear, v_angular = self.odom.v, self.odom.w
         else:
-            v_linear, v_angular = self.odom.twist(t)
+            stamp = self.get_clock().now()
+            v_linear, v_angular = self.odom.twist(stamp.nanoseconds / 1e9)
 
         odom = Odometry()
-        odom.header.stamp = now.to_msg()
+        odom.header.stamp = stamp.to_msg()
         odom.header.frame_id = self.odom_frame
         odom.child_frame_id = self.base_frame
         odom.pose.pose.position.x = self.odom.x
@@ -317,6 +341,10 @@ class BaseDriverNode(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = BaseDriverNode()
+    if node.startup_errors:
+        Node.destroy_node(node)
+        rclpy.shutdown()
+        return 1
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
@@ -327,4 +355,4 @@ def main(args=None):
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
