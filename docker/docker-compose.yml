@@ -9,6 +9,8 @@ services:
     volumes:
       - ../ros2_ws/src:/ros2_ws/src
     environment:
+      - PICO_TCP=host.docker.internal:9000
+      # Transition: base_driver_node.py still reads these two as its tcp_* defaults.
       - PICO_TCP_HOST=host.docker.internal
       - PICO_TCP_PORT=9000
     stdin_open: true
