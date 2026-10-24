@@ -23,12 +23,6 @@ def generate_launch_description():
         description='Full path to map yaml file',
     )
 
-    static_tf = Node(
-        package='tf2_ros',
-        executable='static_transform_publisher',
-        arguments=['0.05', '0', '0.05', '0', '0', '0', 'base_link', 'laser_frame'],
-    )
-
     lidar_node = Node(
         package='ydlidar_ros2_driver',
         executable='ydlidar_ros2_driver_node',
@@ -51,7 +45,6 @@ def generate_launch_description():
 
     return LaunchDescription([
         declare_map,
-        static_tf,
         lidar_node,
         nav2_bringup,
     ])
