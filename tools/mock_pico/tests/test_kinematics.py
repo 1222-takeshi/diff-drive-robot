@@ -41,14 +41,14 @@ class Turn(unittest.TestCase):
     def test_left_turn_yaw_and_gz_positive(self):
         body, m = drive(-100, 100, 3.0)
         self.assertGreater(body.yaw, 0.0)
-        gz = float(body.imu_line(*m.omega).split()[6])
+        gz = float(body.imu_line().split()[6])
         expected = 2 * R * omega_ss(100) / B * 180 / math.pi
         self.assertAlmostEqual(gz, expected, delta=0.01 * expected)
 
     def test_right_turn_negative(self):
         body, m = drive(100, -100, 1.0)
         self.assertLess(body.yaw, 0.0)
-        self.assertLess(float(body.imu_line(*m.omega).split()[6]), 0.0)
+        self.assertLess(float(body.imu_line().split()[6]), 0.0)
 
 
 class ImuLine(unittest.TestCase):
@@ -56,13 +56,45 @@ class ImuLine(unittest.TestCase):
 
     def test_format_and_wrap(self):
         body = Body(imu_yaw_offset_deg=350.0)
-        self.assertEqual(body.imu_line(0.0, 0.0), 'IMU 350.00 0.00 0.00 0.00 0.00 0.00\n')
+        self.assertEqual(body.imu_line(), 'IMU 350.00 0.00 0.00 0.00 0.00 0.00\n')
         body.yaw = math.radians(20.0)
-        self.assertEqual(body.imu_line(0.0, 0.0).split()[1], '10.00')
+        self.assertEqual(body.imu_line().split()[1], '10.00')
         near_zero = Body()
         near_zero.yaw = math.radians(-0.001)  # 359.999 must not print as 360.00
-        self.assertEqual(near_zero.imu_line(0.0, 0.0).split()[1], '0.00')
-        self.assertEqual(len(body.imu_line(1.0, -1.0).split()), 7)
+        self.assertEqual(near_zero.imu_line().split()[1], '0.00')
+        body.advance(1.0, -1.0, 0.0)
+        self.assertEqual(len(body.imu_line().split()), 7)
+
+    def test_negative_and_multi_turn_yaw_wrap(self):
+        body = Body()
+        for deg, text in ((-90.0, '270.00'), (3 * 360 + 30.0, '30.00'), (-(3 * 360 + 30.0), '330.00')):
+            body.yaw = math.radians(deg)
+            self.assertEqual(body.imu_line().split()[1], text)
+        offset = Body(imu_yaw_offset_deg=30.0)
+        offset.yaw = math.radians(-100.0)
+        self.assertEqual(offset.imu_line().split()[1], '290.00')
+
+    def test_full_line_with_nonzero_gz(self):
+        body = Body()
+        body.yaw = math.radians(-90.0)
+        body.advance(-5.0, 5.0, 0.0)  # w = 0.0336 * 10 / 0.1287 rad/s = 149.58 deg/s
+        self.assertEqual(body.imu_line(), 'IMU 270.00 0.00 0.00 0.00 0.00 149.58\n')
+
+    def test_zero_gz_is_never_negative_zero(self):
+        body = Body()
+        body.advance(3.0, 3.0, 0.0)
+        self.assertEqual(body.imu_line().split()[6], '0.00')
+        body.advance(1.0, 1.0 - 1e-9, 0.0)  # tiny negative gz rounds to -0.0
+        self.assertEqual(body.imu_line().split()[6], '0.00')
+
+    def test_gz_follows_the_last_advance_even_for_zero_dt(self):
+        body = Body()
+        self.assertEqual(body.imu_line().split()[6], '0.00')  # initial omega is 0
+        body.advance(-5.0, 5.0, 0.1)
+        self.assertEqual(body.imu_line().split()[6], '149.58')
+        body.advance(0.0, 0.0, 0.0)  # the stop is visible at once; yaw keeps the motion
+        self.assertEqual(body.imu_line().split()[6], '0.00')
+        self.assertGreater(body.yaw, 0.0)
 
     def test_substeps_match_closed_form_arc(self):
         body = Body()
