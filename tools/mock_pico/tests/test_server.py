@@ -4,6 +4,7 @@ import struct
 import threading
 import time
 import unittest
+from unittest import mock
 
 from tools.mock_pico.mock_pico import Server, build_parser, make_mock
 
@@ -24,12 +25,15 @@ class Client:
         self.buf = b''
         self.eof = False
 
-    def read(self, seconds, keepalive=None):
-        """Return [(monotonic time, line)] received in `seconds`; send `keepalive` every 100 ms."""
+    def read(self, seconds, keepalive=None, until=None):
+        """Return [(monotonic time, line)] received in at most `seconds`.
+
+        Send `keepalive` every 100 ms. Stop early once `until(out)` is true.
+        """
         start = time.monotonic()
         end, out, next_send = start + seconds, [], start
         self.sock.settimeout(0.01)
-        while time.monotonic() < end and not self.eof:
+        while time.monotonic() < end and not self.eof and not (until and until(out)):
             if keepalive and time.monotonic() >= next_send:
                 self.sock.sendall(keepalive)
                 next_send += 0.1
@@ -66,6 +70,7 @@ class ServerCase(unittest.TestCase):
     def stop(self):
         self.server.close()
         self.thread.join(2.0)
+        self.assertFalse(self.thread.is_alive())
 
     def connect(self):
         c = Client(self.server.port)
@@ -74,19 +79,19 @@ class ServerCase(unittest.TestCase):
 
 
 class Stream(ServerCase):
-    def test_format_and_average_period(self):
-        """AC-M-1 and FR-M-2: IMU from the first moment, ENC while moving, 100 ms +-1%."""
+    def test_format_and_presence(self):
+        """AC-M-1 and FR-M-2: IMU from the first moment and ENC while moving (period: virtual time)."""
         c = self.connect()
-        rows = c.read(3.0, keepalive=b'VEL 100 100\n')
-        imu = [(t, x) for t, x in rows if x.startswith('IMU ')]
-        enc = [(t, x) for t, x in rows if x.startswith('ENC ')]
-        self.assertTrue(all(len(x.split()) == 7 and len(x.split()[1].split('.')[1]) == 2 for _, x in imu))
-        self.assertTrue(all(len(x.split()) == 3 and len(x.split()[1].split('.')[1]) == 2 for _, x in enc))
+        rows = c.read(2.0, keepalive=b'VEL 100 100\n',
+                      until=lambda r: sum(x.startswith('IMU ') for _, x in r) >= 5
+                      and sum(x.startswith('ENC ') for _, x in r) >= 5)
+        imu = [x for _, x in rows if x.startswith('IMU ')]
+        enc = [x for _, x in rows if x.startswith('ENC ')]
+        self.assertTrue(all(len(x.split()) == 7 and len(x.split()[1].split('.')[1]) == 2 for x in imu))
+        self.assertTrue(all(len(x.split()) == 3 and len(x.split()[1].split('.')[1]) == 2 for x in enc))
         self.assertEqual(len(rows), len(imu) + len(enc))
-        for name, lines in (('IMU', imu), ('ENC', enc)):
-            self.assertGreaterEqual(len(lines), 25, name)
-            mean = (lines[-1][0] - lines[0][0]) / (len(lines) - 1)
-            self.assertAlmostEqual(mean, 0.1, delta=0.001, msg=name)
+        self.assertGreaterEqual(len(imu), 5)
+        self.assertGreaterEqual(len(enc), 5)
 
     def test_garbage_does_not_crash(self):
         """NFR-M-5: binary, a 64 KB run, a partial line, and a reset."""
@@ -95,9 +100,19 @@ class Stream(ServerCase):
         c1.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
         c1.close()  # RST
         c2 = self.connect()
-        self.assertTrue(any(x.startswith('IMU ') for _, x in c2.read(0.25)))
+        rows = c2.read(2.0, until=lambda r: any(x.startswith('IMU ') for _, x in r))
+        self.assertTrue(any(x.startswith('IMU ') for _, x in rows))
         self.assertTrue(self.thread.is_alive())
         self.assertEqual(self.mock.wheel.target, [0, 0])
+
+    def test_client_over_the_send_limit_is_dropped(self):
+        """A client that cannot take the output is cut off, not waited for."""
+        with mock.patch('tools.mock_pico.mock_pico.MAX_OUTBUF', 10):
+            c = self.connect()
+            c.read(2.0, until=lambda r: c.eof)
+        self.assertTrue(c.eof)
+        self.assertTrue(wait_for(lambda: any(x == 'disconnect slow_client' for x in self.log)))
+        self.assertTrue(self.thread.is_alive())
 
 
 class InvalidLines(ServerCase):
@@ -134,22 +149,21 @@ class Reconnect(ServerCase):
     def test_new_connection_replaces_old_and_pose_is_kept(self):
         """AC-M-7, FR-M-1, FR-M-5"""
         c1 = self.connect()
-        c1.read(0.05)
-        sent = time.monotonic()
         c1.sock.sendall(b'VEL -100 100\n')
         self.assertTrue(wait_for(lambda: self.mock.wheel.target == [-100, 100]))
         c2 = self.connect()
-        c1.read(0.5)
+        c1.read(2.0)
         self.assertTrue(c1.eof)  # the old connection was closed
-        self.assertEqual(self.mock.wheel.target, [-100, 100])  # no stop on disconnect, only the watchdog
-        self.assertTrue(wait_for(lambda: self.mock.wheel.target == [0, 0]))
-        self.assertAlmostEqual(time.monotonic() - sent, 0.3, delta=0.1)
-        time.sleep(0.15)  # let the stopped cycle finish
+        self.assertTrue(wait_for(lambda: self.mock.wheel.target == [0, 0], 2.0))  # only the watchdog stops
+        self.assertTrue(any(x.startswith('watchdog') for x in self.log))
+        cycles = self.mock.cycles
+        self.assertTrue(wait_for(lambda: self.mock.cycles >= cycles + 2, 2.0))  # the stopped cycle is done
         yaw = self.mock.body.yaw
         self.assertGreater(yaw, 0.0)
         c2.close()
         c3 = self.connect()
-        first = next(x for _, x in c3.read(0.25) if x.startswith('IMU '))
+        rows = c3.read(2.0, until=lambda r: any(x.startswith('IMU ') for _, x in r))
+        first = next(x for _, x in rows if x.startswith('IMU '))
         self.assertEqual(self.mock.body.yaw, yaw)
         self.assertEqual(first + '\n', self.mock.body.imu_line())  # same yaw as before the reconnect
         self.assertNotEqual(first.split()[1], '0.00')

@@ -118,6 +118,23 @@ class Watchdog(unittest.TestCase):
         self.assertEqual(mock.body.yaw, yaw)  # nothing moves after the stop
 
 
+    def test_vel_after_expiry_is_judged_against_the_old_command(self):
+        # FR-M-10: a VEL arriving past the deadline must not hide the expiry
+        mock = new_mock()
+        mock.on_rx(b'VEL 100 100\n', 0.0)
+        for k in range(1, 301):
+            mock.tick(k * 0.001)
+        self.assertGreater(mock.wheel.ramp[0], 0.0)
+        self.assertEqual(mock.events, [])
+        mock.on_rx(b'VEL 100 100\n', 0.35)  # no tick between: 350 ms after the old VEL
+        self.assertEqual([e[1] for e in mock.events], ['watchdog'])
+        self.assertEqual(mock.wheel.ramp, [0.0, 0.0])
+        self.assertEqual(mock.wheel.omega, [0.0, 0.0])
+        self.assertEqual(mock.wheel.target, [100, 100])  # the new command applies after the stop
+        mock.tick(0.4)
+        self.assertEqual(mock.wheel.ramp, [5.0, 5.0])  # ramps up again from 0
+
+
 class FirstVelMargin(unittest.TestCase):
     """Straight run with the first VEL arriving inside a control period (AC-M-6 input).
 

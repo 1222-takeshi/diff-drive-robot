@@ -21,6 +21,7 @@ from tools.mock_pico.wheel_model import WheelModel  # noqa: E402
 
 RESYNC_SEC = 1.0  # if the host stalls longer than this, restart the cycle clock
 EPS = 1e-9        # float tolerance on the cycle clock [s]
+MAX_OUTBUF = 64 * 1024  # unsent bytes allowed before the client is dropped as too slow
 
 
 class MockPico:
@@ -42,6 +43,7 @@ class MockPico:
 
     def on_rx(self, data, now):
         """Feed received bytes (FR-M-3/6/7)."""
+        self._expire_watchdog(now)  # judge the old command before a new VEL renews it
         for line in self.splitter.feed(data):
             if self.cmd.apply(line, now):
                 self.wheel.set_target(self.cmd.left, self.cmd.right, now)
@@ -53,14 +55,18 @@ class MockPico:
             self.body.advance(omega[0], omega[1], upto - self.done)
             self.done = upto
 
-    def tick(self, now):
-        phase = now - self.cycle_start
+    def _expire_watchdog(self, now):
         omega = list(self.wheel.omega)
         if self.wheel.check_watchdog(now):
             self.events.append((now, 'watchdog', 'moving' if any(omega) else 'idle'))
             # the motion up to the stop still counts: integrate it with the omega before the stop
+            phase = now - self.cycle_start
             self._integrate_to(min(max(phase, 0.0), self.period), omega)
             self.body.advance(0.0, 0.0, 0.0)  # omega is 0 from here (gz)
+
+    def tick(self, now):
+        self._expire_watchdog(now)
+        phase = now - self.cycle_start
         if phase < self.period - EPS:
             return []
         self._integrate_to(self.period, self.wheel.omega)
@@ -118,10 +124,15 @@ class Server:
         self.mock, self.clock, self.log = mock, clock, log
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.listener.bind((host, port))
-        self.listener.listen(4)
+        try:
+            self.listener.bind((host, port))
+            self.listener.listen(4)
+        except OSError:
+            self.listener.close()
+            raise
         self.port = self.listener.getsockname()[1]
         self.client = None
+        self.outbuf = bytearray()  # unsent bytes of the client
         self.running = True
 
     def _drop(self, reason):
@@ -129,35 +140,53 @@ class Server:
         if self.client is not None:
             self.client.close()
             self.client = None
+            self.outbuf.clear()
             self.mock.events.append((self.clock(), 'disconnect', reason))
+
+    def _flush(self):
+        """Send what the socket takes now; never block."""
+        if self.client is None or not self.outbuf:
+            return
+        try:
+            sent = self.client.send(self.outbuf)
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError:
+            self._drop('send_error')
+            return
+        del self.outbuf[:sent]
 
     def serve_once(self, timeout=0.005):
         socks = [self.listener] + ([self.client] if self.client else [])
-        readable, _, _ = select.select(socks, [], [], timeout)
+        writing = [self.client] if self.client and self.outbuf else []
+        readable, writable, _ = select.select(socks, writing, [], timeout)
         now = self.clock()
         if self.listener in readable:
             conn, peer = self.listener.accept()
             self._drop('replaced')
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            conn.settimeout(0.5)  # a client that stops reading is dropped, not waited for
+            conn.setblocking(False)  # a client that stops reading is dropped, not waited for
             self.client = conn
             self.mock.on_connect()
             self.mock.events.append((now, 'connect', '%s:%d' % peer[:2]))
         if self.client is not None and self.client in readable:
             try:
                 data = self.client.recv(4096)
+            except (BlockingIOError, InterruptedError):
+                data = None
             except OSError:
                 data = b''
             if data:
                 self.mock.on_rx(data, now)
-            else:
+            elif data is not None:
                 self._drop('eof')
         lines = self.mock.tick(now)
         if self.client is not None and lines:
-            try:
-                self.client.sendall(''.join(lines).encode('ascii'))
-            except OSError:
-                self._drop('send_error')
+            self.outbuf += ''.join(lines).encode('ascii')
+            if len(self.outbuf) > MAX_OUTBUF:
+                self._drop('slow_client')
+        if self.client is not None and (writable or lines):
+            self._flush()
         for _, name, detail in self.mock.events:
             self.log(f'{name} {detail}'.rstrip())
         self.mock.events.clear()
