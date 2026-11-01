@@ -35,6 +35,10 @@ diff-drive-robot/
 └── .github/        # PR/Issueテンプレート
 ```
 
+## Docker
+
+- Pico の TCP 接続先は `PICO_TCP`（`host:port`）で渡す。移行期間のあいだは、`base_driver_node.py` が今も読んでいる `PICO_TCP_HOST` と `PICO_TCP_PORT` も `docker/docker-compose.yml` に残している
+
 ## 安全上の注意
 
 - 初期テストでは車輪を床から浮かせる

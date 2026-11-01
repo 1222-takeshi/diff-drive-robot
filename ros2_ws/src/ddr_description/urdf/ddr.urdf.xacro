@@ -1,12 +1,22 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="ddr">
 
-  <xacro:property name="wheel_separation" value="0.14"/>
-  <xacro:property name="wheel_diameter" value="0.065"/>
-  <xacro:property name="wheel_width" value="0.025"/>
+  <!-- Measured 2026-10-17: tyre outer diameter 67.2 mm, tread 128.7 mm (geometric). -->
+  <xacro:property name="wheel_separation" value="0.1287"/>
+  <xacro:property name="wheel_diameter" value="0.0672"/>
+  <!-- Provisional values (DQ-8): replace when measured. -->
+  <xacro:property name="wheel_width" value="0.0246"/>
   <xacro:property name="chassis_length" value="0.20"/>
   <xacro:property name="chassis_width" value="0.15"/>
   <xacro:property name="chassis_height" value="0.04"/>
+  <xacro:property name="imu_x" value="0"/>
+  <xacro:property name="imu_y" value="0"/>
+  <xacro:property name="imu_z" value="0"/>
+  <xacro:property name="imu_rpy" value="0 0 0"/>
+  <xacro:property name="laser_x" value="0.05"/>
+  <xacro:property name="laser_y" value="0"/>
+  <xacro:property name="laser_z" value="0.05"/>
+  <xacro:property name="laser_rpy" value="0 0 0"/>
 
   <link name="base_link">
     <visual>
@@ -84,6 +94,29 @@
     <parent link="base_link"/>
     <child link="caster"/>
     <origin xyz="${chassis_length/2 - 0.02} 0 ${-(wheel_diameter/2 - 0.015)}"/>
+  </joint>
+
+  <!-- Child of base_link: odom->base_link comes from base_driver (DQ-5). -->
+  <link name="base_footprint"/>
+  <joint name="base_footprint_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="base_footprint"/>
+    <origin xyz="0 0 ${-wheel_diameter/2}"/>
+  </joint>
+
+  <link name="imu_link"/>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="${imu_x} ${imu_y} ${imu_z}" rpy="${imu_rpy}"/>
+  </joint>
+
+  <!-- Replaces the static TF that slam.launch.py used to publish (DQ-6). -->
+  <link name="laser_frame"/>
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser_frame"/>
+    <origin xyz="${laser_x} ${laser_y} ${laser_z}" rpy="${laser_rpy}"/>
   </joint>
 
 </robot>
