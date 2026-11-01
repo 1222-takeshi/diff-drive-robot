@@ -22,13 +22,14 @@ def omega_ss(vel, slits=20):
 
 
 class Straight(unittest.TestCase):
-    """AC-M-6: r*w_ss*(T-0.2) <= d <= r*w_ss*(T+0.4)."""
+    """AC-M-6 (v1.3.25): d = r*w_ss*(T - L_ramp) within 1% of r*w_ss*T, counted from t_B."""
 
     def test_distance(self):
-        body, _ = drive(100, 100, 5.0)
+        body, _ = drive(100, 100, 5.0)  # the first step is t_B
         w = omega_ss(100)
-        self.assertLessEqual(R * w * (5.0 - 0.2), body.x)
-        self.assertLessEqual(body.x, R * w * (5.0 + 0.4))
+        r_ss = 100 * 50 / 255
+        l_ramp = 0.1 * sum(1 - 5 * k / r_ss for k in range(1, math.ceil(r_ss / 5)))
+        self.assertLessEqual(abs(body.x - R * w * (5.0 - l_ramp)), 0.01 * R * w * 5.0)
         self.assertAlmostEqual(body.y, 0.0, places=12)
 
     def test_slit_ratio(self):

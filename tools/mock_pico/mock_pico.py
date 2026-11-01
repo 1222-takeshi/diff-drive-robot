@@ -5,6 +5,7 @@ Real time (time.monotonic) only paces the lines that are sent. The true pose adv
 virtual time: every control cycle moves the body by exactly ctrl_period (FR-M-11).
 """
 import argparse
+import csv
 import os
 import select
 import signal
@@ -22,12 +23,80 @@ from tools.mock_pico.wheel_model import WheelModel  # noqa: E402
 RESYNC_SEC = 1.0  # if the host stalls longer than this, restart the cycle clock
 EPS = 1e-9        # float tolerance on the cycle clock [s]
 MAX_OUTBUF = 64 * 1024  # unsent bytes allowed before the client is dropped as too slow
+TRUTH_PERIOD = 0.02     # truth.csv row interval [s] (50 Hz)
+HEADERS = {
+    'proto.csv': ('t_mono', 'dir', 'line'),
+    'events.csv': ('t_mono', 'event', 'detail'),
+    'truth.csv': ('t_mono', 't_virt', 'x', 'y', 'yaw_unwrapped', 'omega_l', 'omega_r', 'rampL', 'rampR'),
+}
+
+
+def _printable(line):
+    return ''.join(chr(c) if 32 <= c < 127 else '\\x%02x' % c for c in line)
+
+
+class RunLog:
+    """CSV logs of one run (FR-M-15). Times are injected; a write error warns once and stops."""
+
+    def __init__(self, directory):
+        self.failed = False
+        self._files, self._writers = {}, {}
+        try:
+            os.makedirs(directory, exist_ok=True)
+            for name, header in HEADERS.items():
+                f = open(os.path.join(directory, name), 'w', newline='')
+                self._files[name] = f
+                self._writers[name] = csv.writer(f)
+                self._writers[name].writerow(header)
+        except OSError as e:
+            self._fail(e)
+
+    def _fail(self, err):
+        if not self.failed:
+            self.failed = True
+            print(f'mock_pico: log disabled ({err})', file=sys.stderr, flush=True)
+
+    def _row(self, name, row):
+        if self.failed:
+            return
+        try:
+            self._writers[name].writerow(row)
+        except (OSError, ValueError) as e:
+            self._fail(e)
+
+    def proto(self, now, direction, line):
+        self._row('proto.csv', ('%.6f' % now, direction, line))
+
+    def event(self, now, name, detail):
+        self._row('events.csv', ('%.6f' % now, name, detail))
+
+    def truth(self, now, t_virt, body, wheel):
+        self._row('truth.csv', ('%.6f' % now, '%.9f' % t_virt, '%.9f' % body.x, '%.9f' % body.y,
+                                '%.9f' % body.yaw, '%.6f' % wheel.omega[0], '%.6f' % wheel.omega[1],
+                                '%.4f' % wheel.ramp[0], '%.4f' % wheel.ramp[1]))
+
+    def flush(self):
+        for f in self._files.values():
+            try:
+                f.flush()
+            except (OSError, ValueError) as e:
+                self._fail(e)
+
+    def close(self):
+        self.flush()
+        for f in self._files.values():
+            try:
+                f.close()
+            except OSError as e:
+                self._fail(e)
 
 
 class MockPico:
     """Firmware behaviour with injected time. tick(now) returns the lines to send."""
 
-    def __init__(self, wheel, body, now=0.0):
+    def __init__(self, wheel, body, now=0.0, runlog=None):
+        self.runlog = runlog
+        self._truth_t0, self._truth_n = now, 0  # truth.csv rows are on a 20 ms grid from here
         self.wheel, self.body = wheel, body
         self.period = wheel.ctrl_period
         self.splitter = LineSplitter()
@@ -41,14 +110,26 @@ class MockPico:
     def on_connect(self):
         self.splitter = LineSplitter()  # drop a partial line of the previous connection
 
+    def event(self, now, name, detail=''):
+        """Queue an event for the caller and write it to events.csv."""
+        self.events.append((now, name, detail))
+        if self.runlog is not None:
+            self.runlog.event(now, name, detail)
+
+    def close_logs(self):
+        if self.runlog is not None:
+            self.runlog.close()
+
     def on_rx(self, data, now):
         """Feed received bytes (FR-M-3/6/7)."""
         self._expire_watchdog(now)  # judge the old command before a new VEL renews it
         for line in self.splitter.feed(data):
+            if self.runlog is not None:
+                self.runlog.proto(now, 'rx', _printable(line))
             if self.cmd.apply(line, now):
                 self.wheel.set_target(self.cmd.left, self.cmd.right, now)
             else:
-                self.events.append((now, 'invalid_line', ascii(line)))
+                self.event(now, 'invalid_line', ascii(line))
 
     def _integrate_to(self, upto, omega):
         if upto > self.done:
@@ -58,13 +139,25 @@ class MockPico:
     def _expire_watchdog(self, now):
         omega = list(self.wheel.omega)
         if self.wheel.check_watchdog(now):
-            self.events.append((now, 'watchdog', 'moving' if any(omega) else 'idle'))
+            self.event(now, 'watchdog', 'moving' if any(omega) else 'idle')
             # the motion up to the stop still counts: integrate it with the omega before the stop
             phase = now - self.cycle_start
             self._integrate_to(min(max(phase, 0.0), self.period), omega)
             self.body.advance(0.0, 0.0, 0.0)  # omega is 0 from here (gz)
 
     def tick(self, now):
+        lines = self._run_cycle(now)
+        if self.runlog is not None:
+            for line in lines:
+                self.runlog.proto(now, 'tx', line.rstrip('\n'))
+            if now >= self._truth_t0 + self._truth_n * TRUTH_PERIOD - EPS:
+                self.runlog.truth(now, self.t_virt, self.body, self.wheel)
+                self._truth_n += 1
+                if now - (self._truth_t0 + self._truth_n * TRUTH_PERIOD) > RESYNC_SEC:
+                    self._truth_t0, self._truth_n = now, 1  # the host stalled: restart the grid
+        return lines
+
+    def _run_cycle(self, now):
         self._expire_watchdog(now)
         phase = now - self.cycle_start
         if phase < self.period - EPS:
@@ -100,7 +193,69 @@ def build_parser():
     a('--quantize', action='store_true')
     a('--signed-enc', action='store_true', help='signed ENC (not firmware compatible)')
     a('--fw-stop-dir', action='store_true', help='DQ-23: target 0 drives the forward side')
+    a('--log-dir', default=None, help='write proto.csv, events.csv, truth.csv here (FR-M-15)')
+    a('--params', default=None, help='YAML file of option values; CLI wins (needs PyYAML)')
     return p
+
+
+def import_yaml():
+    """PyYAML if installed, else None (FR-M-16)."""
+    try:
+        import yaml
+    except ImportError:
+        return None
+    return yaml
+
+
+def _check_type(key, value, default):
+    """Return the value as the option type, or None when it does not fit."""
+    if isinstance(default, bool):
+        return value if isinstance(value, bool) else None
+    if isinstance(default, str):
+        return value if isinstance(value, str) else None
+    if key == 'port':
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def resolve_args(parser, argv):
+    """Parse argv; fill the rest from --params, then defaults. Returns (args, sources)."""
+    args = parser.parse_args(argv)
+    defaults = vars(build_parser().parse_args([]))
+    unset = object()  # a non-str default is never passed through the option type
+    given = build_parser()
+    given.set_defaults(**{k: unset for k in defaults})
+    explicit = {k: v for k, v in vars(given.parse_args(argv)).items() if v is not unset}
+    sources = {k: 'cli' if k in explicit else 'default' for k in defaults}
+    if args.params:
+        yaml = import_yaml()
+        if yaml is None:
+            print('mock_pico: PyYAML is not installed; --params ignored (CLI and defaults only)',
+                  file=sys.stderr, flush=True)
+        else:
+            try:
+                with open(args.params) as f:
+                    loaded = yaml.safe_load(f)
+            except Exception as e:  # unreadable file or invalid YAML: report, no traceback
+                parser.error(f'cannot read --params file: {e}')
+            if loaded is None:
+                loaded = {}
+            if not isinstance(loaded, dict):
+                parser.error('--params file must be a mapping of option names to values')
+            allowed = set(defaults) - {'params', 'log_dir'}
+            for key, value in loaded.items():
+                if key not in allowed:
+                    print(f'mock_pico: unknown key in params file ignored: {key}', file=sys.stderr, flush=True)
+                    continue
+                typed = _check_type(key, value, defaults[key])
+                if typed is None:
+                    parser.error(f'params file: {key} has an invalid value {value!r}')
+                if key not in explicit:
+                    setattr(args, key, typed)
+                    sources[key] = 'yaml'
+    return args, sources
 
 
 def make_mock(args, now):
@@ -114,7 +269,8 @@ def make_mock(args, now):
         quantize=args.quantize, signed_enc=args.signed_enc, fw_stop_dir=args.fw_stop_dir)
     body = Body(wheel_radius=args.wheel_radius, wheel_separation=args.wheel_separation,
                 imu_yaw_offset_deg=args.imu_yaw_offset)
-    return MockPico(wheel, body, now)
+    runlog = RunLog(args.log_dir) if args.log_dir else None
+    return MockPico(wheel, body, now, runlog)
 
 
 class Server:
@@ -141,7 +297,7 @@ class Server:
             self.client.close()
             self.client = None
             self.outbuf.clear()
-            self.mock.events.append((self.clock(), 'disconnect', reason))
+            self.mock.event(self.clock(), 'disconnect', reason)
 
     def _flush(self):
         """Send what the socket takes now; never block."""
@@ -168,7 +324,7 @@ class Server:
             conn.setblocking(False)  # a client that stops reading is dropped, not waited for
             self.client = conn
             self.mock.on_connect()
-            self.mock.events.append((now, 'connect', '%s:%d' % peer[:2]))
+            self.mock.event(now, 'connect', '%s:%d' % peer[:2])
         if self.client is not None and self.client in readable:
             try:
                 data = self.client.recv(4096)
@@ -198,6 +354,8 @@ class Server:
         finally:
             self._drop('shutdown')
             self.listener.close()
+            if self.mock.runlog is not None:
+                self.mock.runlog.flush()
 
     def close(self):
         """Ask serve_forever to stop; it closes the sockets in its own thread."""
@@ -210,13 +368,13 @@ def _stop_on_sigterm(signum, frame):
 
 def main(argv=None):
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args, sources = resolve_args(parser, argv)
     if args.ctrl_period <= 0 or args.watchdog_sec <= 0:
         parser.error('--ctrl-period and --watchdog-sec must be positive')
     signal.signal(signal.SIGTERM, _stop_on_sigterm)  # same clean exit as Ctrl-C
     mock = make_mock(args, time.monotonic())
     server = Server(mock, args.host, args.port, log=lambda s: print(s, file=sys.stderr, flush=True))
-    print('mock_pico params: ' + ' '.join(f'{k}={v}' for k, v in sorted(vars(args).items())),
+    print('mock_pico params: ' + ' '.join(f'{k}={v}({sources[k]})' for k, v in sorted(vars(args).items())),
           file=sys.stderr, flush=True)
     print(f'mock_pico listening on {args.host}:{server.port}; {mock.wheel.describe()}',
           file=sys.stderr, flush=True)
@@ -228,6 +386,7 @@ def main(argv=None):
         b = mock.body
         print('final truth pose: x=%.6f y=%.6f yaw_unwrapped=%.6f t_virt=%.1f'
               % (b.x, b.y, b.yaw, mock.t_virt))
+        mock.close_logs()
     return 0
 
 

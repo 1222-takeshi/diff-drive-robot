@@ -136,35 +136,37 @@ class Watchdog(unittest.TestCase):
 
 
 class FirstVelMargin(unittest.TestCase):
-    """Straight run with the first VEL arriving inside a control period (AC-M-6 input).
+    """Straight run with the first VEL arriving inside a control period (AC-M-6, v1.3.25).
 
-    T counts from the first VEL. The lost time is one full period (the first cycle runs
-    at omega 0, FR-M-9 order) plus the ramp-up loss, so it is about 0.247 s, which is
-    below the AC-M-6 lower bound r_true w_ss (T - 0.2). The origin of T in AC-M-6 is
-    still open; this test pins the measured behaviour and the upper bound only.
+    T counts from t_B, the first cycle boundary that moves a wheel:
+    d = r_true w_ss (T - L_ramp) within 1% of r_true w_ss T.
     """
+    T_CYCLES = 50  # T = 5 s
 
-    def distance(self, offset, seconds=5.0):
-        """x at the last cycle end within `seconds` after the first VEL (t0 = offset)."""
+    def distance(self, offset):
+        """Distance from t_B to t_B + T; the VEL arrives `offset` s into the first period."""
         mock, t0 = new_mock(), round(offset * 1000)
-        for ms in range(0, t0 + round(seconds * 1000) + 1):
+        start = None
+        for ms in range(0, t0 + 6000):
             if ms >= t0 and (ms - t0) % 100 == 0:
                 mock.on_rx(b'VEL 100 100\n', ms / 1000.0)
             mock.tick(ms / 1000.0)
-        return mock.body.x
+            if start is None and mock.wheel.ramp[0] > 0:
+                start = (mock.cycles, mock.body.x, mock.body.y)
+            if start is not None and mock.cycles == start[0] + self.T_CYCLES:
+                return math.hypot(mock.body.x - start[1], mock.body.y - start[2])
+        self.fail('run too short')
 
-    def test_straight_distance_and_lost_time(self):
-        rpm_ss = 100 / 255 * 50
-        w_ss = rpm_ss * 24 / 20 * 2 * math.pi / 60
-        ramp_loss = sum(rpm_ss - r for r in (5, 10, 15)) / rpm_ss * 0.1
-        d0 = self.distance(0.0)
+    def test_straight_distance_from_t_b(self):
+        r_ss = 100 * 50 / 255
+        w_ss = r_ss * 24 / 20 * 2 * math.pi / 60
+        k_max = math.ceil(r_ss / 5) - 1
+        l_ramp = 0.1 * sum(1 - 5 * k / r_ss for k in range(1, k_max + 1))
+        expect = R * w_ss * (5.0 - l_ramp)
         for offset in (0.0, 0.05, 0.099):
             with self.subTest(offset=offset):
                 d = self.distance(offset)
-                self.assertAlmostEqual(d, d0, places=12)  # the VEL phase does not matter
-                self.assertLessEqual(d, R * w_ss * (5.0 + 0.4))
-                lost = 5.0 - d / (R * w_ss)
-                self.assertAlmostEqual(lost, 0.1 + ramp_loss, delta=1e-3)
+                self.assertLessEqual(abs(d - expect), 0.01 * R * w_ss * 5.0)
 
 
 if __name__ == '__main__':
