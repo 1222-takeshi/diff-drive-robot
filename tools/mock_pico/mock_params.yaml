@@ -1,0 +1,18 @@
+# Mock Pico parameters (FR-M-16). Keys are the CLI option names with '_' for '-'.
+# CLI options win over this file; this file wins over the built-in defaults.
+host: 0.0.0.0                   # listen address
+port: 9000                      # TCP port
+wheel_radius: 0.0336            # r_true [m]
+wheel_separation: 0.1287        # b_true [m]
+true_encoder_slits: 20          # P_true: pulses per wheel revolution of the real encoder
+true_encoder_gear_ratio: 1.0    # gear ratio in front of the encoder
+encoder_edges_per_slit: 1       # counted edges per slit
+firmware_encoder_slits: 24      # F: slit count the firmware assumes
+target_rpm_max_fw: 50.0         # rpm at VEL 255 in firmware units
+ramp_rpm_per_step: 5.0          # ramp change per control period [rpm]
+ctrl_period: 0.1                # control period [s], also the virtual time step
+watchdog_sec: 0.3               # stop when no valid VEL for this long [s]
+imu_yaw_offset: 0.0             # initial IMU yaw [deg]
+quantize: false                 # count whole pulses in ENC
+signed_enc: false               # signed ENC (not firmware compatible)
+fw_stop_dir: false              # target 0 drives the forward side (DQ-23)
