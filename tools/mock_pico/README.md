@@ -31,7 +31,7 @@ Recommended log directory: `~/workspace/robots-unity-sim/eval/<run_id>/mock/`. W
 
 ## Logs
 
-- `proto.csv`: `t_mono, dir, line` (`dir` is `rx` or `tx`; rx lines are cut at 63 characters)
+- `proto.csv`: `t_mono, dir, line` (`dir` is `rx` or `tx`; rx lines are cut at 63 characters; tx lines are logged only once fully sent to the client)
 - `events.csv`: `t_mono, event, detail` (`connect`, `disconnect`, `watchdog`, `invalid_line`)
 - `truth.csv` (50 Hz): `t_mono, t_virt, x, y, yaw_unwrapped, omega_l, omega_r, rampL, rampR`.
   `t_virt` grows by `ctrl_period` per control cycle, so about five rows share one value. `rampL`/`rampR` are rpm.
@@ -40,7 +40,7 @@ A write error prints one warning on stderr and stops logging; the mock keeps run
 
 ## YAML
 
-`mock_params.yaml` lists every key with its default. Priority: CLI > YAML > default. The startup line shows where each value came from (`default`, `yaml`, `cli`). PyYAML is optional: without it `--params` prints a warning and only the CLI and defaults are used. An unknown key is ignored with a warning; a value of the wrong type exits with code 2.
+`mock_params.yaml` lists every key with its default. Priority: CLI > YAML > default. The startup line shows where each value came from (`default`, `yaml`, `cli`). PyYAML is optional: without it `--params` prints a warning and only the CLI and defaults are used. An unknown key, a value of the wrong type, and a non-finite or out-of-range number (`.nan`, `.inf`, a huge integer) exit with code 2 and an error message (no traceback).
 
 ## Tests
 

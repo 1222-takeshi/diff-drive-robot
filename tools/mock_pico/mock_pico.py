@@ -6,6 +6,7 @@ virtual time: every control cycle moves the body by exactly ctrl_period (FR-M-11
 """
 import argparse
 import csv
+import math
 import os
 import select
 import signal
@@ -120,6 +121,11 @@ class MockPico:
         if self.runlog is not None:
             self.runlog.close()
 
+    def log_tx(self, now, line):
+        """Record a line the server has actually sent."""
+        if self.runlog is not None:
+            self.runlog.proto(now, 'tx', line.rstrip('\n'))
+
     def on_rx(self, data, now):
         """Feed received bytes (FR-M-3/6/7)."""
         self._expire_watchdog(now)  # judge the old command before a new VEL renews it
@@ -148,9 +154,7 @@ class MockPico:
     def tick(self, now):
         lines = self._run_cycle(now)
         if self.runlog is not None:
-            for line in lines:
-                self.runlog.proto(now, 'tx', line.rstrip('\n'))
-            if now >= self._truth_t0 + self._truth_n * TRUTH_PERIOD - EPS:
+            if now >=self._truth_t0 + self._truth_n * TRUTH_PERIOD - EPS:
                 self.runlog.truth(now, self.t_virt, self.body, self.wheel)
                 self._truth_n += 1
                 if now - (self._truth_t0 + self._truth_n * TRUTH_PERIOD) > RESYNC_SEC:
@@ -216,7 +220,11 @@ def _check_type(key, value, default):
     if key == 'port':
         return value if isinstance(value, int) and not isinstance(value, bool) else None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+        try:
+            number = float(value)
+        except (OverflowError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
     return None
 
 
@@ -247,8 +255,7 @@ def resolve_args(parser, argv):
             allowed = set(defaults) - {'params', 'log_dir'}
             for key, value in loaded.items():
                 if key not in allowed:
-                    print(f'mock_pico: unknown key in params file ignored: {key}', file=sys.stderr, flush=True)
-                    continue
+                    parser.error(f'params file: unknown key {key!r}')
                 typed = _check_type(key, value, defaults[key])
                 if typed is None:
                     parser.error(f'params file: {key} has an invalid value {value!r}')
@@ -289,6 +296,8 @@ class Server:
         self.port = self.listener.getsockname()[1]
         self.client = None
         self.outbuf = bytearray()  # unsent bytes of the client
+        self._pending = []         # (end offset in the sent stream, line) not yet fully sent
+        self._queued = self._sent = 0  # bytes queued / sent to this client so far
         self.running = True
 
     def _drop(self, reason):
@@ -297,10 +306,12 @@ class Server:
             self.client.close()
             self.client = None
             self.outbuf.clear()
+            self._pending.clear()
+            self._queued = self._sent = 0
             self.mock.event(self.clock(), 'disconnect', reason)
 
-    def _flush(self):
-        """Send what the socket takes now; never block."""
+    def _flush(self, now):
+        """Send what the socket takes now; never block. Log the lines that are fully sent."""
         if self.client is None or not self.outbuf:
             return
         try:
@@ -311,6 +322,9 @@ class Server:
             self._drop('send_error')
             return
         del self.outbuf[:sent]
+        self._sent += sent
+        while self._pending and self._pending[0][0] <= self._sent:
+            self.mock.log_tx(now, self._pending.pop(0)[1])
 
     def serve_once(self, timeout=0.005):
         socks = [self.listener] + ([self.client] if self.client else [])
@@ -339,10 +353,13 @@ class Server:
         lines = self.mock.tick(now)
         if self.client is not None and lines:
             self.outbuf += ''.join(lines).encode('ascii')
+            for line in lines:
+                self._queued += len(line)  # ASCII: one byte per character
+                self._pending.append((self._queued, line))
             if len(self.outbuf) > MAX_OUTBUF:
                 self._drop('slow_client')
         if self.client is not None and (writable or lines):
-            self._flush()
+            self._flush(now)
         for _, name, detail in self.mock.events:
             self.log(f'{name} {detail}'.rstrip())
         self.mock.events.clear()
@@ -369,7 +386,7 @@ def _stop_on_sigterm(signum, frame):
 def main(argv=None):
     parser = build_parser()
     args, sources = resolve_args(parser, argv)
-    if args.ctrl_period <= 0 or args.watchdog_sec <= 0:
+    if not all(math.isfinite(v) and v > 0 for v in (args.ctrl_period, args.watchdog_sec)):
         parser.error('--ctrl-period and --watchdog-sec must be positive')
     signal.signal(signal.SIGTERM, _stop_on_sigterm)  # same clean exit as Ctrl-C
     mock = make_mock(args, time.monotonic())

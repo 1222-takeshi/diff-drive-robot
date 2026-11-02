@@ -7,8 +7,6 @@ import math
 import os
 import socket
 import tempfile
-import threading
-import time
 import unittest
 from unittest import mock
 
@@ -18,6 +16,27 @@ from tools.mock_pico.mock_pico import Server, build_parser, make_mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 YAML_PATH = os.path.join(os.path.dirname(HERE), 'mock_params.yaml')
 R_TRUE, PERIOD = 0.0336, 0.1
+
+
+class FakeClient:
+    """A client socket for Server.serve_once(): send() takes `cap` bytes (None: all) or raises `error`."""
+
+    def __init__(self):
+        self.sent, self.inbox, self.cap, self.error, self.closed = bytearray(), b'', None, None, False
+
+    def send(self, data):
+        if self.error is not None:
+            raise self.error
+        n = len(data) if self.cap is None else min(self.cap, len(data))
+        self.sent += data[:n]
+        return n
+
+    def recv(self, size):
+        data, self.inbox = self.inbox[:size], self.inbox[size:]
+        return data
+
+    def close(self):
+        self.closed = True
 
 
 def make(log_dir, *extra):
@@ -54,9 +73,32 @@ class LogFiles(unittest.TestCase):
         make(self.dir).close_logs()
         self.assertEqual(sorted(os.listdir(self.dir)), ['events.csv', 'proto.csv', 'truth.csv'])
 
-    def test_proto_has_rx_and_tx(self):
+    def make_server(self, client=None):
+        """A Server on an injected clock (self.t[0]) with an optional fake client socket."""
+        self.t = [0.0]
         m = make(self.dir)
-        run_ms(m, 0, 250, first=0)
+        s = Server(m, '127.0.0.1', 0, clock=lambda: self.t[0], log=lambda line: None)
+        self.addCleanup(s.listener.close)
+        s.client = client
+        return m, s
+
+    def step(self, server, now, readable=(), writable=()):
+        """One serve_once() at time `now` with select() replaced: no real waiting."""
+        self.t[0] = now
+        with mock.patch.object(mock_pico.select, 'select',
+                               return_value=(list(readable), list(writable), [])):
+            server.serve_once()
+
+    def tx_rows(self, m):
+        m.close_logs()
+        return [r for r in rows(self.dir, 'proto.csv') if r['dir'] == 'tx']
+
+    def test_proto_has_rx_and_tx(self):
+        client = FakeClient()
+        client.inbox = b'VEL 100 100\n'
+        m, s = self.make_server(client)
+        for i in range(7):
+            self.step(s, i * 0.05, readable=[client] if client.inbox else [])
         m.close_logs()
         proto = rows(self.dir, 'proto.csv')
         self.assertEqual(list(proto[0]), ['t_mono', 'dir', 'line'])
@@ -64,6 +106,47 @@ class LogFiles(unittest.TestCase):
         tx = [r['line'] for r in proto if r['dir'] == 'tx']
         self.assertTrue(any(x.startswith('IMU ') for x in tx))
         self.assertTrue(any(x.startswith('ENC ') for x in tx))
+        self.assertEqual(''.join(x + '\n' for x in tx).encode(), bytes(client.sent))
+
+    def test_no_client_logs_no_tx(self):
+        m, s = self.make_server(None)
+        self.step(s, 0.1)
+        self.assertGreater(m.cycles, 0)  # a cycle ran and made an IMU line
+        self.assertEqual(self.tx_rows(m), [])
+
+    def test_tx_is_logged_when_sent_at_the_injected_time(self):
+        client = FakeClient()
+        m, s = self.make_server(client)
+        self.step(s, 0.1)
+        tx = self.tx_rows(m)
+        self.assertEqual([(r['t_mono'], r['line'][:4]) for r in tx], [('0.100000', 'IMU ')])
+
+    def test_send_error_logs_no_tx(self):
+        client = FakeClient()
+        client.error = OSError('broken pipe')
+        m, s = self.make_server(client)
+        self.step(s, 0.1)
+        self.assertIsNone(s.client)
+        self.assertEqual(self.tx_rows(m), [])
+
+    def test_would_block_logs_no_tx(self):
+        client = FakeClient()
+        client.error = BlockingIOError()
+        m, s = self.make_server(client)
+        self.step(s, 0.1)
+        self.assertIsNotNone(s.client)
+        self.assertEqual(self.tx_rows(m), [])
+
+    def test_partial_send_logs_the_line_once_it_is_fully_sent(self):
+        client = FakeClient()
+        client.cap = 5
+        m, s = self.make_server(client)
+        self.step(s, 0.1)
+        self.assertEqual(len(client.sent), 5)
+        client.cap = None
+        self.step(s, 0.15, writable=[client])
+        tx = self.tx_rows(m)
+        self.assertEqual([(r['t_mono'], r['line'][:4]) for r in tx], [('0.150000', 'IMU ')])
 
     def test_rx_line_is_cut_at_63_characters(self):
         m = make(self.dir)
@@ -80,18 +163,24 @@ class LogFiles(unittest.TestCase):
         self.assertEqual(list(ev[0]), ['t_mono', 'event', 'detail'])
         self.assertEqual([e['event'] for e in ev], ['invalid_line', 'watchdog'])
 
+    def pump(self, server, cond, limit=1000):
+        """Call serve_once() (it waits at most 5 ms in select) until `cond` holds."""
+        for _ in range(limit):
+            server.serve_once()
+            if cond():
+                return
+        self.fail('condition not reached')
+
     def test_connect_and_disconnect_events(self):
         m = make(self.dir)
         server = Server(m, '127.0.0.1', 0, log=lambda s: None)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+        self.addCleanup(server.listener.close)
         c = socket.create_connection(('127.0.0.1', server.port), timeout=2.0)
+        self.addCleanup(c.close)
         c.sendall(b'VEL 10 10\n')
-        time.sleep(0.2)
+        self.pump(server, lambda: m.wheel.target == [10, 10])
         c.close()
-        time.sleep(0.2)
-        server.close()
-        thread.join(2.0)
+        self.pump(server, lambda: server.client is None)
         m.close_logs()
         names = [e['event'] for e in rows(self.dir, 'events.csv')]
         self.assertEqual(names[0], 'connect')
@@ -196,9 +285,9 @@ class StraightFromTruthCsv(unittest.TestCase):
                 end = next(r for r in t if abs(float(r['t_virt']) - (t_b + self.T)) < 1e-9)
                 d = math.hypot(float(end['x']) - float(b['x']), float(end['y']) - float(b['y']))
                 expect = R_TRUE * w_ss * (self.T - l_ramp())
-                self.assertLessEqual(abs(d - expect), 0.01 * R_TRUE * w_ss * self.T)
-                print('AC-M-6 phase=%.3f d=%.6f expect=%.6f diff=%.4f%%'
-                      % (phase, d, expect, 100 * (d - expect) / (R_TRUE * w_ss * self.T)))
+                self.assertLessEqual(abs(d - expect), 0.01 * R_TRUE * w_ss * self.T,
+                                     'AC-M-6 phase=%.3f d=%.6f expect=%.6f diff=%.4f%%'
+                                     % (phase, d, expect, 100 * (d - expect) / (R_TRUE * w_ss * self.T)))
 
     def test_real_time_from_vel_to_t_b(self):
         for phase in self.PHASES:
@@ -207,8 +296,8 @@ class StraightFromTruthCsv(unittest.TestCase):
                 vel = next(float(r['t_mono']) for r in proto
                            if r['dir'] == 'rx' and r['line'].startswith('VEL'))
                 b = next(float(r['t_mono']) for r in t if float(r['rampL']) > 0)
-                self.assertLessEqual(b - vel, PERIOD + 0.03)
-                print('AC-M-6 phase=%.3f VEL->t_B real time %.3f s' % (phase, b - vel))
+                self.assertLessEqual(b - vel, PERIOD + 0.03,
+                                     'AC-M-6 phase=%.3f VEL->t_B real time %.3f s' % (phase, b - vel))
 
 
 class Params(unittest.TestCase):
@@ -254,11 +343,31 @@ class Params(unittest.TestCase):
         self.assertEqual((args.port, args.wheel_radius), (9100, 0.0336))
         self.assertTrue(set(src.values()) <= {'cli', 'default'})
 
-    def test_unknown_key_is_warned_and_ignored(self):
+    def test_unknown_key_exits_with_2_and_no_traceback(self):
         args, _, err = self.resolve([], {'no_such_key': 1, 'port': 9100})
+        self.assertIsNone(args)
+        self.assertEqual(self.exit_code, 2)
         self.assertIn('no_such_key', err)
-        self.assertEqual(args.port, 9100)
-        self.assertFalse(hasattr(args, 'no_such_key'))
+        self.assertNotIn('Traceback', err)
+
+    def test_non_finite_or_huge_numbers_exit_with_2(self):
+        nan, inf = float('nan'), float('inf')
+        for loaded in ({'ctrl_period': nan}, {'ctrl_period': inf}, {'wheel_radius': -inf},
+                       {'watchdog_sec': nan}, {'wheel_separation': 10 ** 400},
+                       {'true_encoder_slits': -10 ** 400}):
+            with self.subTest(loaded=loaded):
+                args, _, err = self.resolve([], loaded)
+                self.assertIsNone(args)
+                self.assertEqual(self.exit_code, 2)
+                self.assertNotIn('Traceback', err)
+
+    def test_main_rejects_non_finite_periods(self):
+        for flag in ('--ctrl-period', '--watchdog-sec'):
+            for text in ('nan', 'inf', '0', '-1'):
+                with self.subTest(flag=flag, text=text):
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                        mock_pico.main([flag, text, '--port', '0', '--host', '127.0.0.1'])
+                    self.assertEqual(cm.exception.code, 2)
 
     def test_wrong_type_exits_with_2_and_no_traceback(self):
         for loaded in ({'port': 'abc'}, {'wheel_radius': 'x'}, {'quantize': 1}, {'port': True}, [1, 2]):
