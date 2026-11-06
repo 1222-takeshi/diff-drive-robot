@@ -9,13 +9,27 @@ from unittest import mock
 from tools.mock_pico.mock_pico import Server, build_parser, make_mock
 
 
-def wait_for(cond, timeout=1.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if cond():
-            return True
-        time.sleep(0.002)
-    return cond()
+class LogCapture:
+    """The server log as a list that wakes waiters on every appended line.
+
+    Its Condition is shared with the serve pump in ServerCase: it is notified
+    on each appended line and after every serve_once iteration. State changes
+    happen inside serve_once and its log lines are drained at the end of the
+    same call, so a waiter that observes a state change also sees the log
+    lines of that iteration.
+    """
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self._lines = []
+
+    def append(self, line):
+        with self.cond:
+            self._lines.append(line)
+            self.cond.notify_all()
+
+    def __iter__(self):
+        return iter(list(self._lines))
 
 
 class Client:
@@ -60,12 +74,34 @@ class ServerCase(unittest.TestCase):
     argv = []
 
     def setUp(self):
-        self.log = []
+        self.log = LogCapture()
         self.mock = make_mock(build_parser().parse_args(self.argv), time.monotonic())
         self.server = Server(self.mock, '127.0.0.1', 0, log=self.log.append)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self._pump, daemon=True)
         self.thread.start()
         self.addCleanup(self.stop)
+
+    def _pump(self):
+        """serve_once loop standing in for serve_forever in the server thread.
+
+        Notifies the shared Condition after every iteration, so waiters wake
+        only once the iteration's state changes and log lines are both
+        visible. The finally block mirrors serve_forever's cleanup.
+        """
+        try:
+            while self.server.running:
+                self.server.serve_once()
+                with self.log.cond:
+                    self.log.cond.notify_all()
+        finally:
+            self.server._drop('shutdown')
+            self.server.listener.close()
+            if self.server.mock.runlog is not None:
+                self.server.mock.runlog.flush()
+
+    def wait_for(self, cond, timeout=1.0):
+        with self.log.cond:
+            return self.log.cond.wait_for(cond, timeout)
 
     def stop(self):
         self.server.close()
@@ -111,7 +147,7 @@ class Stream(ServerCase):
             c = self.connect()
             c.read(2.0, until=lambda r: c.eof)
         self.assertTrue(c.eof)
-        self.assertTrue(wait_for(lambda: any(x == 'disconnect slow_client' for x in self.log)))
+        self.assertTrue(self.wait_for(lambda: any(x == 'disconnect slow_client' for x in self.log)))
         self.assertTrue(self.thread.is_alive())
 
 
@@ -125,23 +161,23 @@ class InvalidLines(ServerCase):
         """AC-M-5"""
         c = self.connect()
         c.sock.sendall(b'VEL 10 10\n')
-        self.assertTrue(wait_for(lambda: self.mock.wheel.target == [10, 10]))
+        self.assertTrue(self.wait_for(lambda: self.mock.wheel.target == [10, 10]))
         stamp = self.mock.wheel._last_cmd
         bad = [b'VEL 300 0', b'VEL 10', b'VEL 1.5 2', b'VEL 10abc 20', b' VEL 10 10', b'FOO']
         c.sock.sendall(b'\n'.join(bad) + b'\n')
-        self.assertTrue(wait_for(lambda: self.invalid_count() == len(bad)))
+        self.assertTrue(self.wait_for(lambda: self.invalid_count() == len(bad)))
         self.assertEqual(self.mock.wheel.target, [10, 10])
         self.assertEqual(self.mock.wheel._last_cmd, stamp)
 
     def test_long_cr_and_byte_by_byte_lines_are_valid(self):
         c = self.connect()
         c.sock.sendall(b'VEL 50 51 ' + b'x' * 100 + b'\n')  # cut at 63 characters, still VEL 50 51
-        self.assertTrue(wait_for(lambda: self.mock.wheel.target == [50, 51]))
+        self.assertTrue(self.wait_for(lambda: self.mock.wheel.target == [50, 51]))
         c.sock.sendall(b'VEL 20 21\r')
-        self.assertTrue(wait_for(lambda: self.mock.wheel.target == [20, 21]))
+        self.assertTrue(self.wait_for(lambda: self.mock.wheel.target == [20, 21]))
         for b in b'VEL -30 31\n':
             c.sock.sendall(bytes([b]))
-        self.assertTrue(wait_for(lambda: self.mock.wheel.target == [-30, 31]))
+        self.assertTrue(self.wait_for(lambda: self.mock.wheel.target == [-30, 31]))
         self.assertEqual(self.invalid_count(), 0)
 
 
@@ -150,14 +186,14 @@ class Reconnect(ServerCase):
         """AC-M-7, FR-M-1, FR-M-5"""
         c1 = self.connect()
         c1.sock.sendall(b'VEL -100 100\n')
-        self.assertTrue(wait_for(lambda: self.mock.wheel.target == [-100, 100]))
+        self.assertTrue(self.wait_for(lambda: self.mock.wheel.target == [-100, 100]))
         c2 = self.connect()
         c1.read(2.0)
         self.assertTrue(c1.eof)  # the old connection was closed
-        self.assertTrue(wait_for(lambda: self.mock.wheel.target == [0, 0], 2.0))  # only the watchdog stops
-        self.assertTrue(any(x.startswith('watchdog') for x in self.log))
+        self.assertTrue(self.wait_for(lambda: self.mock.wheel.target == [0, 0], 2.0))  # only the watchdog stops
+        self.assertTrue(self.wait_for(lambda: any(x.startswith('watchdog') for x in self.log), 2.0))
         cycles = self.mock.cycles
-        self.assertTrue(wait_for(lambda: self.mock.cycles >= cycles + 2, 2.0))  # the stopped cycle is done
+        self.assertTrue(self.wait_for(lambda: self.mock.cycles >= cycles + 2, 2.0))  # the stopped cycle is done
         yaw = self.mock.body.yaw
         self.assertGreater(yaw, 0.0)
         c2.close()
