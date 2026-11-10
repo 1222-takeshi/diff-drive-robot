@@ -46,6 +46,18 @@ class ParamsSimTest(unittest.TestCase):
             'odom_rate_hz': (float, 20.0), 'max_linear_speed': (float, 0.2111),
         })
 
+    def test_yaml_hierarchy(self):
+        text = (PKG / 'config' / 'params_sim.yaml').read_text()
+        lines = [l for l in text.splitlines()
+                 if l.strip() and not l.lstrip().startswith('#')]
+        self.assertEqual(lines[:2], ['base_driver:', '  ros__parameters:'])
+        for line in lines[2:]:
+            self.assertRegex(line, r'^    \w+: \S.*$')
+
+    def test_node_name_matches_launch(self):
+        launch = (PKG / 'launch' / 'base_driver.launch.py').read_text()
+        self.assertIn("name='base_driver'", launch)
+
     def test_keys_are_declared_with_matching_types(self):
         declared = declared_defaults()
         for key, value in read_params('params_sim.yaml').items():
