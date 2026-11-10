@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import unittest
 
 
@@ -15,6 +16,34 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertEqual(workflow.count("actions/checkout@"), 1)
         self.assertEqual(workflow.count("actions/setup-python@"), 1)
         self.assertIn("bash scripts/ci/run-check.sh all", workflow)
+
+    def test_checks_run_on_the_dgx_self_hosted_runner(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+
+        self.assertIn("runs-on: [self-hosted, Linux, ARM64, dgx-spark, diff-drive-robot]", workflow)
+        self.assertNotIn("ubuntu-latest", workflow)
+
+    def test_checks_skip_fork_pull_requests(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = workflow.split("  checks:\n", 1)[1]
+        condition = re.search(r"^    if: (.+)$", job, re.M)
+
+        self.assertIsNotNone(condition)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", condition.group(1))
+        self.assertRegex(condition.group(1), r"github\.event_name (!=|==) '(pull_request|push)'")
+
+    def test_workflow_permissions_are_read_only_contents(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+
+        self.assertRegex(workflow, r"(?m)^permissions:\n  contents: read\n(?!  )")
+
+    def test_run_check_all_includes_repo_tests(self):
+        script = (ROOT / "scripts/ci/run-check.sh").read_text()
+        all_block = script.split("  all)\n", 1)[1]
+
+        self.assertIn("python3 -m unittest discover -s tests", script)
+        self.assertIn("  repo-tests)\n", script)
+        self.assertRegex(all_block.split(";;", 1)[0], r"run_repo_tests")
 
     def test_fallback_expects_the_named_hosted_job_and_keeps_roles_separate(self):
         workflow = (ROOT / ".github/workflows/ci-fallback.yml").read_text()
