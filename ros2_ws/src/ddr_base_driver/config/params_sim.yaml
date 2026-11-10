@@ -1,0 +1,14 @@
+# Parameters for simulation (mock_pico / Unity virtual Pico). Not for the real robot.
+# Pass the endpoint with the launch argument pico_tcp or the PICO_TCP environment variable.
+# Sources: measured dimensions; max_linear_speed = 50 rpm (firmware VEL 255) * F/P * 2*pi*r / 60 with F=24, P=20.
+# Real-robot values stay in params.yaml until calibration (#69-#72) decides them.
+base_driver:
+  ros__parameters:
+    wheel_separation: 0.1287
+    wheel_radius: 0.0336
+    encoder_slits: 20
+    firmware_encoder_slits: 24
+    odom_source: encoder
+    yaw_source: imu
+    odom_rate_hz: 20.0
+    max_linear_speed: 0.2111
