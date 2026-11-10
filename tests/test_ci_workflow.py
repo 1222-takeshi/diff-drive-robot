@@ -6,6 +6,23 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def eval_condition(expr, context):
+    """Evaluate `A != B || C == D` style expressions against a context."""
+
+    def operand(token):
+        token = token.strip()
+        if token.startswith("'") and token.endswith("'"):
+            return token[1:-1]
+        return context[token]
+
+    def compare(term):
+        left, op, right = re.fullmatch(r"(.+?)\s*(==|!=)\s*(.+)", term.strip()).groups()
+        equal = operand(left) == operand(right)
+        return equal if op == "==" else not equal
+
+    return any(compare(term) for term in expr.split("||"))
+
+
 class CiWorkflowTests(unittest.TestCase):
     def test_hosted_checks_are_a_single_named_job(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -29,8 +46,29 @@ class CiWorkflowTests(unittest.TestCase):
         condition = re.search(r"^    if: (.+)$", job, re.M)
 
         self.assertIsNotNone(condition)
-        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", condition.group(1))
-        self.assertRegex(condition.group(1), r"github\.event_name (!=|==) '(pull_request|push)'")
+        repo = "owner/repo"
+        cases = [
+            ("push", repo, True),
+            ("pull_request", repo, True),
+            ("pull_request", "fork/repo", False),
+        ]
+        for event, head, expected in cases:
+            with self.subTest(event=event, head=head):
+                context = {
+                    "github.event_name": event,
+                    "github.event.pull_request.head.repo.full_name": head,
+                    "github.repository": repo,
+                }
+                self.assertIs(eval_condition(condition.group(1), context), expected)
+
+    def test_checks_use_a_per_run_virtualenv(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        setup = workflow.index("actions/setup-python@")
+        venv = workflow.index('python -m venv "$RUNNER_TEMP/venv"')
+
+        self.assertGreater(venv, setup)
+        self.assertIn('echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"', workflow)
+        self.assertLess(venv, workflow.index("run-check.sh all"))
 
     def test_workflow_permissions_are_read_only_contents(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
