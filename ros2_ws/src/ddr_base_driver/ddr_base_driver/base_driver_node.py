@@ -1,9 +1,10 @@
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import Twist, TransformStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
+from tf2_ros import TransformBroadcaster
 
 import select
 import socket
@@ -63,6 +64,8 @@ class BaseDriverNode(Node):
         self.declare_parameter('encoder_period_sec', 0.1)
         self.declare_parameter('odom_frame', 'odom')
         self.declare_parameter('base_frame', 'base_link')
+        self.declare_parameter('imu_frame', 'imu_link')
+        self.declare_parameter('publish_tf', True)
         self.declare_parameter('odom_rate_hz', 5.0)
         self.declare_parameter('imu_yaw_zero_on_start', False)
         self.declare_parameter('pose_covariance_diagonal', [0.0] * 6)
@@ -107,6 +110,10 @@ class BaseDriverNode(Node):
         self.odom_timer = self.create_timer(1.0 / self.odom_rate_hz, self.odom_timer_callback)
         self.last_time = self.get_clock().now()
         self.odom_stamp = self.last_time
+        self.last_enc_time = None  # node-clock time of the last ENC line
+        self.last_pub_stamp = None  # last encoder-mode /odom stamp (never goes backwards)
+        self.last_tf_ns = None  # stamp of the last TF sent
+        self.tf_broadcaster = TransformBroadcaster(self) if self.publish_tf else None
 
         self.connect()
 
@@ -120,6 +127,8 @@ class BaseDriverNode(Node):
             self.get_logger().warn(warning)
         self.odom_frame = param('odom_frame')
         self.base_frame = param('base_frame')
+        self.imu_frame = param('imu_frame')
+        self.publish_tf = param('publish_tf')
         self.odom_rate_hz = param('odom_rate_hz')
         self.pose_covariance = covariance(param('pose_covariance_diagonal'))
         self.twist_covariance = covariance(param('twist_covariance_diagonal'))
@@ -137,7 +146,8 @@ class BaseDriverNode(Node):
             self.odom = EncoderOdometry(params, yaw_source, imu)
         self.get_logger().info(
             f'odom_source={self.odom_source} yaw_source={yaw_source} '
-            f'odom_rate_hz={self.odom_rate_hz} frames={self.odom_frame}->{self.base_frame}')
+            f'odom_rate_hz={self.odom_rate_hz} frames={self.odom_frame}->{self.base_frame} '
+            f'publish_tf={self.publish_tf}')
 
     def connect(self):
         if self.use_tcp:
@@ -251,6 +261,7 @@ class BaseDriverNode(Node):
             if enc is not None:
                 now = self.get_clock().now()
                 self.odom.update_enc(enc[0], enc[1], now.nanoseconds / 1e9)
+                self.last_enc_time = now
                 self.odom_stamp = now  # the pose and its node-clock time are kept together
             return
         if not line.startswith('IMU '):
@@ -271,7 +282,7 @@ class BaseDriverNode(Node):
     def publish_imu(self, yaw_rad: float, gyro_z: float):
         msg = Imu()
         msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = 'imu_link'
+        msg.header.frame_id = self.imu_frame
         msg.orientation.z = math.sin(yaw_rad / 2.0)
         msg.orientation.w = math.cos(yaw_rad / 2.0)
         msg.angular_velocity.z = math.radians(gyro_z)
@@ -318,10 +329,16 @@ class BaseDriverNode(Node):
             stamp = self.odom_stamp
             v_linear, v_angular = self.odom.v, self.odom.w
         else:
-            # Publish only: the pose integrated at the last ENC line, stamped with the node-clock
-            # time of that line (startup time until the first ENC line)
-            stamp = self.odom_stamp
-            v_linear, v_angular = self.odom.twist(self.get_clock().now().nanoseconds / 1e9)
+            # Publish only. FR-B-12: ENC integration time while running; publish-time now() before
+            # the first ENC and once ENC has been silent for encoder_timeout_sec (AC-B-15).
+            now = self.get_clock().now()
+            silent = (self.last_enc_time is None or
+                      (now - self.last_enc_time).nanoseconds / 1e9 >= self.odom.p.encoder_timeout_sec)
+            stamp = now if silent else self.odom_stamp
+            if self.last_pub_stamp is not None and stamp.nanoseconds < self.last_pub_stamp.nanoseconds:
+                stamp = self.last_pub_stamp
+            self.last_pub_stamp = stamp
+            v_linear, v_angular = self.odom.twist(now.nanoseconds / 1e9)
 
         odom = Odometry()
         odom.header.stamp = stamp.to_msg()
@@ -336,6 +353,25 @@ class BaseDriverNode(Node):
         odom.twist.twist.angular.z = v_angular
         odom.twist.covariance = self.twist_covariance
         self.odom_pub.publish(odom)
+        self.send_tf(stamp, odom)
+
+    def send_tf(self, stamp, odom):
+        # AC-B-13: one TF per stamp (a repeated stamp would raise TF_REPEATED_DATA)
+        if self.tf_broadcaster is None or stamp.nanoseconds == self.last_tf_ns:
+            return
+        self.last_tf_ns = stamp.nanoseconds
+        tf = TransformStamped()
+        tf.header.stamp = odom.header.stamp
+        tf.header.frame_id = self.odom_frame
+        tf.child_frame_id = self.base_frame
+        tf.transform.translation.x = odom.pose.pose.position.x
+        tf.transform.translation.y = odom.pose.pose.position.y
+        tf.transform.translation.z = 0.0
+        tf.transform.rotation.x = 0.0
+        tf.transform.rotation.y = 0.0
+        tf.transform.rotation.z = odom.pose.pose.orientation.z
+        tf.transform.rotation.w = odom.pose.pose.orientation.w
+        self.tf_broadcaster.sendTransform(tf)
 
     def destroy_node(self):
         for attempt in range(3):
