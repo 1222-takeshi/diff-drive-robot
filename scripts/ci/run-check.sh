@@ -50,6 +50,10 @@ run_tools_tests() {
   python3 -m unittest discover -s tools/mock_pico/tests -t . -v
 }
 
+run_repo_tests() {
+  python3 -m unittest discover -s tests -v
+}
+
 run_secrets() {
   local found=0
   if grep -r --include="*.yaml" --include="*.yml" --include="*.md" --include="*.py" --include="*.sh" \
@@ -76,6 +80,9 @@ case "$MODE" in
   tools-tests)
     run_tools_tests
     ;;
+  repo-tests)
+    run_repo_tests
+    ;;
   secrets)
     run_secrets
     ;;
@@ -84,10 +91,11 @@ case "$MODE" in
     run_structure
     run_base_driver_tests
     run_tools_tests
+    run_repo_tests
     run_secrets
     ;;
   *)
-    echo "Usage: scripts/ci/run-check.sh {yaml-lint|structure|base-driver-tests|tools-tests|secrets|all}" >&2
+    echo "Usage: scripts/ci/run-check.sh {yaml-lint|structure|base-driver-tests|tools-tests|repo-tests|secrets|all}" >&2
     exit 2
     ;;
 esac
