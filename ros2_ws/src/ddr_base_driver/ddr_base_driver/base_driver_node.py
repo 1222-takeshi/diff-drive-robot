@@ -111,7 +111,6 @@ class BaseDriverNode(Node):
         self.last_time = self.get_clock().now()
         self.odom_stamp = self.last_time
         self.last_enc_time = None  # node-clock time of the last ENC line
-        self.last_pub_stamp = None  # last encoder-mode /odom stamp (detects a clock that went back)
         self.last_tf_ns = None  # stamp of the last TF sent
         self.tf_broadcaster = TransformBroadcaster(self) if self.publish_tf else None
 
@@ -330,17 +329,11 @@ class BaseDriverNode(Node):
             v_linear, v_angular = self.odom.v, self.odom.w
         else:
             # FR-B-12 / AC-B-15: ENC time while running; now() before the first ENC and once silent
+            # Assumes the node clock does not go back; a clock reset is not handled here.
             now = self.get_clock().now()
-            if self.last_pub_stamp is not None and now.nanoseconds < self.last_pub_stamp.nanoseconds:
-                # Clock went back (e.g. /clock restarted): follow the new clock, forget old stamps
-                self.get_logger().warn('Node clock went backwards; stamps follow the new clock')
-                self.last_pub_stamp = self.last_tf_ns = None
-                if self.last_enc_time is not None and self.last_enc_time.nanoseconds > now.nanoseconds:
-                    self.last_enc_time = None
             timeout_ns = round(self.odom.p.encoder_timeout_sec * 1e9)  # one integer-ns decision
             silent = self.last_enc_time is None or now.nanoseconds - self.last_enc_time.nanoseconds >= timeout_ns
             stamp = now if silent else self.odom_stamp
-            self.last_pub_stamp = stamp
             v_linear, v_angular = (0.0, 0.0) if silent else self.odom.velocity(now.nanoseconds / 1e9)
 
         odom = Odometry()

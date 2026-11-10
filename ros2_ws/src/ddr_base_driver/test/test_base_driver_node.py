@@ -371,15 +371,6 @@ class EncoderModeStamp(unittest.TestCase):
         self.assertEqual((stopped.header.stamp, resumed.header.stamp), (1_600_000_000, 1_650_000_000))
         self.assertGreater(resumed.twist.twist.linear.x, 0.0)
 
-    def test_clock_going_back_follows_the_new_clock_and_tf_resumes(self):
-        self.enc(9_000_000_000)
-        self.publish(10_000_000_000)
-        self.assertEqual(self.publish(1_000_000_000).header.stamp, 1_000_000_000)  # not 10 s
-        self.enc(1_100_000_000)
-        self.assertEqual(self.publish(1_150_000_000).header.stamp, 1_100_000_000)
-        self.assertEqual([m.header.stamp for m in self.node.tf_sent][-2:], [1_000_000_000, 1_100_000_000])
-        self.assertEqual([lv for lv, _ in self.node.get_logger().records].count('WARN'), 1)
-
 
 class CommandModeStamp(unittest.TestCase):
     def test_stamp_stays_the_integration_time(self):
