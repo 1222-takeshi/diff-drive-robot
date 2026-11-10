@@ -7,6 +7,7 @@ import sys
 import time
 import types
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parents[1]
@@ -15,8 +16,9 @@ sys.path.insert(0, str(PKG))
 from ddr_base_driver.odometry import CommandOdometry, ImuState  # noqa: E402
 
 STUBBED = ('rclpy', 'rclpy.node', 'rclpy.qos', 'geometry_msgs', 'geometry_msgs.msg',
-           'nav_msgs', 'nav_msgs.msg', 'sensor_msgs', 'sensor_msgs.msg', 'serial')
+           'nav_msgs', 'nav_msgs.msg', 'sensor_msgs', 'sensor_msgs.msg', 'serial', 'tf2_ros')
 CLOCK_NS = [0]
+BROADCASTERS = []
 
 
 class Msg:
@@ -28,6 +30,25 @@ class Msg:
         value = Msg()
         object.__setattr__(self, name, value)
         return value
+
+
+class TransformStamped(Msg):
+    pass
+
+
+class TransformBroadcaster:
+    """Records every TransformStamped passed to sendTransform; remembers its node."""
+
+    def __init__(self, node):
+        self.node, self.sent = node, []
+        BROADCASTERS.append(self)
+
+    def sendTransform(self, transform):
+        self.sent.append(transform)
+
+
+def tf_msgs(node):
+    return [m for b in BROADCASTERS if b.node is node for m in b.sent]
 
 
 class Duration:
@@ -141,6 +162,9 @@ def stub_modules():
         msg = types.ModuleType(pkg + '.msg')
         setattr(msg, cls, Msg)
         mods[pkg], mods[pkg + '.msg'] = types.ModuleType(pkg), msg
+    mods['geometry_msgs.msg'].TransformStamped = TransformStamped
+    mods['tf2_ros'] = types.ModuleType('tf2_ros')
+    mods['tf2_ros'].TransformBroadcaster = TransformBroadcaster
     serial = types.ModuleType('serial')
     serial.SerialException, serial.Serial = SerialException, _serial
     mods['serial'] = serial
@@ -313,27 +337,118 @@ class CommandModeTimerOrder(unittest.TestCase):
         self.assertEqual(stamps, {TICK_NS})  # stamp = node-clock time of the last integration
 
 
-class EncoderModeStamp(unittest.TestCase):
-    """encoder mode: /odom is stamped with the node-clock time of the ENC line integrated last."""
+ENCODER = {'odom_source': 'encoder', 'encoder_signed': True}
 
-    def test_stamp_is_the_enc_time(self):
+
+class EncoderModeStamp(unittest.TestCase):
+    """FR-B-12 / AC-B-15: ENC time while running, publish-time now() before the first ENC and
+    after encoder_timeout_sec; never behind the previous publish."""
+
+    def test_stamp_rules(self):
         CLOCK_NS[0] = 7 * TICK_NS  # startup
-        StubNode.overrides = {'odom_source': 'encoder', 'encoder_signed': True}
+        StubNode.overrides = ENCODER
         try:
             node = bdn.BaseDriverNode()
         finally:
             StubNode.overrides = {}
-        CLOCK_NS[0] = 9 * TICK_NS
-        node.odom_timer_callback()  # no ENC yet: still published, stamped with the startup time
-        CLOCK_NS[0] = 10 * TICK_NS
+
+        def publish(ns):
+            CLOCK_NS[0] = ns
+            node.odom_timer_callback()
+            return node.pubs['odom'].msgs[-1]
+
+        self.assertEqual(publish(9 * TICK_NS).header.stamp, 9 * TICK_NS)  # before the first ENC
+        self.assertEqual(publish(10 * TICK_NS).header.stamp, 10 * TICK_NS)  # advances while idle
+        CLOCK_NS[0] = 11 * TICK_NS
         node.parse_line('ENC 20.00 20.00')
-        CLOCK_NS[0] = 10 * TICK_NS + 150_000_000  # publish 0.15 s after the ENC line
+        running = publish(11 * TICK_NS + 150_000_000)  # 0.15 s after the ENC line
+        self.assertEqual(running.header.stamp, 11 * TICK_NS)
+        self.assertGreater(running.pose.pose.position.x, 0.0)
+        self.assertGreater(running.twist.twist.linear.x, 0.0)
+        for ns in (11 * TICK_NS + 500_000_000, 11 * TICK_NS + 600_000_000):  # > timeout_sec
+            stopped = publish(ns)
+            self.assertEqual((stopped.header.stamp, stopped.twist.twist.linear.x), (ns, 0.0))
+        previous = stopped.header.stamp
+        node.parse_line('ENC 20.00 20.00')  # first ENC after the stop, same clock reading
+        self.assertGreaterEqual(publish(11 * TICK_NS + 600_000_000).header.stamp, previous)
+
+
+class CommandModeStamp(unittest.TestCase):
+    def test_stamp_stays_the_integration_time(self):
+        node = make_node()
+        CLOCK_NS[0] = 2 * TICK_NS
+        node.timer_callback()
+        for ns in (2 * TICK_NS + 30_000_000, 2 * TICK_NS + 90_000_000):
+            CLOCK_NS[0] = ns
+            node.odom_timer_callback()
+        self.assertEqual({m.header.stamp for m in node.pubs['odom'].msgs}, {2 * TICK_NS})
+
+
+MODES = {'command': {}, 'encoder': ENCODER}
+
+
+def run_mixed(mode, ticks=40, **extra):
+    """20 Hz odom timer; 5 Hz command timer (command) or 10 Hz ENC lines (encoder)."""
+    node = make_node(odom_rate_hz=20.0, **MODES[mode], **extra)
+    for k in range(1, ticks + 1):
+        CLOCK_NS[0] = k * 50_000_000
+        if mode == 'command' and k % 4 == 0:
+            node.timer_callback()
+        if mode == 'encoder' and k % 2 == 0:
+            node.parse_line('ENC 20.00 20.00')
         node.odom_timer_callback()
-        first, second = node.pubs['odom'].msgs
-        self.assertEqual((first.header.stamp, first.pose.pose.position.x), (7 * TICK_NS, 0.0))
-        self.assertEqual(second.header.stamp, 10 * TICK_NS)
-        self.assertGreater(second.pose.pose.position.x, 0.0)
-        self.assertGreater(second.twist.twist.linear.x, 0.0)  # within encoder_timeout_sec
+    return node
+
+
+class OdomTf(unittest.TestCase):
+    """FR-B-11/14, AC-B-6, AC-B-13: odom -> base_link TF next to /odom."""
+
+    def test_parameters_and_imu_frame(self):
+        node = make_node()
+        self.assertEqual((node.get_parameter('publish_tf').value,
+                          node.get_parameter('imu_frame').value), (True, 'imu_link'))
+        for overrides, frame in (({}, 'imu_link'), ({'imu_frame': 'imu_x'}, 'imu_x')):
+            node = make_node(**overrides)
+            node.parse_line('IMU 10.00 0.00 0.00 0.00 0.00 3.00')
+            self.assertEqual(node.pubs['imu'].msgs[-1].header.frame_id, frame)
+
+    def test_tf_has_the_pose_and_stamp_of_odom(self):
+        node = make_node(odom_frame='odom2', base_frame='base2')
+        for k in range(1, 6):
+            CLOCK_NS[0] = k * TICK_NS
+            node.cmd_vel_callback(twist(0.1, 0.6))
+            node.timer_callback()
+        node.odom_timer_callback()
+        odom, (tf,) = node.pubs['odom'].msgs[-1], tf_msgs(node)
+        self.assertIsInstance(tf, TransformStamped)
+        self.assertEqual((tf.header.frame_id, tf.child_frame_id), ('odom2', 'base2'))
+        self.assertEqual(tf.header.stamp, odom.header.stamp)
+        p, o = odom.pose.pose.position, odom.pose.pose.orientation
+        t, r = tf.transform.translation, tf.transform.rotation
+        self.assertGreater(p.x, 0.0)
+        self.assertEqual((t.x, t.y, t.z), (p.x, p.y, 0.0))
+        self.assertEqual((r.x, r.y, r.z, r.w), (0.0, 0.0, o.z, o.w))
+
+    def test_same_stamp_is_not_sent_twice_but_odom_is(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                node = run_mixed(mode)
+                stamps = [m.header.stamp for m in node.pubs['odom'].msgs]
+                self.assertEqual(len(stamps), 40)
+                self.assertLess(len(set(stamps)), 40)  # repeated stamps do occur
+                self.assertEqual([m.header.stamp for m in tf_msgs(node)],
+                                 list(dict.fromkeys(stamps)))  # one TF per new stamp
+
+    def test_publish_tf_false_sends_nothing_but_odom(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                node = run_mixed(mode, ticks=8, publish_tf=False)
+                self.assertEqual([b for b in BROADCASTERS if b.node is node], [])
+                self.assertEqual(len(node.pubs['odom'].msgs), 8)
+
+    def test_package_xml_depends_on_tf2_ros(self):
+        root = ET.parse(PKG / 'package.xml').getroot()
+        self.assertIn('tf2_ros', [d.text for d in root.findall('depend')])
 
 
 class StartupParameterCheck(unittest.TestCase):
