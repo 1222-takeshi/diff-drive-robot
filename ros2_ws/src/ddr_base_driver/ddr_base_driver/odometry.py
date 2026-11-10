@@ -170,6 +170,9 @@ class EncoderOdometry:
         """(linear, angular) velocity; zero once ENC has been silent too long (no state change)."""
         if self._last_enc_time is None or now - self._last_enc_time >= self.p.encoder_timeout_sec:
             return 0.0, 0.0
+        return self.velocity(now)
+
+    def velocity(self, now):
         v = (self.v_right + self.v_left) / 2.0
         if self.yaw_source in ('imu', 'gyro') and self.imu.fresh(now):
             return v, self.imu.gz
