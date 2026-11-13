@@ -7,12 +7,17 @@ unit-tested anywhere; tools take recorded samples as input.
 ## check_tf.py — AC-B-5
 
 Checks that the `odom` -> `base_link` TF is published with the same stamp
-as the corresponding `/odom` message, exactly once per stamp:
+as the corresponding `/odom` message, exactly once per distinct stamp:
 
 1. at least one TF sample for `odom` -> `base_link` exists;
 2. no stamp is published twice;
-3. the TF stamps are exactly the `/odom` stamps (same values, same order,
-   same count).
+3. the TF stamps are exactly the distinct `/odom` stamps (same values,
+   same order, with repeats in the `/odom` sequence removed).
+
+For check 3, repeats in the `/odom` sequence are expected while the node
+clock goes backwards: `/odom` keeps being published with the held stamp,
+but the TF is sent only once per stamp, so a repeated `/odom` stamp has
+no second TF counterpart.
 
 ### Run
 

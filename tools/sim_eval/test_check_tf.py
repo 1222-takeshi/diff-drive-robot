@@ -56,6 +56,15 @@ class CheckTf(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertTrue(any("count" in r for r in result.reasons))
 
+    def test_pass_when_odom_repeats_a_held_stamp(self):
+        # While the clock guard holds a stamp, /odom repeats it but the
+        # TF is sent only once for it (see the #97 regression).
+        odom = [Stamp(10, 0), Stamp(10, 0), Stamp(10, 0), Stamp(11, 0)]
+        samples = [tf(Stamp(10, 0)), tf(Stamp(11, 0))]
+        result = check_tf(samples, odom)
+        self.assertTrue(result.ok, result.reasons)
+        self.assertEqual([], result.reasons)
+
     def test_fail_on_duplicate_stamp(self):
         odom = stamps(1, 2, 3)
         samples = [tf(odom[0]), tf(odom[1]), tf(odom[1]), tf(odom[2])]
@@ -82,6 +91,15 @@ class Cli(unittest.TestCase):
         code, out = self.run_cli({
             "tf": [["odom", "base_link", 1, 0], ["odom", "base_link", 2, 0]],
             "odom": [[1, 0], [2, 0]],
+        })
+        self.assertEqual(0, code)
+        self.assertIn("PASS", out)
+
+    def test_cli_pass_when_odom_repeats_a_held_stamp(self):
+        code, out = self.run_cli({
+            "tf": [["odom", "base_link", 10, 0],
+                   ["odom", "base_link", 11, 0]],
+            "odom": [[10, 0], [10, 0], [10, 0], [11, 0]],
         })
         self.assertEqual(0, code)
         self.assertIn("PASS", out)

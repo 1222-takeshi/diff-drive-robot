@@ -2,8 +2,11 @@
 
 AC-B-5 requires the TF from the `odom` frame to the `base_link` frame to
 carry the same stamp as the corresponding /odom message, exactly once per
-stamp. This module judges that on recorded samples and does not depend on
-ROS, so the logic can be unit-tested anywhere:
+distinct stamp. When the node clock goes backwards, /odom keeps being
+published with the last stamp while the TF is not re-sent for a stamp it
+already carried, so the recorded /odom stamps may repeat a stamp that has
+no second TF counterpart. This module judges that on recorded samples and
+does not depend on ROS, so the logic can be unit-tested anywhere:
 
 - a TF sample is a (frame_id, child_frame_id, stamp) triple, where a stamp
   is a (sec, nanosec) pair as in builtin_interfaces/Time;
@@ -68,8 +71,9 @@ def check_tf(tf_samples, odom_stamps,
     Checks:
     1. at least one TF sample for the frame pair exists;
     2. no stamp is published twice for the frame pair;
-    3. the TF stamps are exactly the /odom stamps (same values, same order,
-       same count).
+    3. the TF stamps are exactly the distinct /odom stamps (same values,
+       same order, with repeats in the /odom sequence removed: /odom may
+       repeat a held stamp while the TF is sent only once per stamp).
     """
     reasons = []
     relevant = [s for s in tf_samples
@@ -92,10 +96,21 @@ def check_tf(tf_samples, odom_stamps,
             "duplicate TF stamps: "
             + ", ".join(_format_stamp(s) for s in duplicates))
 
-    odom_list = list(odom_stamps)
+    odom_list = _distinct_stamps(odom_stamps)
     if tf_stamps != odom_list:
         reasons.append(_stamp_mismatch(tf_stamps, odom_list))
     return CheckResult(ok=not reasons, reasons=reasons)
+
+
+def _distinct_stamps(stamps):
+    """The stamp sequence with repeats removed, keeping the first order."""
+    seen = set()
+    distinct = []
+    for stamp in stamps:
+        if stamp not in seen:
+            seen.add(stamp)
+            distinct.append(stamp)
+    return distinct
 
 
 def _format_stamp(stamp):
@@ -105,7 +120,7 @@ def _format_stamp(stamp):
 def _stamp_mismatch(tf_stamps, odom_stamps):
     if len(tf_stamps) != len(odom_stamps):
         return (f"TF stamp count {len(tf_stamps)} != "
-                f"/odom stamp count {len(odom_stamps)}")
+                f"distinct /odom stamp count {len(odom_stamps)}")
     for index, (tf_stamp, odom_stamp) in enumerate(
             zip(tf_stamps, odom_stamps)):
         if tf_stamp != odom_stamp:
