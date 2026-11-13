@@ -1,12 +1,23 @@
 import math
+import re
 import unittest
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+REPO_ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(REPO_ROOT))
 
 from ddr_base_driver.odometry import (
-    CommandOdometry, EncoderOdometry, EncoderParams, covariance, resolve_yaw_source)
+    CommandOdometry, EncoderOdometry, EncoderParams, covariance, parse_enc,
+    resolve_yaw_source)
+
+from tools.mock_pico.kinematics import Body  # noqa: E402
+from tools.mock_pico.mock_pico import MockPico  # noqa: E402
+from tools.mock_pico.wheel_model import WheelModel  # noqa: E402
+
+PKG = Path(__file__).resolve().parents[1]
+MOCK_PARAMS = REPO_ROOT / 'tools' / 'mock_pico' / 'mock_params.yaml'
 
 
 class ResolveYawSource(unittest.TestCase):
@@ -148,6 +159,70 @@ class CommandModeMatchesDriver(unittest.TestCase):
             odom.update(0.2, t)
             for key, got in (('x', odom.x), ('y', odom.y), ('theta', odom.theta), ('w', odom.w)):
                 self.assertAlmostEqual(got, ref[key], delta=1e-9, msg=f'{key} at step {k}')
+
+
+def scalars(path, indent):
+    """{key: float} of the 'key: value' lines at the given indent (comments dropped)."""
+    out = {}
+    for line in path.read_text().splitlines():
+        m = re.fullmatch(' ' * indent + r'(\w+):\s*([0-9]+(?:\.[0-9]+)?)\s*(#.*)?', line)
+        if m:
+            out[m.group(1)] = float(m.group(2))
+    return out
+
+
+class SimInPlaceRotationYaw(unittest.TestCase):
+    """#87 (FU-6): encoder yaw of an in-place rotation against the mock Pico.
+
+    The mock is the truth: its body turns with the true wheel_separation
+    (mock_params.yaml, 0.1287), and its ENC lines are fed to an
+    EncoderOdometry built from params_sim.yaml. Before params_sim.yaml the
+    driver ran with wheel_separation 0.14 and the encoder yaw was about
+    8.8% off ((0.14 - 0.1287) / 0.1287); the pass limit is a 2% relative
+    error. yaw_source='encoder' because wheel_separation enters the yaw
+    only on the encoder path (the IMU yaw is the true yaw by construction).
+    """
+
+    def run_rotation(self):
+        truth = scalars(MOCK_PARAMS, 0)
+        sim = scalars(PKG / 'config' / 'params_sim.yaml', 4)
+        wheel = WheelModel(target_rpm_max_fw=truth['target_rpm_max_fw'],
+                           ramp_rpm_per_step=truth['ramp_rpm_per_step'],
+                           ctrl_period=truth['ctrl_period'],
+                           watchdog_sec=truth['watchdog_sec'],
+                           true_encoder_slits=int(truth['true_encoder_slits']),
+                           firmware_encoder_slits=int(truth['firmware_encoder_slits']))
+        body = Body(wheel_radius=truth['wheel_radius'],
+                    wheel_separation=truth['wheel_separation'])
+        mock = MockPico(wheel, body, now=0.0)
+        params = EncoderParams(wheel_radius=sim['wheel_radius'],
+                               wheel_separation=sim['wheel_separation'],
+                               encoder_slits=int(sim['encoder_slits']),
+                               firmware_encoder_slits=int(sim['firmware_encoder_slits']),
+                               encoder_period_sec=truth['ctrl_period'])
+        odom = EncoderOdometry(params, yaw_source='encoder')
+        odom.set_command(-255, 255)  # in-place rotation, CCW
+        mock.on_rx(b'VEL -255 255\n', 0.0)
+        driver_yaw = prev = 0.0
+        for k in range(1, 21):  # 20 control cycles = 2.0 s of virtual time
+            now = k * truth['ctrl_period']
+            if k % 2 == 0:
+                mock.on_rx(b'VEL -255 255\n', now)  # the node resends at 5 Hz (watchdog)
+            for line in mock.tick(now):
+                enc = parse_enc(line)
+                if enc is not None:
+                    odom.update_enc(enc[0], enc[1], now)
+                    d = odom.theta - prev
+                    driver_yaw += math.atan2(math.sin(d), math.cos(d))  # unwrap
+                    prev = odom.theta
+        return body.yaw, driver_yaw
+
+    def test_encoder_yaw_matches_true_yaw(self):
+        true_yaw, driver_yaw = self.run_rotation()
+        self.assertGreater(true_yaw, 3.0)  # about 273 deg: a real turn, not noise
+        rel = abs(driver_yaw - true_yaw) / true_yaw
+        self.assertLessEqual(rel, 0.02,
+                             f'encoder yaw error {rel:.2%} with params_sim wheel_separation')
 
 
 if __name__ == '__main__':
