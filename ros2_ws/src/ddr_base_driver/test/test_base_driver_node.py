@@ -613,5 +613,57 @@ class NonBlockingRead(unittest.TestCase):
         self.assertEqual(ser.reads, [1] * len(data))
 
 
+class ClockRestartStamp(unittest.TestCase):
+    """#97: a /clock restart (use_sim_time) can move the node clock back. The published
+    stamps must not follow it back, and a stamp already used must not be sent as TF again
+    (TF_REPEATED_DATA)."""
+
+    def test_encoder_before_the_first_enc_keeps_the_stamp_until_the_clock_passes_it(self):
+        node = make_node(**ENCODER)
+
+        def publish(ns):
+            CLOCK_NS[0] = ns
+            node.odom_timer_callback()
+            return node.pubs['odom'].msgs[-1]
+
+        self.assertEqual(publish(10_000_000_000).header.stamp, 10_000_000_000)
+        # the clock restarts behind the last stamp: /odom keeps publishing, stamp stays
+        self.assertEqual(publish(5_000_000_000).header.stamp, 10_000_000_000)
+        self.assertEqual(publish(9_000_000_000).header.stamp, 10_000_000_000)
+        # the clock passes the last stamp again: stamps advance as usual
+        self.assertEqual(publish(10_500_000_000).header.stamp, 10_500_000_000)
+        # one TF per new stamp: nothing repeated, nothing going back
+        self.assertEqual([m.header.stamp for m in node.tf_sent],
+                         [10_000_000_000, 10_500_000_000])
+
+    def test_encoder_stamps_stay_monotonic_without_tf(self):
+        node = make_node(publish_tf=False, **ENCODER)
+        stamps = []
+        for ns in (10_000_000_000, 5_000_000_000, 11_000_000_000):
+            CLOCK_NS[0] = ns
+            node.odom_timer_callback()
+            stamps.append(node.pubs['odom'].msgs[-1].header.stamp)
+        self.assertEqual(stamps, [10_000_000_000, 10_000_000_000, 11_000_000_000])
+        self.assertFalse(hasattr(node, 'tf_sent'))
+
+    def test_command_mode_repassing_an_old_stamp_does_not_resend_tf(self):
+        node = make_node()
+        stamps = []
+
+        def step(ns):
+            CLOCK_NS[0] = ns
+            node.timer_callback()
+            node.odom_timer_callback()
+            stamps.append(node.pubs['odom'].msgs[-1].header.stamp)
+
+        step(2 * TICK_NS)   # integrate and publish at 0.4 s
+        step(1 * TICK_NS)   # the clock restarts at 0.2 s: no integration (dt < 0)
+        step(300_000_000)   # integrating again, but still behind the last stamp
+        step(2 * TICK_NS)   # the clock reaches the old stamp again
+        step(3 * TICK_NS)   # and passes it: normal publishing resumes
+        self.assertEqual(stamps, [2 * TICK_NS] * 4 + [3 * TICK_NS])
+        self.assertEqual([m.header.stamp for m in node.tf_sent], [2 * TICK_NS, 3 * TICK_NS])
+
+
 if __name__ == '__main__':
     unittest.main()

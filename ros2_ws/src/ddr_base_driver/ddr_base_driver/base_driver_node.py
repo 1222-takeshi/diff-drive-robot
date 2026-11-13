@@ -112,6 +112,7 @@ class BaseDriverNode(Node):
         self.odom_stamp = self.last_time
         self.last_enc_time = None  # node-clock time of the last ENC line
         self.last_tf_ns = None  # stamp of the last TF sent
+        self.last_pub_stamp = None  # stamp of the last /odom published (kept monotonic, #97)
         self.tf_broadcaster = TransformBroadcaster(self) if self.publish_tf else None
 
         self.connect()
@@ -329,12 +330,22 @@ class BaseDriverNode(Node):
             v_linear, v_angular = self.odom.v, self.odom.w
         else:
             # FR-B-12 / AC-B-15: ENC time while running; now() before the first ENC and once silent
-            # Assumes the node clock does not go back; a clock reset is not handled here.
+            # The choice itself assumes a forward clock; the stamp is kept monotonic below (#97).
             now = self.get_clock().now()
             timeout_ns = round(self.odom.p.encoder_timeout_sec * 1e9)  # one integer-ns decision
             silent = self.last_enc_time is None or now.nanoseconds - self.last_enc_time.nanoseconds >= timeout_ns
             stamp = now if silent else self.odom_stamp
             v_linear, v_angular = (0.0, 0.0) if silent else self.odom.velocity(now.nanoseconds / 1e9)
+
+        # #97: with use_sim_time, a /clock restart can move the node clock back. A stamp that
+        # goes back (or reaches an older value again later) makes TF consumers raise
+        # TF_REPEATED_DATA, so keep the published stamp monotonic: while the clock is behind
+        # the last stamp, reuse that stamp (/odom keeps publishing; send_tf skips the repeated
+        # stamp). Once the clock passes it again, stamps advance normally.
+        if self.last_pub_stamp is not None and stamp.nanoseconds < self.last_pub_stamp.nanoseconds:
+            stamp = self.last_pub_stamp
+        else:
+            self.last_pub_stamp = stamp
 
         odom = Odometry()
         odom.header.stamp = stamp.to_msg()
