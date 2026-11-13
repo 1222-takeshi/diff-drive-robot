@@ -42,6 +42,8 @@ class BaseDriverNode(Node):
         tcp_host_default, tcp_port_default = tcp_parameters_from_environment()
         self.declare_parameter('tcp_host', tcp_host_default)
         self.declare_parameter('tcp_port', tcp_port_default)
+        # wheel_separation default: the real-robot value, kept until calibration
+        # (#69-#72) decides it. Simulation overrides it with params_sim.yaml (0.1287) (#87).
         self.declare_parameter('wheel_separation', 0.14)
         self.declare_parameter('max_vel_value', 255)
         self.declare_parameter('max_linear_speed', 0.3)
