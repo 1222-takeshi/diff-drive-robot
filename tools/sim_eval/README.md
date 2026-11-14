@@ -47,9 +47,31 @@ prints PASS/FAIL lines with the reason and exits 0 (PASS), 1 (FAIL), or
 python3 -m unittest discover -s tools/sim_eval -t . -v
 ```
 
+## record_tf.py — recording the samples for check_tf
+
+`check_tf` judges recorded samples; `record_tf.py` records them. It
+subscribes to `/tf` and `/odom` on a live ROS graph, keeps every sample
+in receipt order (all transforms, not only `odom` -> `base_link`), and
+writes the JSON file `check_tf` reads when it is stopped with Ctrl-C.
+
+### Run
+
+In a ROS 2 environment, with the robot (or the simulation) running:
+
+```
+python3 -m tools.sim_eval.record_tf samples.json
+# drive the robot, then stop with Ctrl-C
+python3 -m tools.sim_eval.check_tf samples.json
+```
+
+`record_tf.py` is the only tool here that needs ROS 2 (rclpy and the
+message packages), and only for its subscribing node: the conversion
+from messages to the JSON payload is ROS-free and unit-tested like the
+rest.
+
 ## Scope
 
-Only `check_tf` (AC-B-5) is implemented. `eval_odom` and the QoS check
-from #68 are not part of this tool set yet. Subscribing to a live ROS
-graph (tf2) or reading a bag to obtain the samples is also out of scope:
-record the samples first, then judge them here.
+Only `check_tf` (AC-B-5) is implemented on the judgement side.
+`eval_odom` and the QoS check from #68 are not part of this tool set
+yet. Reading a bag is also out of scope: record the samples with
+`record_tf.py` first, then judge them here.
