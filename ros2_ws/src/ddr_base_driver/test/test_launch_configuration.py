@@ -20,6 +20,7 @@ PARAMS_FILE = PACKAGE_ROOT / "config" / "params.yaml"
 SRC_ROOT = PACKAGE_ROOT.parent
 DISPLAY_LAUNCH = SRC_ROOT / "ddr_description" / "launch" / "display.launch.py"
 ROBOT_LAUNCH = SRC_ROOT / "ddr_bringup" / "launch" / "robot.launch.py"
+SIM_LAUNCH = SRC_ROOT / "ddr_bringup" / "launch" / "sim.launch.py"
 REPO_ROOT = SRC_ROOT.parents[1]
 
 
@@ -84,6 +85,15 @@ class TestLaunchConfiguration(unittest.TestCase):
         for name in ("'use_sim_time': use_sim_time", "'params_file': LaunchConfiguration('params_file')",
                      "'pico_tcp': LaunchConfiguration('pico_tcp')"):
             self.assertIn(name, robot)
+
+    def test_sim_launch_fixes_sim_time_and_sim_params(self):
+        sim = SIM_LAUNCH.read_text()
+
+        self.assertIn("'launch', 'robot.launch.py'", sim)
+        self.assertIn("'use_sim_time': 'true'", sim)
+        self.assertIn("'config', 'params_sim.yaml'", sim)
+        self.assertIn("'pico_tcp': LaunchConfiguration('pico_tcp')", sim)
+        self.assertIn("'PICO_TCP', default_value='host.docker.internal:9000'", sim)
 
     def test_robot_description_is_passed_as_string(self):
         # Without value_type=str launch_ros parses the URDF text as YAML ("a: b" in a comment breaks it).
