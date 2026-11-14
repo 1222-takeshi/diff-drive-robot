@@ -135,7 +135,8 @@ def main(argv=None):
         print(f"wrote {output_path}: {len(payload['tf'])} TF samples, "
               f"{len(payload['odom'])} /odom stamps")
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
     return 0
 
 
