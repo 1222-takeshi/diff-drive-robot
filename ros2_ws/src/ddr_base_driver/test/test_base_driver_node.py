@@ -141,7 +141,9 @@ def _serial(*args, **kwargs):
 def stub_modules():
     rclpy = types.ModuleType('rclpy')
     rclpy.calls = []
+    rclpy.context_ok = True
     rclpy.init = lambda args=None: rclpy.calls.append('init')
+    rclpy.ok = lambda: rclpy.context_ok
     rclpy.shutdown = lambda: rclpy.calls.append('shutdown')
     rclpy.spin = lambda node: rclpy.calls.append('spin')
     node = types.ModuleType('rclpy.node')
@@ -483,6 +485,38 @@ class StartupParameterCheck(unittest.TestCase):
         self.assertEqual(node.startup_errors, [])
         self.assertEqual(len(node.timers), 3)
         self.assertFalse([m for level, m in node.get_logger().records if level == 'FATAL'])
+
+
+class MainShutdown(unittest.TestCase):
+    """main() must not call rclpy.shutdown() on an already-shut-down context.
+
+    Under ros2 launch, SIGINT shuts the rclpy context down before spin()
+    unwinds; a second shutdown() raises RCLError (rcl_shutdown already
+    called) and the process exits with code 1 after an otherwise clean run.
+    """
+
+    def test_main_shuts_down_once_on_normal_exit(self):
+        bdn.rclpy.calls.clear()
+        rc = bdn.main()
+        self.assertIsNone(rc)
+        self.assertEqual(bdn.rclpy.calls, ['init', 'spin', 'shutdown'])
+
+    def test_main_skips_shutdown_when_context_already_down(self):
+        def spin_after_external_shutdown(node):
+            bdn.rclpy.calls.append('spin')
+            bdn.rclpy.context_ok = False
+            raise KeyboardInterrupt
+
+        original_spin = bdn.rclpy.spin
+        bdn.rclpy.spin = spin_after_external_shutdown
+        try:
+            bdn.rclpy.calls.clear()
+            rc = bdn.main()
+        finally:
+            bdn.rclpy.spin = original_spin
+            bdn.rclpy.context_ok = True
+        self.assertIsNone(rc)
+        self.assertEqual(bdn.rclpy.calls, ['init', 'spin'])
 
 
 class FakeSerial:

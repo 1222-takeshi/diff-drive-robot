@@ -69,6 +69,20 @@ message packages), and only for its subscribing node: the conversion
 from messages to the JSON payload is ROS-free and unit-tested like the
 rest.
 
+### Startup order: record first, then start the driver
+
+Start `record_tf.py` **before** the node under test (for example
+`base_driver` via `sim.launch.py`) starts publishing. Check 3 requires
+the recorded TF stamps to be exactly the distinct `/odom` stamps. If
+recording starts after the driver is already running, the driver can
+publish a TF before the recorder's `/tf` subscription is matched, so
+that stamp is missing from the TF recording while its `/odom` message
+is recorded -- `check_tf` then reports a stamp-count mismatch even
+though the driver behaved correctly. This boundary race showed up in
+an integration run as a failure by exactly one stamp at the very
+start of the recording; starting the recorder first made the same run
+pass in full.
+
 ## Scope
 
 Only `check_tf` (AC-B-5) is implemented on the judgement side.

@@ -398,7 +398,8 @@ def main(args=None):
     node = BaseDriverNode()
     if node.startup_errors:
         Node.destroy_node(node)
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
         return 1
     try:
         rclpy.spin(node)
@@ -406,7 +407,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
