@@ -127,10 +127,51 @@ for AMCL to settle, then sends the goals in order. Useful options:
 Exit code is 0 on overall PASS, 1 on overall FAIL, 2 on a usage or
 environment error.
 
+## check_qos.py — AC-Q-1
+
+Checks that the publishers of the simulation topics actually offer
+the QoS the publication contract requires: `/scan`, `/clock` and
+`/odom` must all be RELIABLE / VOLATILE (`/scan` and `/clock` were
+confirmed against the live stack in the M2 integration run; `/odom`
+follows from base_driver's `QoSProfile(depth=10)`). Every publisher
+of a contracted topic is judged; topics outside the contract are
+ignored. History and depth are recorded but not judged: graph
+queries do not report them reliably in this setup (history UNKNOWN
+and depth 0 even for the native `/odom` publisher, whose code sets
+depth 10), so they cannot be confirmed mechanically.
+
+### Run
+
+Judge a recorded snapshot:
+
+```
+python3 -m tools.sim_eval.check_qos endpoints.json
+```
+
+The input JSON holds one row per publisher:
+
+```json
+{"endpoints": [{"topic": "/scan", "node": "/endpoint",
+                "reliability": "RELIABLE", "durability": "VOLATILE",
+                "history": "UNKNOWN", "depth": null}]}
+```
+
+Or query the running graph directly (needs ROS 2), optionally
+saving the snapshot for the record:
+
+```
+python3 -m tools.sim_eval.check_qos --live endpoints.json
+```
+
+The tool prints PASS/FAIL lines with the reason and exits 0 (PASS),
+1 (FAIL), or 2 (usage or input error). Like the other tools, the
+judgement itself is ROS-free; only the `--live` collection imports
+rclpy.
+
 ## Scope
 
-On the judgement side, `check_tf` (AC-B-5) and `verify_nav2`
-(Issue #115) are implemented. `eval_odom` and the QoS check from #68
-are not part of this tool set yet. Reading a bag is also out of
-scope: record the samples with `record_tf.py` first, then judge
+On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
+(Issue #115) and `check_qos` (AC-Q-1) are implemented. `eval_odom`
+from #68 is not part of this tool set yet. Reading a bag is also out
+of scope: record the samples with `record_tf.py` first, then judge
 them here.
