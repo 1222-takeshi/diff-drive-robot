@@ -1,12 +1,13 @@
 # Nav2 parameters for the Unity simulator.
 #
-# Only the localization sections live here for now (map_server, amcl,
-# lifecycle_manager_localization); localization_sim.launch.py starts
-# them with use_sim_time=true. The navigation sections are added to
-# this same file by the Nav2 bringup work, so that a single params
-# file covers the whole simulator stack. The real-robot parameters
-# stay in nav2_params.yaml: the simulator has its own map and clock,
-# and the two must not drift into each other.
+# This file covers the whole simulator stack: the localization
+# sections (map_server, amcl, lifecycle_manager_localization) and the
+# navigation sections below them. localization_sim.launch.py starts
+# only the localization part; nav2_sim.launch.py starts everything
+# through nav2_bringup's bringup_launch.py, both with
+# use_sim_time=true. The real-robot parameters stay in
+# nav2_params.yaml: the simulator has its own map and clock, and the
+# two must not drift into each other.
 #
 # The robot starts at the center of the 4 m x 4 m room, which is also
 # the origin of maps/map_sim.yaml and of the odom frame at startup.
@@ -79,3 +80,338 @@ lifecycle_manager_localization:
       - map_server
       - amcl
     bond_timeout: 4.0
+
+# ---------------------------------------------------------------------------
+# Navigation sections (added for the simulator Nav2 bringup).
+#
+# These mirror nav2_params.yaml (the real-robot file) so the two stacks
+# behave the same way, with the simulator-specific changes called out
+# below. nav2_sim.launch.py starts the whole file through
+# nav2_bringup's bringup_launch.py with use_sim_time=true.
+#
+# Simulator-specific changes against nav2_params.yaml:
+#   * use_sim_time: true on every section (the launch also sets it
+#     globally, but the file must be correct on its own).
+#   * Goal tolerances tightened: the verification criteria for the
+#     simulator runs are 0.15 m / 0.20 rad, so the goal checkers must
+#     be stricter than that, otherwise Nav2 can report SUCCEEDED for a
+#     pose that fails verification. general_goal_checker and the DWB
+#     xy_goal_tolerance are 0.10 m, yaw_goal_tolerance is 0.15 rad.
+#   * Footprint instead of robot_radius: the chassis is a 0.20 m x
+#     0.15 m box (ddr_description, chassis_length/chassis_width), and
+#     the costmaps and the collision monitor use that rectangle.
+#   * Inflation radius stays 0.25 m: the inscribed radius of the
+#     footprint is 0.075 m and the circumscribed radius is 0.125 m, so
+#     0.25 m keeps a real margin around the walls while leaving the
+#     goal points (0.8 m or more from the walls) at negligible cost.
+#   * transform_tolerance is 0.5 s on both costmaps (the real-robot
+#     file leaves the 0.2 s default), as a small allowance for the
+#     ROS-TCP endpoint's delivery jitter under sim time. The costmap
+#     activation race seen in the MN2 live runs (activation requested
+#     before the TF buffer filled) is handled in nav2_sim.launch.py
+#     by running the stack without composition, not here.
+#   * progress_checker keeps the real-robot values
+#     (required_movement_radius 0.5 m over 10.0 s). The MN2 live run
+#     (2026-11-23) reached G1 in 12.25 s with no progress-checker
+#     trip, including the slow final approach, so no simulator-side
+#     adjustment was needed.
+# ---------------------------------------------------------------------------
+
+bt_navigator:
+  ros__parameters:
+    use_sim_time: true
+    global_frame: map
+    robot_base_frame: base_link
+    odom_topic: /odom
+    bt_loop_duration: 10
+    default_server_timeout: 20
+    navigators: ["navigate_to_pose", "navigate_through_poses"]
+    navigate_to_pose:
+      plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
+    navigate_through_poses:
+      plugin: "nav2_bt_navigator::NavigateThroughPosesNavigator"
+
+controller_server:
+  ros__parameters:
+    use_sim_time: true
+    controller_frequency: 20.0
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    progress_checker_plugins: ["progress_checker"]
+    goal_checker_plugins: ["general_goal_checker"]
+    controller_plugins: ["FollowPath"]
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.5
+      movement_time_allowance: 10.0
+    general_goal_checker:
+      stateful: True
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.10
+      yaw_goal_tolerance: 0.15
+    FollowPath:
+      plugin: "dwb_core::DWBLocalPlanner"
+      debug_trajectory_details: True
+      min_vel_x: 0.0
+      min_vel_y: 0.0
+      max_vel_x: 0.2
+      max_vel_y: 0.0
+      max_vel_theta: 1.0
+      min_speed_xy: 0.0
+      max_speed_xy: 0.2
+      min_speed_theta: 0.0
+      acc_lim_x: 0.5
+      acc_lim_y: 0.0
+      acc_lim_theta: 1.5
+      decel_lim_x: -0.5
+      decel_lim_y: 0.0
+      decel_lim_theta: -1.5
+      vx_samples: 20
+      vy_samples: 5
+      vtheta_samples: 20
+      sim_time: 1.7
+      linear_granularity: 0.05
+      angular_granularity: 0.025
+      transform_tolerance: 0.2
+      xy_goal_tolerance: 0.10
+      trans_stopped_velocity: 0.25
+      short_circuit_trajectory_evaluation: True
+      stateful: True
+      critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      BaseObstacle.scale: 0.02
+      PathAlign.scale: 32.0
+      PathAlign.forward_point_distance: 0.1
+      GoalAlign.scale: 24.0
+      GoalAlign.forward_point_distance: 0.1
+      PathDist.scale: 32.0
+      GoalDist.scale: 24.0
+      RotateToGoal.scale: 32.0
+      RotateToGoal.slowing_factor: 5.0
+      RotateToGoal.lookahead_time: -1.0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      use_sim_time: true
+      update_frequency: 5.0
+      publish_frequency: 2.0
+      global_frame: odom
+      robot_base_frame: base_link
+      rolling_window: true
+      transform_tolerance: 0.5
+      width: 3
+      height: 3
+      resolution: 0.05
+      footprint: "[[0.10, 0.075], [0.10, -0.075], [-0.10, -0.075], [-0.10, 0.075]]"
+      plugins: ["voxel_layer", "inflation_layer"]
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: True
+        publish_voxel_map: True
+        origin_z: 0.0
+        z_resolution: 0.05
+        z_voxels: 16
+        max_obstacle_height: 2.0
+        mark_threshold: 0
+        observation_sources: scan
+        scan:
+          topic: /scan
+          max_obstacle_height: 2.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 3.0
+        inflation_radius: 0.25
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      use_sim_time: true
+      update_frequency: 1.0
+      publish_frequency: 1.0
+      global_frame: map
+      robot_base_frame: base_link
+      transform_tolerance: 0.5
+      footprint: "[[0.10, 0.075], [0.10, -0.075], [-0.10, -0.075], [-0.10, 0.075]]"
+      resolution: 0.05
+      track_unknown_space: true
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: True
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: True
+        observation_sources: scan
+        scan:
+          topic: /scan
+          max_obstacle_height: 2.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 3.0
+        inflation_radius: 0.25
+
+planner_server:
+  ros__parameters:
+    use_sim_time: true
+    expected_planner_frequency: 20.0
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "nav2_navfn_planner::NavfnPlanner"
+      tolerance: 0.5
+      use_astar: false
+      allow_unknown: true
+
+behavior_server:
+  ros__parameters:
+    use_sim_time: true
+    local_costmap_topic: local_costmap/costmap_raw
+    global_costmap_topic: global_costmap/costmap_raw
+    local_footprint_topic: local_costmap/published_footprint
+    global_footprint_topic: global_costmap/published_footprint
+    cycle_frequency: 10.0
+    behavior_plugins: ["spin", "backup", "drive_on_heading", "wait"]
+    spin:
+      plugin: "nav2_behaviors::Spin"
+    backup:
+      plugin: "nav2_behaviors::BackUp"
+    drive_on_heading:
+      plugin: "nav2_behaviors::DriveOnHeading"
+    wait:
+      plugin: "nav2_behaviors::Wait"
+    global_frame: odom
+    robot_base_frame: base_link
+    transform_tolerance: 0.1
+    simulate_ahead_time: 2.0
+    max_rotational_vel: 1.0
+    min_rotational_vel: 0.4
+    rotational_acc_lim: 3.2
+
+velocity_smoother:
+  ros__parameters:
+    use_sim_time: true
+    smoothing_frequency: 20.0
+    scale_velocities: False
+    feedback: "OPEN_LOOP"
+    max_velocity: [0.2, 0.0, 1.0]
+    min_velocity: [-0.2, 0.0, -1.0]
+    max_accel: [0.5, 0.0, 1.5]
+    max_decel: [-0.5, 0.0, -1.5]
+    odom_topic: "odom"
+    odom_duration: 0.1
+    deadband_velocity: [0.0, 0.0, 0.0]
+    velocity_timeout: 1.0
+
+collision_monitor:
+  ros__parameters:
+    use_sim_time: true
+    base_frame_id: base_link
+    odom_frame_id: odom
+    cmd_vel_in_topic: cmd_vel_smoothed
+    cmd_vel_out_topic: cmd_vel
+    state_topic: collision_monitor_state
+    transform_tolerance: 0.2
+    source_timeout: 1.0
+    base_shift_correction: True
+    stop_pub_timeout: 2.0
+    polygons: ["FootprintApproach"]
+    FootprintApproach:
+      type: "polygon"
+      points: "[[0.10, 0.075], [0.10, -0.075], [-0.10, -0.075], [-0.10, 0.075]]"
+      action_type: "approach"
+      min_points: 4
+      visualize: True
+      enabled: True
+    observation_sources: ["scan"]
+    scan:
+      type: "scan"
+      topic: "scan"
+      min_height: 0.05
+      max_height: 0.5
+      enabled: True
+
+lifecycle_manager_navigation:
+  ros__parameters:
+    use_sim_time: true
+    autostart: true
+    # nav2_bringup 1.3.14's navigation_launch.py passes its own
+    # node_names to the manager, so this list documents the managed
+    # set rather than driving it (same situation as
+    # lifecycle_manager_localization above). The 1.3.14 set includes
+    # smoother_server, route_server, waypoint_follower and
+    # docking_server, which run on their built-in defaults; they are
+    # listed here so the file records what the bringup activates.
+    node_names:
+      - controller_server
+      - smoother_server
+      - planner_server
+      - route_server
+      - behavior_server
+      - bt_navigator
+      - velocity_smoother
+      - collision_monitor
+      - waypoint_follower
+      - docking_server
+    bond_timeout: 4.0
+
+docking_server:
+  ros__parameters:
+    use_sim_time: true
+    # The simulator has no docks and never docks. This section exists
+    # because nav2_bringup 1.3.14's navigation_launch.py always
+    # manages docking_server, and opennav_docking refuses to
+    # configure without dock_plugins ("Charging dock plugins not
+    # given"), which aborts the whole navigation bringup. The values
+    # are the nav2 stock defaults, kept so the node can sit active
+    # and unused.
+    controller_frequency: 50.0
+    initial_perception_timeout: 5.0
+    wait_charge_timeout: 5.0
+    dock_approach_timeout: 30.0
+    undock_linear_tolerance: 0.05
+    undock_angular_tolerance: 0.1
+    max_retries: 3
+    base_frame: "base_link"
+    fixed_frame: "odom"
+    dock_backwards: false
+    dock_prestaging_tolerance: 0.5
+    dock_plugins: ['simple_charging_dock']
+    simple_charging_dock:
+      plugin: 'opennav_docking::SimpleChargingDock'
+      docking_threshold: 0.05
+      staging_x_offset: -0.7
+      use_battery_status: false
+      use_external_detection_pose: true
+      external_detection_timeout: 1.0
+      external_detection_translation_x: -0.18
+      external_detection_translation_y: 0.0
+      external_detection_rotation_roll: -1.57
+      external_detection_rotation_pitch: -1.57
+      external_detection_rotation_yaw: 0.0
+      filter_coef: 0.1
+    controller:
+      k_phi: 3.0
+      k_delta: 2.0
+      v_linear_min: 0.15
+      v_linear_max: 0.15
+      use_collision_detection: true
+      costmap_topic: "local_costmap/costmap_raw"
+      footprint_topic: "local_costmap/published_footprint"
+      transform_tolerance: 0.1
+      projection_time: 5.0
+      simulation_time_step: 0.1
+      dock_collision_threshold: 0.3
