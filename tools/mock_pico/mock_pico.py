@@ -326,19 +326,42 @@ class Server:
         while self._pending and self._pending[0][0] <= self._sent:
             self.mock.log_tx(now, self._pending.pop(0)[1])
 
+    def _accept(self, now):
+        """Accept one pending connection, or return (None, None) if it is already dead.
+
+        A client that connects and resets before the connection is picked up
+        leaves a socket whose TCP state is already gone; setting TCP_NODELAY
+        on it raises OSError (EINVAL on macOS), and accept itself can raise
+        ECONNABORTED for such a connection. That is a property of that one
+        connection, not a server error, so it must not escape serve_once:
+        the dead connection is skipped and the current client is kept.
+        """
+        try:
+            conn, peer = self.listener.accept()
+        except OSError:
+            self.mock.event(now, 'disconnect', 'reset_on_accept')
+            return None, None
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            conn.close()
+            self.mock.event(now, 'disconnect', 'reset_on_accept')
+            return None, None
+        return conn, peer
+
     def serve_once(self, timeout=0.005):
         socks = [self.listener] + ([self.client] if self.client else [])
         writing = [self.client] if self.client and self.outbuf else []
         readable, writable, _ = select.select(socks, writing, [], timeout)
         now = self.clock()
         if self.listener in readable:
-            conn, peer = self.listener.accept()
-            self._drop('replaced')
-            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            conn.setblocking(False)  # a client that stops reading is dropped, not waited for
-            self.client = conn
-            self.mock.on_connect()
-            self.mock.event(now, 'connect', '%s:%d' % peer[:2])
+            conn, peer = self._accept(now)
+            if conn is not None:
+                self._drop('replaced')
+                conn.setblocking(False)  # a client that stops reading is dropped, not waited for
+                self.client = conn
+                self.mock.on_connect()
+                self.mock.event(now, 'connect', '%s:%d' % peer[:2])
         if self.client is not None and self.client in readable:
             try:
                 data = self.client.recv(4096)

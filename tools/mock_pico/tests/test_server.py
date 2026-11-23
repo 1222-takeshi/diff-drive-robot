@@ -151,6 +151,32 @@ class Stream(ServerCase):
         self.assertTrue(self.thread.is_alive())
 
 
+class DeadAccept(unittest.TestCase):
+    """A client that resets before its connection is accepted must not kill the server.
+
+    Regression test: the reset leaves a queued socket whose TCP state is
+    already gone, and setting TCP_NODELAY on it raises EINVAL on macOS.
+    serve_once used to let that escape, which killed the serve loop (and
+    closed the listener, so the next connect was refused).
+    """
+
+    def test_reset_before_accept_is_skipped_and_server_survives(self):
+        log = LogCapture()
+        mockpico = make_mock(build_parser().parse_args([]), time.monotonic())
+        server = Server(mockpico, '127.0.0.1', 0, log=log.append)
+        self.addCleanup(server.listener.close)
+        c1 = socket.create_connection(('127.0.0.1', server.port), timeout=2.0)
+        c1.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+        c1.close()  # RST while the connection is still waiting to be accepted
+        server.serve_once()  # picks up the dead connection; must not raise
+        self.assertIsNone(server.client)
+        c2 = socket.create_connection(('127.0.0.1', server.port), timeout=2.0)
+        self.addCleanup(c2.close)
+        server.serve_once()
+        self.assertIsNotNone(server.client)
+        server._drop('test_done')
+
+
 class InvalidLines(ServerCase):
     argv = ['--watchdog-sec', '5']
 
