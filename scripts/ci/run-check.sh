@@ -51,6 +51,10 @@ run_tools_tests() {
   python3 -m unittest discover -s tools/sim_eval -t . -v
 }
 
+run_nav_tests() {
+  python3 -m unittest discover -s ros2_ws/src/ddr_navigation/test -v
+}
+
 run_repo_tests() {
   python3 -m unittest discover -s tests -v
 }
@@ -81,6 +85,9 @@ case "$MODE" in
   tools-tests)
     run_tools_tests
     ;;
+  nav-tests)
+    run_nav_tests
+    ;;
   repo-tests)
     run_repo_tests
     ;;
@@ -92,11 +99,12 @@ case "$MODE" in
     run_structure
     run_base_driver_tests
     run_tools_tests
+    run_nav_tests
     run_repo_tests
     run_secrets
     ;;
   *)
-    echo "Usage: scripts/ci/run-check.sh {yaml-lint|structure|base-driver-tests|tools-tests|repo-tests|secrets|all}" >&2
+    echo "Usage: scripts/ci/run-check.sh {yaml-lint|structure|base-driver-tests|tools-tests|nav-tests|repo-tests|secrets|all}" >&2
     exit 2
     ;;
 esac
