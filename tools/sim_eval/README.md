@@ -83,9 +83,54 @@ an integration run as a failure by exactly one stamp at the very
 start of the recording; starting the recorder first made the same run
 pass in full.
 
+## verify_nav2.py — Nav2 autonomous driving (Issue #115)
+
+Drives the Unity simulator through a sequence of `NavigateToPose`
+goals and judges every trial against the verification criteria fixed
+for Sim Nav2 MN3 before any run was made:
+
+- goals G1 (1.2, 1.2, yaw 0), G2 (-1.2, 1.0, yaw pi/2) and
+  G3 (-1.0, -1.2, yaw pi) in map coordinates (room centre origin),
+  sent in order, 3 rounds (9 trials) by default;
+- one trial succeeds when the Nav2 result is SUCCEEDED within 120 s
+  and the final pose is within 0.15 m and 0.20 rad of the goal;
+- the run passes with at least 8 successes and no wall contact in
+  any trial; a contact is a `/scan` minimum below 0.05 m during the
+  trial.
+
+Per trial the tool records the action result, duration, path length,
+final pose error, `/scan` minimum and TF lookup failures, and writes
+a results JSON plus a plain-text summary (also printed). Like
+`record_tf.py`, only `main()` needs ROS 2; the judgement core is
+ROS-free and unit-tested.
+
+### Run
+
+In the ROS 2 container, with DDPlayer, `ddr_bringup sim.launch.py`
+and `ddr_navigation nav2_sim.launch.py` running:
+
+```
+python3 -m tools.sim_eval.verify_nav2 nav2_result.json
+```
+
+The tool first waits for the Nav2 lifecycle nodes to be active and
+for AMCL to settle, then sends the goals in order. Useful options:
+
+- `--goals G1 --repeats 1 --min-successes 1`: a single-goal smoke
+  run (not the formal verification);
+- `--reset`: reset the simulator before every trial through the
+  common `/sim/reset` procedure and re-anchor AMCL with an
+  `/initialpose` at the origin. This needs a DDPlayer build whose
+  DiffDrive scene includes the reset target (robots-unity-sim
+  Issue #88); the 2026-11-18 build does not have it.
+
+Exit code is 0 on overall PASS, 1 on overall FAIL, 2 on a usage or
+environment error.
+
 ## Scope
 
-Only `check_tf` (AC-B-5) is implemented on the judgement side.
-`eval_odom` and the QoS check from #68 are not part of this tool set
-yet. Reading a bag is also out of scope: record the samples with
-`record_tf.py` first, then judge them here.
+On the judgement side, `check_tf` (AC-B-5) and `verify_nav2`
+(Issue #115) are implemented. `eval_odom` and the QoS check from #68
+are not part of this tool set yet. Reading a bag is also out of
+scope: record the samples with `record_tf.py` first, then judge
+them here.
