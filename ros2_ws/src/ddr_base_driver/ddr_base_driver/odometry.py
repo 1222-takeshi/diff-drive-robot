@@ -113,6 +113,18 @@ class ImuState:
         delta, self.pending_gyro = self.pending_gyro, 0.0
         return delta
 
+    def reset(self):
+        """Forget the yaw reference and the gyro integrated so far.
+
+        The next IMU line is a first line again: it re-captures first_yaw and
+        does not integrate gyro across the gap.
+        """
+        self.yaw = None
+        self.gz = 0.0
+        self.last_time = None
+        self.first_yaw = None
+        self.pending_gyro = 0.0
+
 
 class EncoderOdometry:
     def __init__(self, params=None, yaw_source='encoder', imu=None):
@@ -133,6 +145,21 @@ class EncoderOdometry:
         for side, vel in (('left', left_vel), ('right', right_vel)):
             if vel != 0:
                 self._sign[side] = 1.0 if vel > 0 else -1.0
+
+    def reset(self):
+        """Pose back to the origin, with the encoder/IMU baselines re-aligned.
+
+        The next ENC line integrates from the origin exactly as on a fresh
+        instance, and the next IMU line re-captures the yaw reference, so the
+        first samples after a simulator reset cannot jump the pose. Finished
+        segment diagnostics are history and are kept.
+        """
+        self.x = self.y = self.theta = 0.0
+        self.v_left = self.v_right = 0.0
+        self.imu.reset()
+        self._last_enc_time = None
+        self._seg_start = None
+        self._seg_lines = 0
 
     def wheel_speed(self, side, rpm):
         sign = 1.0 if self.p.encoder_signed else self._sign[side]
@@ -241,3 +268,9 @@ class CommandOdometry:
         self.y += v_linear * math.sin(self.theta) * dt
         self.v = v_linear
         self.w = self.imu.gz if (self.yaw_source in ('imu', 'gyro') and fresh) else v_angular
+
+    def reset(self):
+        """Pose back to the origin; the next IMU line re-captures the yaw reference."""
+        self.x = self.y = self.theta = 0.0
+        self.v = self.w = 0.0
+        self.imu.reset()

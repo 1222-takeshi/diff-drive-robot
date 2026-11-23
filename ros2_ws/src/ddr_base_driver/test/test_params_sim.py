@@ -43,6 +43,7 @@ class ParamsSimTest(unittest.TestCase):
             'wheel_separation': (float, 0.1287), 'wheel_radius': (float, 0.0336),
             'encoder_slits': (int, 20), 'firmware_encoder_slits': (int, 24),
             'odom_source': (str, 'encoder'), 'yaw_source': (str, 'imu'),
+            'reset_odom_on_sim_reset': (bool, True),
             'odom_rate_hz': (float, 20.0), 'max_linear_speed': (float, 0.2111),
         })
 

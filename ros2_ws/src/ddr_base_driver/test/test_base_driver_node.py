@@ -16,7 +16,8 @@ sys.path.insert(0, str(PKG))
 from ddr_base_driver.odometry import CommandOdometry, ImuState  # noqa: E402
 
 STUBBED = ('rclpy', 'rclpy.node', 'rclpy.qos', 'geometry_msgs', 'geometry_msgs.msg',
-           'nav_msgs', 'nav_msgs.msg', 'sensor_msgs', 'sensor_msgs.msg', 'serial', 'tf2_ros')
+           'nav_msgs', 'nav_msgs.msg', 'sensor_msgs', 'sensor_msgs.msg', 'std_msgs',
+           'std_msgs.msg', 'serial', 'tf2_ros')
 CLOCK_NS = [0]
 
 
@@ -153,7 +154,8 @@ def stub_modules():
     qos.QoSProfile = lambda depth: None
     rclpy.node, rclpy.qos = node, qos
     mods = {'rclpy': rclpy, 'rclpy.node': node, 'rclpy.qos': qos}
-    for pkg, cls in (('geometry_msgs', 'Twist'), ('nav_msgs', 'Odometry'), ('sensor_msgs', 'Imu')):
+    for pkg, cls in (('geometry_msgs', 'Twist'), ('nav_msgs', 'Odometry'), ('sensor_msgs', 'Imu'),
+                     ('std_msgs', 'Header')):
         msg = types.ModuleType(pkg + '.msg')
         setattr(msg, cls, Msg)
         mods[pkg], mods[pkg + '.msg'] = types.ModuleType(pkg), msg

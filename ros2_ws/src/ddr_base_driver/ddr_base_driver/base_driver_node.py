@@ -4,6 +4,7 @@ from rclpy.qos import qos_profile_sensor_data, QoSProfile
 from geometry_msgs.msg import Twist, TransformStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
+from std_msgs.msg import Header
 from tf2_ros import TransformBroadcaster
 
 import select
@@ -70,6 +71,10 @@ class BaseDriverNode(Node):
         self.declare_parameter('publish_tf', True)
         self.declare_parameter('odom_rate_hz', 5.0)
         self.declare_parameter('imu_yaw_zero_on_start', False)
+        # Sim only (params_sim.yaml): restart odometry from the origin when the
+        # simulator reports a reset on /sim/reset_done (see sim_reset.md in
+        # robots-unity-sim). Never published outside the simulator.
+        self.declare_parameter('reset_odom_on_sim_reset', False)
         self.declare_parameter('pose_covariance_diagonal', [0.0] * 6)
         self.declare_parameter('twist_covariance_diagonal', [0.0] * 6)
 
@@ -115,7 +120,12 @@ class BaseDriverNode(Node):
         self.last_enc_time = None  # node-clock time of the last ENC line
         self.last_tf_ns = None  # stamp of the last TF sent
         self.last_pub_stamp = None  # stamp of the last /odom published (kept monotonic, #97)
+        self.last_sim_reset_stamp_ns = None  # stamp of the last /sim/reset_done applied
         self.tf_broadcaster = TransformBroadcaster(self) if self.publish_tf else None
+        if self.get_parameter('reset_odom_on_sim_reset').value:
+            # QoS of the reset procedure: reliable / volatile / keep_last, depth 10
+            self.sim_reset_sub = self.create_subscription(
+                Header, '/sim/reset_done', self.sim_reset_done_callback, QoSProfile(depth=10))
 
         self.connect()
 
@@ -280,6 +290,26 @@ class BaseDriverNode(Node):
         yaw_rad = math.radians(yaw)
         self.odom.update_imu(yaw, gyro_z, self.get_clock().now().nanoseconds / 1e9)
         self.publish_imu(yaw_rad, gyro_z)
+
+    def sim_reset_done_callback(self, msg: Header):
+        """The simulator is back at its initial state: restart odometry from the origin.
+
+        A replayed response (the caller re-sent a finished seq) carries the
+        same stamp as the original one, so only a newer stamp applies;
+        otherwise a late replay would erase a pose that has moved since the
+        reset. Published stamps are untouched: the #97 monotonic guard and
+        the one-TF-per-stamp rule keep /odom and TF consistent across the jump.
+        """
+        stamp = msg.stamp  # the message is a std_msgs/Header itself
+        stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+        if (self.last_sim_reset_stamp_ns is not None
+                and stamp_ns <= self.last_sim_reset_stamp_ns):
+            return
+        self.last_sim_reset_stamp_ns = stamp_ns
+        self.odom.reset()
+        self.last_enc_time = None  # silent until the first post-reset ENC line
+        self.get_logger().info(
+            f'Odometry reset on /sim/reset_done (seq={msg.frame_id})')
 
     def publish_imu(self, yaw_rad: float, gyro_z: float):
         msg = Imu()
