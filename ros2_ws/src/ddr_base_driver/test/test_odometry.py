@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ddr_base_driver.odometry import EncoderOdometry, EncoderParams, parse_enc
+from ddr_base_driver.odometry import CommandOdometry, EncoderOdometry, EncoderParams, parse_enc
 
 R, B, F, P = 0.0336, 0.1287, 24, 20
 
@@ -131,6 +131,77 @@ class EncoderOdometryTests(unittest.TestCase):
         for k, n in enumerate((1, 2, 3, 2)):  # pulses per 0.1 s period
             odom.update_enc(n * 60 / (F * 0.1), n * 60 / (F * 0.1), k * 0.1)
         self.assertAlmostEqual(odom.x, 8 * 2 * math.pi * R / P, places=9)
+
+
+class ResetTests(unittest.TestCase):
+    """reset(): the pose restarts from the origin with re-aligned baselines (#120)."""
+
+    def test_encoder_pose_returns_to_origin(self):
+        odom = EncoderOdometry()
+        odom.set_command(100, 100)
+        run(odom, 30.0, 30.0, 11)
+        self.assertGreater(odom.x, 0.1)
+        odom.reset()
+        self.assertEqual((odom.x, odom.y, odom.theta), (0.0, 0.0, 0.0))
+        self.assertEqual(odom.twist(1.1), (0.0, 0.0))  # silent until the next ENC line
+
+    def test_encoder_lines_after_reset_match_a_fresh_instance(self):
+        driven = EncoderOdometry()
+        driven.set_command(-80, 80)
+        run(driven, 20.0, 20.0, 5)  # spin in place: theta != 0
+        driven.update_imu(30.0, 5.0, 0.5)  # yaw reference captured before the reset
+        self.assertNotEqual(driven.theta, 0.0)
+        driven.reset()
+        driven.set_command(100, 100)
+        fresh = EncoderOdometry()
+        fresh.set_command(100, 100)
+        for k in range(6):
+            t = 1.0 + k * 0.1
+            for odom in (driven, fresh):
+                odom.update_imu(2.0, 0.0, t)
+                odom.update_enc(25.0, 25.0, t)
+        for attr in ('x', 'y', 'theta'):
+            self.assertAlmostEqual(getattr(driven, attr), getattr(fresh, attr), places=12)
+        self.assertAlmostEqual(driven.x, v_of(25.0) * 0.6 * math.cos(math.radians(2.0)), places=9)
+
+    def test_gyro_integrated_before_reset_is_not_applied_after(self):
+        odom = EncoderOdometry(yaw_source='gyro')
+        odom.set_command(100, 100)
+        odom.update_imu(0.0, 0.0, 0.0)
+        odom.update_imu(0.0, 90.0, 0.1)  # gyro pending: 9 deg of rotation
+        odom.reset()
+        odom.update_enc(10.0, 10.0, 0.2)  # straight: the encoder delta is 0
+        self.assertAlmostEqual(odom.theta, 0.0, places=12)
+
+    def test_imu_yaw_reference_is_recaptured_after_reset(self):
+        odom = EncoderOdometry(yaw_source='imu')
+        odom.update_imu(40.0, 0.0, 0.0)  # first line: theta follows it
+        self.assertAlmostEqual(odom.theta, math.radians(40.0))
+        odom.reset()
+        odom.update_imu(3.0, 0.0, 0.1)  # a first line again after the reset
+        self.assertAlmostEqual(odom.theta, math.radians(3.0))
+
+    def test_reset_keeps_closed_segment_diagnostics(self):
+        odom = EncoderOdometry()
+        for t in (0.0, 0.1, 0.3, 2.0):  # 0.2 lost; the 2.0 line closes that segment
+            odom.update_enc(10.0, 10.0, t)
+        self.assertEqual(odom.diagnostics()['missed_lines'], 1)
+        odom.reset()
+        self.assertEqual(odom.diagnostics()['missed_lines'], 1)
+
+    def test_command_pose_returns_to_origin(self):
+        odom = CommandOdometry()
+        odom.set_command(100, 100)
+        for k in range(10):
+            odom.update(0.2, k * 0.2)
+        self.assertGreater(odom.x, 0.05)
+        odom.reset()
+        self.assertEqual((odom.x, odom.y, odom.theta, odom.v, odom.w), (0.0,) * 5)
+        odom.update(0.2, 2.2)
+        fresh = CommandOdometry()
+        fresh.set_command(100, 100)
+        fresh.update(0.2, 2.2)
+        self.assertAlmostEqual(odom.x, fresh.x, places=12)
 
 
 if __name__ == '__main__':

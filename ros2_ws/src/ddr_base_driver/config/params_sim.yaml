@@ -10,5 +10,6 @@ base_driver:
     firmware_encoder_slits: 24
     odom_source: encoder
     yaw_source: imu
+    reset_odom_on_sim_reset: true
     odom_rate_hz: 20.0
     max_linear_speed: 0.2111
