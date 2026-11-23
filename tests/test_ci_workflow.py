@@ -75,6 +75,13 @@ class CiWorkflowTests(unittest.TestCase):
 
         self.assertRegex(workflow, r"(?m)^permissions:\n  contents: read\n(?!  )")
 
+    def test_yaml_lint_pins_yamllint_and_reuses_a_pip_cache(self):
+        script = (ROOT / "scripts/ci/run-check.sh").read_text()
+
+        self.assertRegex(script, r"pip install --quiet \"yamllint==\d+\.\d+\.\d+\"")
+        self.assertIn("PIP_CACHE_DIR", script)
+        self.assertIn("$RUNNER_WORKSPACE/../.pip-cache", script)
+
     def test_run_check_all_includes_repo_tests(self):
         script = (ROOT / "scripts/ci/run-check.sh").read_text()
         all_block = script.split("  all)\n", 1)[1]

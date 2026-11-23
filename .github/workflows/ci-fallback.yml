@@ -58,6 +58,18 @@ jobs:
           --title "GitHub-hosted CI passed"
           --summary "GitHub-hosted checks passed. Local fallback was not executed."
 
+      - name: Record self-hosted success
+        if: steps.inspect.outputs.decision == 'self_hosted_success'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          python3 control/scripts/ci/github_actions_gate.py complete
+          --repository "${{ steps.inspect.outputs.repository }}"
+          --check-id "${{ steps.inspect.outputs.check_id }}"
+          --conclusion success
+          --title "Self-hosted CI passed"
+          --summary "Checks passed on the self-hosted runner. GitHub-hosted CI did not run, and local fallback was not executed."
+
       - name: Record non-billing failure
         if: steps.inspect.outputs.decision == 'hard_failure'
         env:

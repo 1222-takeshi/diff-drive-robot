@@ -31,6 +31,11 @@ def _has_billing_annotation(job: dict[str, Any]) -> bool:
     return False
 
 
+def _is_self_hosted(job: dict[str, Any]) -> bool:
+    labels = job.get("labels") or []
+    return "self-hosted" in labels
+
+
 def _is_billing_failure(job: dict[str, Any]) -> bool:
     return (
         job.get("status") == "completed"
@@ -68,6 +73,13 @@ def classify_jobs(
     conclusions = {str(job["name"]): str(job.get("conclusion")) for job in selected}
 
     if all(job.get("status") == "completed" and job.get("conclusion") == "success" for job in selected):
+        if any(_is_self_hosted(job) for job in selected):
+            return {
+                "decision": "self_hosted_success",
+                "fallback": False,
+                "reason": "all expected jobs succeeded on self-hosted runners",
+                "jobs": conclusions,
+            }
         return {
             "decision": "hosted_success",
             "fallback": False,
