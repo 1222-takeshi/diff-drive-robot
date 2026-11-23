@@ -5,8 +5,20 @@ MODE="${1:-}"
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
+# Keep pip's download cache in a repo-specific directory that survives the
+# per-run $RUNNER_TEMP virtualenv being discarded (#101). On GitHub Actions
+# runners, $RUNNER_WORKSPACE/../ is inside this repository's own work area
+# and is not cleaned between runs.
+if [[ -z "${PIP_CACHE_DIR:-}" ]]; then
+  if [[ -n "${RUNNER_WORKSPACE:-}" ]]; then
+    export PIP_CACHE_DIR="$RUNNER_WORKSPACE/../.pip-cache"
+  else
+    export PIP_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/diff-drive-robot/pip"
+  fi
+fi
+
 run_yaml_lint() {
-  pip install --quiet yamllint
+  pip install --quiet "yamllint==1.38.0"
   yamllint -d "{extends: default, rules: {line-length: {max: 120}, truthy: disable}}" hardware/ config/
 }
 
