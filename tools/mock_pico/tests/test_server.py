@@ -151,30 +151,105 @@ class Stream(ServerCase):
         self.assertTrue(self.thread.is_alive())
 
 
+class DeadSocket:
+    """A socket whose TCP state is already gone: setting options on it fails."""
+
+    def __init__(self):
+        self.closed = False
+
+    def setsockopt(self, *args):
+        raise OSError(22, 'Invalid argument')
+
+    def close(self):
+        self.closed = True
+
+
+class FlakyListener:
+    """Listener wrapper whose first accept replays a connection that died in the queue.
+
+    mode 'dead' returns a DeadSocket, mode 'raise' raises from accept itself.
+    Later accepts delegate to the real listener.
+    """
+
+    def __init__(self, real, mode):
+        self._real, self._mode = real, mode
+        self.dead = DeadSocket()
+
+    def fileno(self):
+        return self._real.fileno()
+
+    def accept(self):
+        if self._mode is None:
+            return self._real.accept()
+        mode, self._mode = self._mode, None
+        if mode == 'raise':
+            raise OSError(53, 'Software caused connection abort')
+        return self.dead, ('127.0.0.1', 40000)
+
+    def close(self):
+        self._real.close()
+
+
 class DeadAccept(unittest.TestCase):
     """A client that resets before its connection is accepted must not kill the server.
 
-    Regression test: the reset leaves a queued socket whose TCP state is
-    already gone, and setting TCP_NODELAY on it raises EINVAL on macOS.
+    Regression tests: the reset leaves a queued connection whose TCP state
+    is already gone. Setting TCP_NODELAY on it raises EINVAL on macOS, and
     serve_once used to let that escape, which killed the serve loop (and
-    closed the listener, so the next connect was refused).
+    closed the listener, so the next connect was refused). How the dead
+    connection shows up depends on the platform and on timing (a failed
+    setsockopt, a failed accept, or a socket dropped on the first recv),
+    so the failure modes are replayed deterministically through a wrapped
+    listener, and the real-socket scenario asserts survival and continued
+    service rather than the path taken.
     """
 
-    def test_reset_before_accept_is_skipped_and_server_survives(self):
+    def make_server(self):
         log = LogCapture()
         mockpico = make_mock(build_parser().parse_args([]), time.monotonic())
         server = Server(mockpico, '127.0.0.1', 0, log=log.append)
         self.addCleanup(server.listener.close)
+        return mockpico, server
+
+    def assert_serves_new_client(self, mockpico, server):
+        c = socket.create_connection(('127.0.0.1', server.port), timeout=2.0)
+        self.addCleanup(c.close)
+        c.sendall(b'VEL 10 10\n')
+        for _ in range(100):  # the server must still serve the new client
+            server.serve_once()
+            if mockpico.wheel.target == [10, 10]:
+                break
+        self.assertEqual(mockpico.wheel.target, [10, 10])
+        server._drop('test_done')
+
+    def test_setsockopt_failure_on_accept_is_skipped(self):
+        mockpico, server = self.make_server()
+        server.listener = FlakyListener(server.listener, 'dead')
+        self.addCleanup(server.listener.close)
+        pending = socket.create_connection(('127.0.0.1', server.port), timeout=2.0)
+        pending.close()  # makes the listener readable; its content is not accepted here
+        server.serve_once()  # replays the dead connection; must not raise
+        self.assertTrue(server.listener.dead.closed)
+        self.assertIsNone(server.client)
+        self.assert_serves_new_client(mockpico, server)
+
+    def test_accept_failure_is_skipped(self):
+        mockpico, server = self.make_server()
+        server.listener = FlakyListener(server.listener, 'raise')
+        self.addCleanup(server.listener.close)
+        pending = socket.create_connection(('127.0.0.1', server.port), timeout=2.0)
+        pending.close()  # makes the listener readable; its content is not accepted here
+        server.serve_once()  # accept raises for the dead connection; must not raise
+        self.assertIsNone(server.client)
+        self.assert_serves_new_client(mockpico, server)
+
+    def test_reset_before_accept_and_server_survives(self):
+        mockpico, server = self.make_server()
         c1 = socket.create_connection(('127.0.0.1', server.port), timeout=2.0)
         c1.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
         c1.close()  # RST while the connection is still waiting to be accepted
         server.serve_once()  # picks up the dead connection; must not raise
-        self.assertIsNone(server.client)
-        c2 = socket.create_connection(('127.0.0.1', server.port), timeout=2.0)
-        self.addCleanup(c2.close)
-        server.serve_once()
-        self.assertIsNotNone(server.client)
-        server._drop('test_done')
+        self.assert_serves_new_client(mockpico, server)
 
 
 class InvalidLines(ServerCase):
