@@ -64,10 +64,8 @@ python3 -m tools.sim_eval.record_tf samples.json
 python3 -m tools.sim_eval.check_tf samples.json
 ```
 
-`record_tf.py` is the only tool here that needs ROS 2 (rclpy and the
-message packages), and only for its subscribing node: the conversion
-from messages to the JSON payload is ROS-free and unit-tested like the
-rest.
+`record_tf.py` needs ROS 2 (rclpy and the message packages) for its
+subscribing node. The JSON conversion is ROS-free and unit-tested.
 
 ### Startup order: record first, then start the driver
 
@@ -82,6 +80,31 @@ though the driver behaved correctly. This boundary race showed up in
 an integration run as a failure by exactly one stamp at the very
 start of the recording; starting the recorder first made the same run
 pass in full.
+
+## record_odom.py — recording poses for eval_odom (Issue #133)
+
+Records `/odom` poses for the future `eval_odom` tool (Issue #68),
+which will compare them against the ground truth in `truth.csv`.
+Run in a ROS 2 environment with the simulation using `use_sim_time`:
+
+```
+python3 -m tools.sim_eval.record_odom odom.csv
+# drive the robot, then stop with Ctrl-C to write the CSV
+```
+
+The CSV has a `sec,nanosec,x,y,yaw` header and one row per received
+message in receipt order:
+
+- `sec` and `nanosec` are the two integer fields of the message header
+  stamp. They preserve the exact time for alignment with `truth.csv`'s
+  `t_virt`.
+- `x` and `y` are the odometry position in metres.
+- `yaw` is the quaternion-derived heading in radians in `(-pi, pi]`.
+  Any unwrapping belongs to `eval_odom`.
+
+`/sim/reset` leaves `/clock` stamps advancing on the same timeline.
+The CSV reflects the `/odom` pose reset from Issue #120, so a recording
+spanning a reset retains both the time reference and the pose change.
 
 ## verify_nav2.py — Nav2 autonomous driving (Issue #115)
 
