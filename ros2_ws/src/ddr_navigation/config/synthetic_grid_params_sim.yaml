@@ -20,13 +20,19 @@
     grid_topic: /synthetic_grid
     sonar_topics: [/sonar/front, /sonar/front_left, /sonar/front_right]
     # Mounting offsets in base_link, parallel to sonar_topics:
-    # (x forward, y left, yaw). They mirror the simulator's sonar
-    # placement: front 0.10 m and up 0.02 m (height does not enter
-    # the 2D composition); the side sonars sit 0.05 m to each side
-    # and angle 30 degrees outward.
+    # (x forward, y left, yaw, upward tilt). They mirror the
+    # simulator's sonar placement: front 0.10 m and up 0.10 m
+    # (height does not enter the 2D composition); the side sonars
+    # sit 0.05 m to each side and angle 30 degrees outward. All
+    # three beams tilt 7 degrees upward as part of the mounting
+    # design against floor reflections (see
+    # docs/sim-cam-sonar-mounting.md); measured ranges are slant
+    # distances and are projected by cos(tilt) before composition.
     sonar_offset_x: [0.10, 0.10, 0.10]
     sonar_offset_y: [0.0, 0.05, -0.05]
     sonar_offset_yaw: [0.0, 0.5235987755982988, -0.5235987755982988]
+    sonar_offset_tilt: [0.12217304763960307, 0.12217304763960307,
+                        0.12217304763960307]
 
     # Grid geometry (same as maps/map_sim.yaml)
     resolution: 0.05
