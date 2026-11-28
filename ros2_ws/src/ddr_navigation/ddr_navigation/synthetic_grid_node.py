@@ -123,7 +123,9 @@ def main(argv=None):
             )
             self._grid = SyntheticGrid(
                 spec,
-                hit_weight=self.get_parameter("sonar_hit_weight").value)
+                hit_weight=self.get_parameter("sonar_hit_weight").value,
+                boundary_tolerance=self.get_parameter(
+                    "sonar_boundary_tolerance").value)
             self._z_min = self.get_parameter("cloud_z_min").value
             self._z_max = self.get_parameter("cloud_z_max").value
             self._trajectory_radius = \
@@ -197,6 +199,12 @@ def main(argv=None):
             # majority voting; placements that want the standard
             # hit-over-miss asymmetry set it in their parameters.
             self.declare_parameter("sonar_hit_weight", 1.0)
+            # Boundary-aware voting tolerance in the composition
+            # (see grid_core.SyntheticGrid): a hit endpoint this
+            # close to its cell's far edge along the beam also
+            # votes for the cell beyond the edge. The default 0
+            # disables it; placements set it in their parameters.
+            self.declare_parameter("sonar_boundary_tolerance", 0.0)
 
         def _sonar_configs(self):
             topics = list(self.get_parameter("sonar_topics").value)

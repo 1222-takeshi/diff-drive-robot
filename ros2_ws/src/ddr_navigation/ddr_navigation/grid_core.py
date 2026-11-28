@@ -31,6 +31,24 @@ ended on survive the free votes of other beams that merely crossed
 it (their endpoints placed past the wall by pose error), while the
 trajectory carve still overrules a spurious hit: it accumulates at
 timer rate for as long as the robot sits on or crosses the cell.
+
+A hit endpoint can also vote for the cell just beyond its own
+cell's far edge along the beam (boundary-aware voting, tolerance
+boundary_tolerance, default 0 = off). Cell coordinates line up
+with the room geometry, so a wall face sits exactly on a cell
+boundary: an endpoint that physically lies on the face is
+quantized to one side or the other by sub-centimetre placement
+differences, and for the south and west walls the face cell is
+systematically the one the endpoint does not fall into (Issue
+#157). Which side of a boundary an endpoint belongs to is not
+decidable within the endpoint placement uncertainty (a few
+centimetres), so an endpoint within the tolerance of the far edge
+votes for both cells. This is not an unconditional one-cell
+dilation: only endpoints already within the tolerance of the edge
+extend, and the extension is a vote like any other hit, so free
+votes and the trajectory carve still apply to the neighbour cell.
+The side effect is that occupancy at any reflecting surface can
+grow by up to one cell in the beam direction.
 """
 
 import math
@@ -119,11 +137,14 @@ def line_cells(a, b):
 class SyntheticGrid:
     """Layered composition of the synthetic occupancy grid."""
 
-    def __init__(self, spec=None, hit_weight=1.0):
+    def __init__(self, spec=None, hit_weight=1.0, boundary_tolerance=0.0):
         if hit_weight <= 0:
             raise ValueError("hit_weight must be positive")
+        if boundary_tolerance < 0:
+            raise ValueError("boundary_tolerance must not be negative")
         self.spec = spec if spec is not None else GridSpec()
         self.hit_weight = float(hit_weight)
+        self.boundary_tolerance = float(boundary_tolerance)
         self._cloud_cells = set()
         self._sonar_votes = {}
         self._free_votes = {}
@@ -182,7 +203,54 @@ class SyntheticGrid:
             self._free_votes[cell] = self._free_votes.get(cell, 0) + 1
         if hit:
             self._sonar_votes[end] = self._sonar_votes.get(end, 0) + 1
+            neighbour = self._boundary_neighbour(end, end_x, end_y, yaw)
+            if neighbour is not None:
+                self._sonar_votes[neighbour] = \
+                    self._sonar_votes.get(neighbour, 0) + 1
         return hit
+
+    def _boundary_neighbour(self, end_cell, end_x, end_y, yaw):
+        """Cell beyond the endpoint cell's far edge along the beam.
+
+        Returns the neighbour cell when the endpoint lies within
+        boundary_tolerance of the edge where the beam exits its
+        cell, else None. The exit edge is the cell boundary the ray
+        crosses first; at an exact corner both axes step, giving
+        the diagonal cell. With boundary_tolerance 0 (the default)
+        this always returns None and composition is unchanged.
+        """
+        tolerance = self.boundary_tolerance
+        if tolerance <= 0:
+            return None
+        spec = self.spec
+        col, row = end_cell
+        dx, dy = math.cos(yaw), math.sin(yaw)
+        t_x = t_y = float("inf")
+        if dx > 0:
+            t_x = (spec.origin_x + (col + 1) * spec.resolution
+                   - end_x) / dx
+        elif dx < 0:
+            t_x = (end_x - (spec.origin_x + col * spec.resolution)) / -dx
+        if dy > 0:
+            t_y = (spec.origin_y + (row + 1) * spec.resolution
+                   - end_y) / dy
+        elif dy < 0:
+            t_y = (end_y - (spec.origin_y + row * spec.resolution)) / -dy
+        t_exit = min(t_x, t_y)
+        if t_exit > tolerance:
+            return None
+        ncol, nrow = col, row
+        # Both axes step when their exit distances agree to within
+        # floating-point noise (the ray leaves through the corner).
+        if t_x - t_exit <= 1e-9:
+            ncol += 1 if dx > 0 else -1
+        if t_y - t_exit <= 1e-9:
+            nrow += 1 if dy > 0 else -1
+        if (ncol, nrow) == end_cell:
+            return None
+        if 0 <= ncol < spec.width and 0 <= nrow < spec.height:
+            return (ncol, nrow)
+        return None
 
     def _border_cell(self, origin_x, origin_y, yaw):
         """Last in-grid cell along a ray from a map-frame pose."""
