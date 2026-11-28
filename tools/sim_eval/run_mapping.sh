@@ -11,7 +11,7 @@
 export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
-RUN=/tmp/i145-run
+RUN=${RUN_DIR:-/tmp/i145-run}
 export PYTHONUNBUFFERED=1
 mkdir -p $RUN
 cd /tmp/i145
