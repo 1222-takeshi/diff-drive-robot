@@ -61,6 +61,7 @@ run_base_driver_tests() {
 run_tools_tests() {
   python3 -m unittest discover -s tools/mock_pico/tests -t . -v
   python3 -m unittest discover -s tools/sim_eval -t . -v
+  python3 -m unittest discover -s tools/measurement -t . -v
 }
 
 run_nav_tests() {

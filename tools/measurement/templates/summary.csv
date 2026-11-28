@@ -1,0 +1,4 @@
+key,value,unit,note
+start_voltage_left_v,,V,voltage at which the left wheel starts turning (checklist C1)
+start_voltage_right_v,,V,voltage at which the right wheel starts turning (checklist D1)
+start_voltage_step_v,,V,step size used to pin down the start voltages

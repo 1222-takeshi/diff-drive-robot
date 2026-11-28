@@ -1,0 +1,9 @@
+wheel,limit_a,voltage_v,current_a,note
+left,0.3,,,
+left,0.5,,,
+left,0.8,,,
+left,1.0,,,
+right,0.3,,,
+right,0.5,,,
+right,0.8,,,
+right,1.0,,,
