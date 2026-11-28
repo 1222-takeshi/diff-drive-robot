@@ -19,8 +19,12 @@ The ultrasonic sensor frames are not part of the TF tree (the
 simulator publishes the ranges with frame ids that robot_state_
 publisher does not define), so the mounting offsets are parameters
 here. Their defaults mirror the simulator's sonar placement
-(front 0.10 m, up 0.02 m; the side sonars offset 0.05 m laterally
-and angled 30 degrees outward).
+(front 0.10 m, up 0.10 m, tilted 7 degrees upward; the side
+sonars offset 0.05 m laterally and angled 30 degrees outward).
+The upward tilt is part of the mounting design against floor
+reflections (see docs/sim-cam-sonar-mounting.md); a measured
+range is the slant distance along the tilted beam, so it is
+projected onto the ground plane before composition.
 """
 
 import math
@@ -35,6 +39,11 @@ DEFAULT_SONAR_TOPICS = ["/sonar/front", "/sonar/front_left",
 DEFAULT_SONAR_OFFSET_X = [0.10, 0.10, 0.10]
 DEFAULT_SONAR_OFFSET_Y = [0.0, 0.05, -0.05]
 DEFAULT_SONAR_OFFSET_YAW = [0.0, 0.5235987755982988, -0.5235987755982988]
+# Upward tilt of each beam [rad], parallel to the topic list.
+# The simulator's designed placement tilts all three sonars
+# 7 degrees upward; the node's own defaults stay level so the
+# parameter only takes effect where a placement defines it.
+DEFAULT_SONAR_OFFSET_TILT = [0.0, 0.0, 0.0]
 
 
 def yaw_from_quaternion(x, y, z, w):
@@ -52,6 +61,23 @@ def sensor_pose(robot_pose, offset_x, offset_y, offset_yaw):
     sx = rx + offset_x * cos_yaw - offset_y * sin_yaw
     sy = ry + offset_x * sin_yaw + offset_y * cos_yaw
     return (sx, sy, ryaw + offset_yaw)
+
+
+def project_sonar_range(range_m, max_range_m, tilt_rad):
+    """Project a slant range onto the ground plane.
+
+    A range measured along a beam tilted upward by tilt_rad is the
+    slant distance to the reflecting surface; the horizontal
+    distance used by the 2D composition is range * cos(tilt). The
+    max range is scaled by the same factor so the hit / no-return
+    comparison in the composition stays consistent. None (no
+    reading) passes through as None.
+    """
+    scale = math.cos(tilt_rad)
+    projected_max = max_range_m * scale
+    if range_m is None:
+        return (None, projected_max)
+    return (range_m * scale, projected_max)
 
 
 def main(argv=None):
@@ -149,17 +175,21 @@ def main(argv=None):
                                    DEFAULT_SONAR_OFFSET_Y)
             self.declare_parameter("sonar_offset_yaw",
                                    DEFAULT_SONAR_OFFSET_YAW)
+            self.declare_parameter("sonar_offset_tilt",
+                                   DEFAULT_SONAR_OFFSET_TILT)
 
         def _sonar_configs(self):
             topics = list(self.get_parameter("sonar_topics").value)
             xs = list(self.get_parameter("sonar_offset_x").value)
             ys = list(self.get_parameter("sonar_offset_y").value)
             yaws = list(self.get_parameter("sonar_offset_yaw").value)
-            if not (len(topics) == len(xs) == len(ys) == len(yaws)):
+            tilts = list(self.get_parameter("sonar_offset_tilt").value)
+            if not (len(topics) == len(xs) == len(ys) == len(yaws)
+                    == len(tilts)):
                 raise ValueError(
                     "sonar_topics and sonar_offset_* must have the "
                     "same length")
-            return [(topic, (xs[i], ys[i], yaws[i]))
+            return [(topic, (xs[i], ys[i], yaws[i], tilts[i]))
                     for i, topic in enumerate(topics)]
 
         # -- inputs ---------------------------------------------------
@@ -196,12 +226,16 @@ def main(argv=None):
             pose = self._robot_pose()
             if pose is None:
                 return
-            sx, sy, syaw = sensor_pose(pose, *cfg)
+            offset_x, offset_y, offset_yaw, tilt = cfg
+            sx, sy, syaw = sensor_pose(
+                pose, offset_x, offset_y, offset_yaw)
             range_m = msg.range
             if range_m is not None and math.isnan(range_m):
                 range_m = None
+            range_m, max_range_m = project_sonar_range(
+                range_m, msg.max_range, tilt)
             self._grid.add_sonar_reading(
-                sx, sy, syaw, range_m, msg.max_range)
+                sx, sy, syaw, range_m, max_range_m)
 
         def _on_trajectory_timer(self):
             pose = self._robot_pose()
