@@ -1,4 +1,5 @@
 import importlib.util
+import math
 import os
 import tempfile
 import unittest
@@ -171,6 +172,94 @@ class TestHitWeight(unittest.TestCase):
     def test_non_positive_weight_rejected(self):
         with self.assertRaises(ValueError):
             gc.SyntheticGrid(hit_weight=0.0)
+
+
+class TestBoundaryTolerance(unittest.TestCase):
+    """boundary_tolerance: a hit near its cell's far edge also
+    votes for the cell beyond the edge."""
+
+    def test_default_is_off(self):
+        # Endpoint 0.01 m short of the far edge of its cell: with
+        # the default tolerance the neighbour stays untouched.
+        grid = gc.SyntheticGrid()
+        grid.add_sonar_reading(0.0, 0.0, 0.0, 1.99, 4.0)
+        spec = grid.spec
+        self.assertEqual(
+            grid.value_at(*spec.world_to_cell(1.99, 0.0)), gc.OCCUPIED)
+        self.assertEqual(
+            grid.value_at(*spec.world_to_cell(2.01, 0.0)), gc.UNKNOWN)
+
+    def test_endpoint_within_tolerance_votes_neighbour(self):
+        grid = gc.SyntheticGrid(boundary_tolerance=0.02)
+        grid.add_sonar_reading(0.0, 0.0, 0.0, 1.99, 4.0)
+        spec = grid.spec
+        self.assertEqual(
+            grid.value_at(*spec.world_to_cell(1.99, 0.0)), gc.OCCUPIED)
+        self.assertEqual(
+            grid.value_at(*spec.world_to_cell(2.01, 0.0)), gc.OCCUPIED)
+
+    def test_endpoint_beyond_tolerance_does_not_extend(self):
+        # The endpoint is 0.03 m short of the far edge; a tolerance
+        # of 0.02 must not extend the vote (no unconditional
+        # one-cell dilation).
+        grid = gc.SyntheticGrid(boundary_tolerance=0.02)
+        grid.add_sonar_reading(0.0, 0.0, 0.0, 1.97, 4.0)
+        spec = grid.spec
+        self.assertEqual(
+            grid.value_at(*spec.world_to_cell(1.97, 0.0)), gc.OCCUPIED)
+        self.assertEqual(
+            grid.value_at(*spec.world_to_cell(2.01, 0.0)), gc.UNKNOWN)
+
+    def test_negative_direction(self):
+        grid = gc.SyntheticGrid(boundary_tolerance=0.02)
+        grid.add_sonar_reading(0.0, 0.0, math.pi, 1.99, 4.0)
+        spec = grid.spec
+        self.assertEqual(
+            grid.value_at(*spec.world_to_cell(-1.99, 0.0)), gc.OCCUPIED)
+        self.assertEqual(
+            grid.value_at(*spec.world_to_cell(-2.01, 0.0)), gc.OCCUPIED)
+
+    def test_diagonal_beam_steps_to_diagonal_cell(self):
+        # Endpoint equidistant from both far edges (the ray leaves
+        # through the corner): the diagonal cell is the neighbour.
+        grid = gc.SyntheticGrid(boundary_tolerance=0.02)
+        reach = 0.99 * math.sqrt(2.0)
+        grid.add_sonar_reading(0.0, 0.0, math.pi / 4.0, reach, 4.0)
+        spec = grid.spec
+        self.assertEqual(
+            grid.value_at(*spec.world_to_cell(0.99, 0.99)), gc.OCCUPIED)
+        self.assertEqual(
+            grid.value_at(*spec.world_to_cell(1.01, 1.01)), gc.OCCUPIED)
+
+    def test_neighbour_outside_grid_is_skipped(self):
+        grid = gc.SyntheticGrid(boundary_tolerance=0.02)
+        hit = grid.add_sonar_reading(2.3, 0.0, 0.0, 0.19, 4.0)
+        self.assertTrue(hit)
+        spec = grid.spec
+        self.assertEqual(
+            grid.value_at(*spec.world_to_cell(2.49, 0.0)), gc.OCCUPIED)
+
+    def test_no_return_never_votes_neighbour(self):
+        grid = gc.SyntheticGrid(boundary_tolerance=0.02)
+        hit = grid.add_sonar_reading(0.0, 0.0, 0.0, float("inf"), 4.0)
+        self.assertFalse(hit)
+        self.assertEqual(grid.counts()[0], 0)
+
+    def test_neighbour_vote_is_a_plain_vote(self):
+        # The boundary vote competes like any other hit vote: the
+        # trajectory carve can still overrule it.
+        grid = gc.SyntheticGrid(boundary_tolerance=0.02)
+        grid.add_sonar_reading(0.0, 0.0, 0.0, 1.99, 4.0)
+        cell = grid.spec.world_to_cell(2.01, 0.0)
+        self.assertEqual(grid.value_at(*cell), gc.OCCUPIED)
+        center = grid.spec.cell_center(*cell)
+        for _ in range(2):
+            grid.carve_trajectory(center[0], center[1], 0.02)
+        self.assertEqual(grid.value_at(*cell), gc.FREE)
+
+    def test_negative_tolerance_rejected(self):
+        with self.assertRaises(ValueError):
+            gc.SyntheticGrid(boundary_tolerance=-0.01)
 
 
 class TestTrajectory(unittest.TestCase):
