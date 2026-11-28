@@ -1,6 +1,13 @@
 #!/bin/bash
 # Sim Cam mapping verification run (Issue #145), executed inside
 # the rus-ros-jazzy container. DDPlayer must already be running.
+#
+# With KEEP_STACK=1 the final cleanup is skipped and the sim stack
+# (base_driver, RTAB-Map, synthetic grid) stays running, so the
+# arrival phase (Issue #146, run_arrival.sh) can continue in the
+# same session; the synthetic grid cannot be reloaded from its
+# saved files, so the two phases must share one stack lifetime
+# (see docs/sim-cam-arrival-verification.md).
 export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
@@ -67,7 +74,11 @@ echo "drive exit: $?"
 sleep 8
 kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 2>/dev/null
 sleep 3
-cleanup_nodes
-sleep 2
+if [ "${KEEP_STACK:-0}" = "1" ]; then
+  echo "KEEP_STACK=1: leaving the sim stack running for the arrival phase (run_arrival.sh)"
+else
+  cleanup_nodes
+  sleep 2
+fi
 ls -la $RUN
 echo RUN-DONE

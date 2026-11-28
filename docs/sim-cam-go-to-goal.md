@@ -141,5 +141,7 @@ RTAB-Map（単眼＋外部オドメトリ）、地図は合成格子が担い、
   synthetic_grid_sim.launch.py → go_to_goal_sim.launch.py）での
   実走は、#153 の完了後に行う。
 - 正式な到達検証（9回試行）は #145 の再計測合格が前提で、
-  その後に実施する。接触判定の入力を超音波モデルへ差し替える
-  ハーネス側の対応も正式検証の作業に含む。
+  その後に実施する。接触判定の入力を超音波モデルへ差し替えた
+  ハーネス（`tools/sim_eval/verify_arrival.py`）と実施手順
+  （docs/sim-cam-arrival-verification.md）は実装済みで、到達
+  試行は地図化と同一セッションで続けて行う形に定めた。
