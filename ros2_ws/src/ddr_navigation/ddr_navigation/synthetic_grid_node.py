@@ -1,0 +1,257 @@
+"""Synthetic occupancy grid node for the simulator (Sim Cam).
+
+Composes the occupancy grid described in grid_core.py from live
+simulator topics:
+
+- RTAB-Map's assembled point cloud (/rtabmap/cloud_map, map frame)
+  is projected through a height band as the cloud layer.
+- The ultrasonic range topics are placed with the corrected robot
+  pose (TF map -> base_link, i.e. RTAB-Map's optimized pose, never
+  the raw drifting odometry) plus per-sensor mounting offsets.
+- The robot's map-frame trajectory is carved as free space.
+
+The composed grid is published as nav_msgs/OccupancyGrid on
+/synthetic_grid and periodically saved as map_server files
+(PGM + YAML) so a mapping run's result can be reloaded and measured
+afterwards (wall reproduction is measured by a later step).
+
+The ultrasonic sensor frames are not part of the TF tree (the
+simulator publishes the ranges with frame ids that robot_state_
+publisher does not define), so the mounting offsets are parameters
+here. Their defaults mirror the simulator's sonar placement
+(front 0.10 m, up 0.02 m; the side sonars offset 0.05 m laterally
+and angled 30 degrees outward).
+"""
+
+import math
+import sys
+
+from .grid_core import GridSpec, SyntheticGrid
+
+# Default sonar mounting offsets, parallel to the default topic
+# list: (topic, offset_x, offset_y, offset_yaw) in base_link.
+DEFAULT_SONAR_TOPICS = ["/sonar/front", "/sonar/front_left",
+                        "/sonar/front_right"]
+DEFAULT_SONAR_OFFSET_X = [0.10, 0.10, 0.10]
+DEFAULT_SONAR_OFFSET_Y = [0.0, 0.05, -0.05]
+DEFAULT_SONAR_OFFSET_YAW = [0.0, 0.5235987755982988, -0.5235987755982988]
+
+
+def yaw_from_quaternion(x, y, z, w):
+    """Planar yaw from a quaternion (same formula as record_odom)."""
+    siny_cosp = 2.0 * (w * z + x * y)
+    cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
+    return math.atan2(siny_cosp, cosy_cosp)
+
+
+def sensor_pose(robot_pose, offset_x, offset_y, offset_yaw):
+    """Map-frame sensor pose from a map-frame robot pose + offset."""
+    rx, ry, ryaw = robot_pose
+    cos_yaw = math.cos(ryaw)
+    sin_yaw = math.sin(ryaw)
+    sx = rx + offset_x * cos_yaw - offset_y * sin_yaw
+    sy = ry + offset_x * sin_yaw + offset_y * cos_yaw
+    return (sx, sy, ryaw + offset_yaw)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        import rclpy
+        from nav_msgs.msg import OccupancyGrid
+        from rclpy.node import Node
+        from rclpy.qos import DurabilityPolicy, QoSProfile, \
+            ReliabilityPolicy
+        from sensor_msgs.msg import PointCloud2, Range
+        from sensor_msgs_py import point_cloud2
+        from tf2_ros import Buffer, TransformException, \
+            TransformListener
+    except ImportError as exc:
+        print(f"error: synthetic_grid_node needs a ROS 2 environment: "
+              f"{exc}", file=sys.stderr)
+        return 2
+
+    class SyntheticGridNode(Node):
+        def __init__(self):
+            super().__init__("synthetic_grid")
+            self._declare_parameters()
+            spec = GridSpec(
+                resolution=self.get_parameter("resolution").value,
+                width=self.get_parameter("grid_width").value,
+                height=self.get_parameter("grid_height").value,
+                origin_x=self.get_parameter("origin_x").value,
+                origin_y=self.get_parameter("origin_y").value,
+            )
+            self._grid = SyntheticGrid(spec)
+            self._z_min = self.get_parameter("cloud_z_min").value
+            self._z_max = self.get_parameter("cloud_z_max").value
+            self._trajectory_radius = \
+                self.get_parameter("trajectory_radius").value
+            self._output_dir = self.get_parameter("output_dir").value
+            self._map_name = self.get_parameter("map_name").value
+            self._sonars = self._sonar_configs()
+
+            self._tf_buffer = Buffer()
+            self._tf_listener = TransformListener(self._tf_buffer, self)
+
+            sensor_qos = QoSProfile(depth=10,
+                                    reliability=ReliabilityPolicy
+                                    .BEST_EFFORT)
+            self.create_subscription(
+                PointCloud2,
+                self.get_parameter("cloud_topic").value,
+                self._on_cloud, sensor_qos)
+            for topic, cfg in self._sonars:
+                self.create_subscription(
+                    Range, topic,
+                    lambda msg, cfg=cfg: self._on_sonar(msg, cfg),
+                    sensor_qos)
+
+            latched_qos = QoSProfile(
+                depth=1,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self._publisher = self.create_publisher(
+                OccupancyGrid,
+                self.get_parameter("grid_topic").value, latched_qos)
+
+            self.create_timer(
+                self.get_parameter("trajectory_period_sec").value,
+                self._on_trajectory_timer)
+            self.create_timer(
+                self.get_parameter("publish_period_sec").value,
+                self._on_publish_timer)
+            self.create_timer(
+                self.get_parameter("save_period_sec").value,
+                self._on_save_timer)
+            self._cloud_warned = False
+
+        def _declare_parameters(self):
+            self.declare_parameter("cloud_topic", "/rtabmap/cloud_map")
+            self.declare_parameter("grid_topic", "/synthetic_grid")
+            self.declare_parameter("resolution", 0.05)
+            self.declare_parameter("grid_width", 100)
+            self.declare_parameter("grid_height", 100)
+            self.declare_parameter("origin_x", -2.5)
+            self.declare_parameter("origin_y", -2.5)
+            self.declare_parameter("cloud_z_min", 0.03)
+            self.declare_parameter("cloud_z_max", 1.0)
+            self.declare_parameter("trajectory_radius", 0.12)
+            self.declare_parameter("trajectory_period_sec", 0.2)
+            self.declare_parameter("publish_period_sec", 1.0)
+            self.declare_parameter("save_period_sec", 5.0)
+            self.declare_parameter("output_dir", "/tmp/synthetic_grid")
+            self.declare_parameter("map_name", "synthetic_grid")
+            self.declare_parameter("sonar_topics", DEFAULT_SONAR_TOPICS)
+            self.declare_parameter("sonar_offset_x",
+                                   DEFAULT_SONAR_OFFSET_X)
+            self.declare_parameter("sonar_offset_y",
+                                   DEFAULT_SONAR_OFFSET_Y)
+            self.declare_parameter("sonar_offset_yaw",
+                                   DEFAULT_SONAR_OFFSET_YAW)
+
+        def _sonar_configs(self):
+            topics = list(self.get_parameter("sonar_topics").value)
+            xs = list(self.get_parameter("sonar_offset_x").value)
+            ys = list(self.get_parameter("sonar_offset_y").value)
+            yaws = list(self.get_parameter("sonar_offset_yaw").value)
+            if not (len(topics) == len(xs) == len(ys) == len(yaws)):
+                raise ValueError(
+                    "sonar_topics and sonar_offset_* must have the "
+                    "same length")
+            return [(topic, (xs[i], ys[i], yaws[i]))
+                    for i, topic in enumerate(topics)]
+
+        # -- inputs ---------------------------------------------------
+
+        def _robot_pose(self):
+            """Latest map -> base_link pose as (x, y, yaw), or None."""
+            try:
+                transform = self._tf_buffer.lookup_transform(
+                    "map", "base_link", rclpy.time.Time())
+            except TransformException:
+                return None
+            t = transform.transform.translation
+            q = transform.transform.rotation
+            return (t.x, t.y, yaw_from_quaternion(q.x, q.y, q.z, q.w))
+
+        def _on_cloud(self, msg):
+            if msg.header.frame_id != "map" and not self._cloud_warned:
+                self.get_logger().warning(
+                    f"cloud frame is '{msg.header.frame_id}', "
+                    "expected 'map'; points are used as map-frame "
+                    "coordinates")
+                self._cloud_warned = True
+            points = point_cloud2.read_points(
+                msg, field_names=("x", "y", "z"), skip_nans=True)
+            count = self._grid.set_cloud_points(
+                ((float(p[0]), float(p[1]), float(p[2]))
+                 for p in points),
+                self._z_min, self._z_max)
+            self.get_logger().info(
+                f"cloud layer updated: {count} occupied cells",
+                throttle_duration_sec=10.0)
+
+        def _on_sonar(self, msg, cfg):
+            pose = self._robot_pose()
+            if pose is None:
+                return
+            sx, sy, syaw = sensor_pose(pose, *cfg)
+            range_m = msg.range
+            if range_m is not None and math.isnan(range_m):
+                range_m = None
+            self._grid.add_sonar_reading(
+                sx, sy, syaw, range_m, msg.max_range)
+
+        def _on_trajectory_timer(self):
+            pose = self._robot_pose()
+            if pose is not None:
+                self._grid.carve_trajectory(
+                    pose[0], pose[1], self._trajectory_radius)
+
+        # -- outputs ----------------------------------------------------
+
+        def _on_publish_timer(self):
+            spec = self._grid.spec
+            msg = OccupancyGrid()
+            msg.header.stamp = self.get_clock().now().to_msg()
+            msg.header.frame_id = "map"
+            msg.info.resolution = spec.resolution
+            msg.info.width = spec.width
+            msg.info.height = spec.height
+            msg.info.origin.position.x = spec.origin_x
+            msg.info.origin.position.y = spec.origin_y
+            msg.info.origin.orientation.w = 1.0
+            msg.data = self._grid.occupancy_data()
+            self._publisher.publish(msg)
+            occupied, free, unknown = self._grid.counts()
+            self.get_logger().info(
+                f"grid: occupied={occupied} free={free} "
+                f"unknown={unknown}",
+                throttle_duration_sec=10.0)
+
+        def _on_save_timer(self):
+            self.save_map()
+
+        def save_map(self):
+            path = self._grid.write_map_files(self._output_dir,
+                                              self._map_name)
+            self.get_logger().info(
+                f"saved synthetic grid to {path}",
+                throttle_duration_sec=10.0)
+
+    rclpy.init(args=argv)
+    node = SyntheticGridNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.save_map()
+        node.destroy_node()
+        rclpy.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

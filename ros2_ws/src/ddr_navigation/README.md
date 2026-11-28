@@ -76,3 +76,25 @@ DDPlayer（robots-unity-sim のカメラ／超音波モデル入りビルド）�
 - 超音波：`/sonar/front`・`/sonar/front_left`・`/sonar/front_right` は各 130 件（約 8.6 Hz）配信され、frame・視野角（0.2618 rad）・範囲（0.02〜4.0 m）は仕様どおり。ただし現行の ROS 2 Jazzy の `sensor_msgs/Range` には末尾に `variance` フィールドがあり、シミュレータ側の送信（52 バイト）が標準（56 バイト）より短いため、通常の購読ではデシリアライズできない。値の確認は raw 受信に variance 分を補って行った（静止時の値は 3 本とも約 0.42 m で、コーン下端が床に当たる幾何と整合する）。修正は robots-unity-sim の Issue #232 で追跡する。合成格子や接触判定で超音波を通常購読する前に解消が要る。
 - RTAB-Map：1 m × 4 辺の正方形周回を走らせ、データベースにノード 105 件・近傍リンク 44 件・ループ閉じ込みリンク 39 件が記録された（ループ閉じ込みの大半は開始地点での静止中に発火したもの）。map→odom の TF は出力されており、`tools/sim_eval` の記録ツールで走行中の TF（map→odom 1006 サンプル）と `/odom` 姿勢（1010 件）を記録できた。RTAB-Map の処理時間は中央値 0.006 秒（1 Hz 処理、実行ホスト側の値）。
 - 注意：Pico の TCP 接続は、プレイヤー起動直後に sim launch を接続すると切断と再接続を繰り返すことがある。プレイヤーの起動が落ち着いてから sim launch を起動すると安定する（この確認では接続 1 回・受信失敗 0 回）。
+
+## シミュレータ用合成格子（Sim Cam 検証）
+
+RTAB-Map の占有格子は深度／スキャン前提で単眼では使えないため、占有格子は自前で合成する。`launch/synthetic_grid_sim.launch.py` が `synthetic_grid_node` を起動し（RTAB-Map の launch とは分けてある）、合成ロジックの本体は ROS 非依存の `ddr_navigation/grid_core.py` に置く。単体テストは `test/test_grid_core.py`（`scripts/ci/run-check.sh nav-tests`）。
+
+合成の入力と規則：
+
+- 点群レイヤ：RTAB-Map の集合点群 `/rtabmap/cloud_map` を高さ帯（既定 0.03〜1.0 m）で切り、2D に投影して占有とする。床面の点を除くための帯である。RTAB-Map の最適化済み点群として扱い、フリー消去では消さない。
+- 超音波レイヤ：`/sonar/front`・`/sonar/front_left`・`/sonar/front_right` の測距を、補正済み姿勢（TF の map→base_link。ドリフトする生オドメトリでは塗らない）＋取り付けオフセット（パラメータ外出し。超音波のフレームは TF に無いため）で配置し、ヒット位置に占有、ビームの通過区間をフリーとして投票する。占有とフリーは投票数で決め、ロボットが実際に通過したセルは後からフリーが勝てる（床をかすめたコーン等の誤ヒット対策）。
+- 軌跡レイヤ：map 系のロボット位置の周辺（既定半径 0.12 m）をフリーとして投票する。
+- 出力：`/synthetic_grid`（nav_msgs/OccupancyGrid、map フレーム）に配信し、map_server 形式のファイル（PGM＋YAML）も定期保存する（保存先はパラメータ `output_dir`、既定 `/tmp/synthetic_grid`）。格子の幾何（解像度 0.05 m、原点 [-2.5, -2.5]、100×100）は map_sim と同じで、真値の壁ライン（部屋内寸 |x|・|y| = 2.0 m）とセル対応が取れる。
+
+起動順序は DDPlayer → `ddr_bringup sim.launch.py` → `rtabmap_sim.launch.py` → 本 launch。パラメータは `config/synthetic_grid_params_sim.yaml`。
+
+### 動作確認の記録（2026-11-28）
+
+DDPlayer（robots-unity-sim main `27bbef2e` のビルド）と rus-ros-jazzy で、正方形周回（±1.2 m の4隅＋中心復帰＋その場1回転）を走らせて確認した。記録は Mac の `~/workspace/ddr-wt/i144/run-20261128/`（PGM／YAML とスナップショット）。
+
+- 合成格子は生成され、`/synthetic_grid` の配信とファイル保存・再読み込み（PGM を読み戻して同じセル値になること）ができた。最終スナップショットは占有 467 セル・フリー 2396 セル・未知 7137 セル。
+- 目視では、フリーに消された走行領域の周囲に超音波ヒットの壁らしい輪郭が現れた。ただし輪郭は脚ごとに回転して重なっており、これは合成に使う姿勢（RTAB-Map の補正後姿勢）にオドメトリのヨードリフト（直進1辺ごとに約 +0.31 rad）が残っているためである。走行終了時点で map→odom の補正は identity で、この走行では RTAB-Map の補正がドリフトを打ち消していない。姿勢誤差の切り分けと計測は後段（Issue #145）の対象。
+- 点群レイヤの寄与は 0 セルだった。単眼＋外部オドメトリ構成の RTAB-Map は集合点群を出さず（`/rtabmap/cloud_map` は 0 点、mapData のノードの word_pts も空）、特徴点の3D位置は公開されないことを実接続で確認した。この構成では壁の再現は超音波と軌跡が担う（比較文書の前提どおり）。点群レイヤの入力経路は用意してあり、点群が出る構成（深度の追加等）に変えればそのまま寄与する。
+
