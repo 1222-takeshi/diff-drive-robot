@@ -53,6 +53,12 @@ def parse_enc(line, signed=False):
 
 YAW_SOURCES = ('imu', 'gyro', 'encoder')
 IMU_STALE_TIMEOUT_SEC = 1.0  # same as base_driver_node
+# How far the last IMU yaw may be advanced by its gz when a consumer reads it
+# later than the sample arrived (see ImuState.yaw_at). The ENC and IMU lines
+# of one firmware cycle are processed in that order, so at the ENC line the
+# yaw is one control period old; 0.25 s covers that gap with margin while
+# keeping a held gz from being extrapolated across a long silence.
+IMU_YAW_EXTRAPOLATE_SEC = 0.25
 
 
 def _wrap(angle):
@@ -84,9 +90,13 @@ def covariance(diagonal):
 class ImuState:
     """Latest IMU line, its age, and gz integrated between IMU lines (gyro)."""
 
-    def __init__(self, zero_on_start=False, stale_sec=IMU_STALE_TIMEOUT_SEC):
+    def __init__(self, zero_on_start=False, stale_sec=IMU_STALE_TIMEOUT_SEC,
+                 extrapolate_sec=IMU_YAW_EXTRAPOLATE_SEC):
+        if extrapolate_sec < 0:
+            raise ValueError(f'extrapolate_sec must be >= 0, got {extrapolate_sec}')
         self.zero_on_start = zero_on_start
         self.stale_sec = stale_sec
+        self.extrapolate_sec = extrapolate_sec
         self.yaw = None
         self.gz = 0.0
         self.last_time = None
@@ -108,6 +118,26 @@ class ImuState:
 
     def fresh(self, now):
         return self.last_time is not None and now - self.last_time < self.stale_sec
+
+    def yaw_at(self, now):
+        """The yaw for time `now`: the last IMU yaw advanced by its gz.
+
+        The stored yaw is a sample from when its line was received, so a
+        consumer that reads it later (the ENC line of the same firmware
+        cycle is processed first, a timer tick comes later still) would
+        otherwise use a yaw old by that gap: a steady lag of gz * gap
+        while turning. Advancing the sample by gz over its age removes
+        the lag while the turn rate is roughly constant, in either line
+        order. The advance is capped at extrapolate_sec; whether the
+        sample is fresh enough to use at all is the caller's decision
+        (see fresh()). None before the first line.
+        """
+        if self.yaw is None or self.last_time is None:
+            return None
+        age = now - self.last_time
+        if age <= 0.0:
+            return self.yaw
+        return _wrap(self.yaw + self.gz * min(age, self.extrapolate_sec))
 
     def take_gyro(self):
         delta, self.pending_gyro = self.pending_gyro, 0.0
@@ -175,7 +205,7 @@ class EncoderOdometry:
         fresh = self.imu.fresh(now)
         gyro = self.imu.take_gyro()
         if self.yaw_source == 'imu' and fresh:
-            return _wrap(self.imu.yaw - self.theta)
+            return _wrap(self.imu.yaw_at(now) - self.theta)
         if self.yaw_source == 'gyro' and fresh:
             return gyro
         return dtheta_enc
@@ -228,7 +258,9 @@ class EncoderOdometry:
 
 
 class CommandOdometry:
-    """odom_source=command: base_driver_node.publish_odometry (ba94817) moved as is."""
+    """odom_source=command: base_driver_node.publish_odometry (ba94817), with
+    one change: theta takes the IMU yaw through ImuState.yaw_at, i.e. advanced
+    by gz over the sample's age, instead of the raw last sample."""
 
     def __init__(self, wheel_separation=0.14, max_vel_value=255, max_linear_speed=0.3,
                  yaw_source='imu', imu=None):
@@ -258,7 +290,7 @@ class CommandOdometry:
         fresh = self.imu.fresh(now)
         gyro = self.imu.take_gyro()
         if self.yaw_source == 'imu' and self.imu.yaw is not None and fresh:
-            self.theta = self.imu.yaw
+            self.theta = self.imu.yaw_at(now)
         elif self.yaw_source == 'gyro' and fresh:
             self.theta += gyro
         else:

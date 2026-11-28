@@ -287,6 +287,23 @@ error.
 python3 -m unittest discover -s tools/sim_eval -t . -v
 ```
 
+## replay_odom_yaw.py — odometry yaw lag, offline A/B
+
+Replays a recorded `truth.csv` through `EncoderOdometry`
+(`yaw_source='imu'`) without ROS: the firmware line stream is
+synthesized per control cycle (ENC = period-average rpm, IMU = yaw and
+gz at the cycle end) and fed ENC first, the order the Pico and the
+virtual Pico send the lines. It compares the raw IMU sample
+(`extrapolate_sec=0`, the pairing before `ImuState.yaw_at`: each cycle
+is paired with the previous cycle's yaw, so theta lags by
+omega * period while turning) against the sample advanced by gz over
+its age, and reports the turning yaw RMS / mean error, the implied
+lag, and the position RMS for both.
+
+```
+python3 -m tools.sim_eval.replay_odom_yaw <run_dir>
+```
+
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
