@@ -126,6 +126,53 @@ class TestSonarLayer(unittest.TestCase):
         self.assertEqual(grid.value_at(*cell), gc.FREE)
 
 
+class TestHitWeight(unittest.TestCase):
+    """hit_weight: a hit is a stronger observation than a pass."""
+
+    def _grid_with_crossings(self, hit_weight, crossings):
+        # One hit ending on the cell at (0.5, 0.0), then `crossings`
+        # beams that pass through that cell on their way to a
+        # farther endpoint at (1.0, 0.0).
+        grid = gc.SyntheticGrid(hit_weight=hit_weight)
+        grid.add_sonar_reading(0.0, 0.0, 0.0, 0.5, 4.0)
+        for _ in range(crossings):
+            grid.add_sonar_reading(-0.5, 0.0, 0.0, 1.5, 4.0)
+        return grid, grid.spec.world_to_cell(0.5, 0.0)
+
+    def test_default_weight_is_plain_majority(self):
+        grid, cell = self._grid_with_crossings(1.0, 1)
+        self.assertEqual(grid.value_at(*cell), gc.UNKNOWN)
+        grid, cell = self._grid_with_crossings(1.0, 2)
+        self.assertEqual(grid.value_at(*cell), gc.FREE)
+
+    def test_weight_two_hit_beats_one_crossing(self):
+        grid, cell = self._grid_with_crossings(2.0, 1)
+        self.assertEqual(grid.value_at(*cell), gc.OCCUPIED)
+
+    def test_weight_two_hit_ties_two_crossings(self):
+        grid, cell = self._grid_with_crossings(2.0, 2)
+        self.assertEqual(grid.value_at(*cell), gc.UNKNOWN)
+
+    def test_weight_two_hit_loses_to_three_crossings(self):
+        grid, cell = self._grid_with_crossings(2.0, 3)
+        self.assertEqual(grid.value_at(*cell), gc.FREE)
+
+    def test_trajectory_carve_still_overrules_weighted_hit(self):
+        # The carve accumulates at timer rate, so a cell the robot
+        # actually crosses is freed even with weighted hits.
+        grid = gc.SyntheticGrid(hit_weight=2.0)
+        grid.add_sonar_reading(-0.5, 0.0, 0.0, 0.5, 4.0)
+        cell = grid.spec.world_to_cell(0.0, 0.0)
+        self.assertEqual(grid.value_at(*cell), gc.OCCUPIED)
+        for _ in range(3):
+            grid.carve_trajectory(0.0, 0.0, 0.12)
+        self.assertEqual(grid.value_at(*cell), gc.FREE)
+
+    def test_non_positive_weight_rejected(self):
+        with self.assertRaises(ValueError):
+            gc.SyntheticGrid(hit_weight=0.0)
+
+
 class TestTrajectory(unittest.TestCase):
     def test_carve_marks_disk_free(self):
         grid = gc.SyntheticGrid()

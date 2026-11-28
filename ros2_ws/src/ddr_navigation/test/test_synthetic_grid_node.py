@@ -84,5 +84,25 @@ class TestSonarOffsetDefaults(unittest.TestCase):
             all(t == 0.0 for t in sgn.DEFAULT_SONAR_OFFSET_TILT))
 
 
+class TestPoseFromTransform(unittest.TestCase):
+    def _transform(self, x, y, qz, qw):
+        return types.SimpleNamespace(
+            transform=types.SimpleNamespace(
+                translation=types.SimpleNamespace(x=x, y=y, z=0.0),
+                rotation=types.SimpleNamespace(x=0.0, y=0.0, z=qz, w=qw),
+            )
+        )
+
+    def test_identity_rotation(self):
+        pose = sgn.pose_from_transform(self._transform(1.0, 2.0, 0.0, 1.0))
+        self.assertEqual(pose, (1.0, 2.0, 0.0))
+
+    def test_yaw_from_quaternion(self):
+        pose = sgn.pose_from_transform(
+            self._transform(-0.5, 0.25, math.sin(0.25), math.cos(0.25)))
+        self.assertEqual(pose[:2], (-0.5, 0.25))
+        self.assertAlmostEqual(pose[2], 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

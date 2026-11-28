@@ -8,6 +8,12 @@ simulator topics:
 - The ultrasonic range topics are placed with the corrected robot
   pose (TF map -> base_link, i.e. RTAB-Map's optimized pose, never
   the raw drifting odometry) plus per-sensor mounting offsets.
+  The pose is looked up at each reading's header stamp, so a
+  reading is placed with the pose at its measurement time; using
+  the newest pose instead lets transport timing decide the
+  effective pose age, which smears endpoints along walls while
+  the robot rotates (Issue #157). When the TF buffer does not
+  cover the stamp yet, the newest pose is the fallback.
 - The robot's map-frame trajectory is carved as free space.
 
 The composed grid is published as nav_msgs/OccupancyGrid on
@@ -51,6 +57,13 @@ def yaw_from_quaternion(x, y, z, w):
     siny_cosp = 2.0 * (w * z + x * y)
     cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
     return math.atan2(siny_cosp, cosy_cosp)
+
+
+def pose_from_transform(transform):
+    """(x, y, yaw) from a TransformStamped-like object's transform."""
+    t = transform.transform.translation
+    q = transform.transform.rotation
+    return (t.x, t.y, yaw_from_quaternion(q.x, q.y, q.z, q.w))
 
 
 def sensor_pose(robot_pose, offset_x, offset_y, offset_yaw):
@@ -108,7 +121,9 @@ def main(argv=None):
                 origin_x=self.get_parameter("origin_x").value,
                 origin_y=self.get_parameter("origin_y").value,
             )
-            self._grid = SyntheticGrid(spec)
+            self._grid = SyntheticGrid(
+                spec,
+                hit_weight=self.get_parameter("sonar_hit_weight").value)
             self._z_min = self.get_parameter("cloud_z_min").value
             self._z_max = self.get_parameter("cloud_z_max").value
             self._trajectory_radius = \
@@ -177,6 +192,11 @@ def main(argv=None):
                                    DEFAULT_SONAR_OFFSET_YAW)
             self.declare_parameter("sonar_offset_tilt",
                                    DEFAULT_SONAR_OFFSET_TILT)
+            # Occupied-vote weight in the composition (see
+            # grid_core.SyntheticGrid). The default keeps plain
+            # majority voting; placements that want the standard
+            # hit-over-miss asymmetry set it in their parameters.
+            self.declare_parameter("sonar_hit_weight", 1.0)
 
         def _sonar_configs(self):
             topics = list(self.get_parameter("sonar_topics").value)
@@ -194,16 +214,25 @@ def main(argv=None):
 
         # -- inputs ---------------------------------------------------
 
-        def _robot_pose(self):
-            """Latest map -> base_link pose as (x, y, yaw), or None."""
+        def _robot_pose(self, stamp=None):
+            """Map -> base_link pose as (x, y, yaw), or None.
+
+            With a stamp (a reading's header time), the transform
+            is interpolated at that time so the reading is placed
+            with the pose at its measurement time. When the buffer
+            does not cover the stamp yet, the latest transform is
+            the fallback. Without a stamp, the latest transform is
+            used (trajectory carving has no measurement time).
+            """
+            when = rclpy.time.Time() if stamp is None else stamp
             try:
                 transform = self._tf_buffer.lookup_transform(
-                    "map", "base_link", rclpy.time.Time())
+                    "map", "base_link", when)
             except TransformException:
-                return None
-            t = transform.transform.translation
-            q = transform.transform.rotation
-            return (t.x, t.y, yaw_from_quaternion(q.x, q.y, q.z, q.w))
+                if stamp is None:
+                    return None
+                return self._robot_pose()
+            return pose_from_transform(transform)
 
         def _on_cloud(self, msg):
             if msg.header.frame_id != "map" and not self._cloud_warned:
@@ -223,7 +252,8 @@ def main(argv=None):
                 throttle_duration_sec=10.0)
 
         def _on_sonar(self, msg, cfg):
-            pose = self._robot_pose()
+            stamp = rclpy.time.Time.from_msg(msg.header.stamp)
+            pose = self._robot_pose(stamp)
             if pose is None:
                 return
             offset_x, offset_y, offset_yaw, tilt = cfg

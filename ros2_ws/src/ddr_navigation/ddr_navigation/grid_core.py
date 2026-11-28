@@ -20,6 +20,17 @@ sonar endpoint (for example the beam cone grazing the floor) can be
 overruled when the robot later drives through that cell. Cloud cells
 are exempt from voting: RTAB-Map's optimized cloud is treated as
 authoritative and is never erased by carving.
+
+Occupied votes can be weighted (hit_weight, default 1.0 = plain
+majority). A beam endpoint is a positive detection of a surface,
+while a traversed cell only says this one beam saw no earlier echo,
+so a hit is the stronger observation -- the same asymmetry as
+log-odds occupancy mapping, where the hit update outweighs the miss
+update (OctoMap). Weighting hits lets a wall cell that a few beams
+ended on survive the free votes of other beams that merely crossed
+it (their endpoints placed past the wall by pose error), while the
+trajectory carve still overrules a spurious hit: it accumulates at
+timer rate for as long as the robot sits on or crosses the cell.
 """
 
 import math
@@ -108,8 +119,11 @@ def line_cells(a, b):
 class SyntheticGrid:
     """Layered composition of the synthetic occupancy grid."""
 
-    def __init__(self, spec=None):
+    def __init__(self, spec=None, hit_weight=1.0):
+        if hit_weight <= 0:
+            raise ValueError("hit_weight must be positive")
         self.spec = spec if spec is not None else GridSpec()
+        self.hit_weight = float(hit_weight)
         self._cloud_cells = set()
         self._sonar_votes = {}
         self._free_votes = {}
@@ -223,7 +237,7 @@ class SyntheticGrid:
         cell = (col, row)
         if cell in self._cloud_cells:
             return OCCUPIED
-        occupied_votes = self._sonar_votes.get(cell, 0)
+        occupied_votes = self._sonar_votes.get(cell, 0) * self.hit_weight
         free_votes = self._free_votes.get(cell, 0)
         if occupied_votes > free_votes:
             return OCCUPIED
