@@ -9,8 +9,8 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO_ROOT))
 
 from ddr_base_driver.odometry import (
-    CommandOdometry, EncoderOdometry, EncoderParams, covariance, parse_enc,
-    resolve_yaw_source)
+    CommandOdometry, EncoderOdometry, EncoderParams, ImuState, covariance,
+    parse_enc, resolve_yaw_source)
 
 from tools.mock_pico.kinematics import Body  # noqa: E402
 from tools.mock_pico.mock_pico import MockPico  # noqa: E402
@@ -55,7 +55,8 @@ class EncoderYawSources(unittest.TestCase):
         self.assertAlmostEqual(odom.theta, math.radians(10.0))
         odom.update_imu(30.0, 5.0, now=0.5)
         odom.update_enc(20.0, 20.0, now=0.55)
-        self.assertAlmostEqual(odom.theta, math.radians(30.0), places=12)
+        # the sample is 0.05 s old at the ENC line: advanced by gz * age
+        self.assertAlmostEqual(odom.theta, math.radians(30.25), places=12)
         self.assertAlmostEqual(odom.twist(0.55)[1], math.radians(5.0), places=12)
         before = odom.theta
         odom.update_enc(20.0, 20.0, now=1.6)       # IMU is 1.1 s old -> encoder
@@ -118,7 +119,9 @@ class EncoderModeMatchesPreviousDtRule(unittest.TestCase):
 
 
 def reference_publish(state, dt, now):
-    """base_driver_node.publish_odometry at ba94817 (pose/twist part)."""
+    """base_driver_node.publish_odometry at ba94817 (pose/twist part), with
+    the yaw_at change: theta is the IMU yaw advanced by gz over its age
+    (capped at 0.25 s) instead of the raw last sample."""
     if dt <= 0:
         return
     v_left_m = state['left_vel'] / 255 * 0.3
@@ -127,7 +130,7 @@ def reference_publish(state, dt, now):
     v_angular = (v_right_m - v_left_m) / 0.14
     fresh = state['last_imu'] is not None and now - state['last_imu'] < 1.0
     if state['imu_yaw'] is not None and fresh:
-        state['theta'] = state['imu_yaw']
+        state['theta'] = state['imu_yaw'] + state['gz'] * min(now - state['last_imu'], 0.25)
     else:
         state['theta'] += v_angular * dt
     state['theta'] = math.atan2(math.sin(state['theta']), math.cos(state['theta']))
@@ -137,7 +140,8 @@ def reference_publish(state, dt, now):
 
 
 class CommandModeMatchesDriver(unittest.TestCase):
-    """NFR-B-3: defaults (use_imu_yaw=true -> imu) give the old result within 1e-9."""
+    """NFR-B-3: defaults (use_imu_yaw=true -> imu) give the old result within
+    1e-9, apart from the yaw_at advance of the IMU yaw (see reference_publish)."""
 
     def test_sequence(self):
         ref = {'left_vel': 0, 'right_vel': 0, 'imu_yaw': None, 'gz': 0.0, 'last_imu': None,
@@ -223,6 +227,86 @@ class SimInPlaceRotationYaw(unittest.TestCase):
         rel = abs(driver_yaw - true_yaw) / true_yaw
         self.assertLessEqual(rel, 0.02,
                              f'encoder yaw error {rel:.2%} with params_sim wheel_separation')
+
+
+class ImuYawAt(unittest.TestCase):
+    """yaw_at: the last IMU yaw advanced by its gz over the sample's age."""
+
+    def test_none_before_first_line(self):
+        self.assertIsNone(ImuState().yaw_at(1.0))
+
+    def test_no_advance_at_or_before_the_sample_time(self):
+        imu = ImuState()
+        imu.update(30.0, 90.0, now=1.0)
+        self.assertAlmostEqual(imu.yaw_at(1.0), math.radians(30.0))
+        self.assertAlmostEqual(imu.yaw_at(0.9), math.radians(30.0))
+
+    def test_advances_by_gz_times_age(self):
+        imu = ImuState()
+        imu.update(30.0, 90.0, now=1.0)
+        self.assertAlmostEqual(imu.yaw_at(1.1), math.radians(39.0))
+
+    def test_advance_is_capped(self):
+        imu = ImuState()  # extrapolate_sec defaults to 0.25
+        imu.update(0.0, 90.0, now=0.0)
+        self.assertAlmostEqual(imu.yaw_at(1.0), math.radians(22.5))
+
+    def test_advance_wraps(self):
+        imu = ImuState()
+        imu.update(179.0, 90.0, now=0.0)
+        self.assertAlmostEqual(imu.yaw_at(0.1), math.radians(-172.0))
+
+    def test_negative_extrapolate_sec_is_an_error(self):
+        with self.assertRaises(ValueError):
+            ImuState(extrapolate_sec=-0.1)
+
+
+class ImuPairingLag(unittest.TestCase):
+    """One firmware cycle sends ENC then IMU, and the IMU yaw is the yaw at
+    the end of that cycle. Theta after the ENC line must be that cycle-end
+    yaw in either line order: pairing ENC with the previous cycle's yaw
+    (the old behaviour) lags by omega * period -- 3 deg at 30 deg/s.
+    """
+
+    OMEGA = math.radians(30.0)  # rad/s, in-place rotation
+    PERIOD = 0.1
+
+    def run_cycles(self, imu_first):
+        p = EncoderParams()
+        odom = EncoderOdometry(p, yaw_source='imu')
+        odom.set_command(-255, 255)  # in-place rotation, CCW
+        v = self.OMEGA * p.wheel_separation / 2.0  # surface speed of each wheel
+        rpm = v * 60.0 / (2.0 * math.pi * p.wheel_radius) \
+            * p.pulses_per_rev() / p.firmware_encoder_slits
+        odom.update_imu(0.0, 30.0, now=0.0)  # first line: theta = 0, gz = 30 deg/s
+        thetas = []
+        for k in range(1, 21):
+            now = k * self.PERIOD
+            yaw_deg = math.degrees(self.OMEGA * now) % 360.0
+            if imu_first:
+                odom.update_imu(yaw_deg, 30.0, now)
+                odom.update_enc(rpm, rpm, now)
+            else:
+                odom.update_enc(rpm, rpm, now)
+                odom.update_imu(yaw_deg, 30.0, now)
+            thetas.append(odom.theta)
+        return thetas
+
+    def test_theta_is_the_cycle_end_yaw_in_either_order(self):
+        for imu_first in (False, True):
+            with self.subTest(imu_first=imu_first):
+                for k, theta in enumerate(self.run_cycles(imu_first), start=1):
+                    self.assertAlmostEqual(theta, self.OMEGA * k * self.PERIOD,
+                                           delta=math.radians(0.01),
+                                           msg=f'cycle {k}')
+
+
+class CommandImuYawAt(unittest.TestCase):
+    def test_update_advances_the_imu_yaw_by_its_age(self):
+        odom = CommandOdometry(yaw_source='imu')
+        odom.update_imu(10.0, 90.0, now=0.0)  # first line: theta = 10 deg
+        odom.update(0.2, now=0.1)             # tick 0.1 s after the sample
+        self.assertAlmostEqual(odom.theta, math.radians(19.0))
 
 
 if __name__ == '__main__':

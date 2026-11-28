@@ -15,8 +15,8 @@ import os
 
 from ddr_base_driver.config import tcp_parameters_from_environment
 from ddr_base_driver.odometry import (
-    CommandOdometry, EncoderOdometry, EncoderParams, ImuState, covariance, parse_enc,
-    resolve_yaw_source)
+    IMU_YAW_EXTRAPOLATE_SEC, CommandOdometry, EncoderOdometry, EncoderParams, ImuState,
+    covariance, parse_enc, resolve_yaw_source)
 
 MAX_READ_BUFFER = 4096
 
@@ -71,6 +71,7 @@ class BaseDriverNode(Node):
         self.declare_parameter('publish_tf', True)
         self.declare_parameter('odom_rate_hz', 5.0)
         self.declare_parameter('imu_yaw_zero_on_start', False)
+        self.declare_parameter('imu_yaw_extrapolate_sec', IMU_YAW_EXTRAPOLATE_SEC)
         # Sim only (params_sim.yaml): restart odometry from the origin when the
         # simulator reports a reset on /sim/reset_done (see sim_reset.md in
         # robots-unity-sim). Never published outside the simulator.
@@ -144,7 +145,8 @@ class BaseDriverNode(Node):
         self.odom_rate_hz = param('odom_rate_hz')
         self.pose_covariance = covariance(param('pose_covariance_diagonal'))
         self.twist_covariance = covariance(param('twist_covariance_diagonal'))
-        imu = ImuState(zero_on_start=param('imu_yaw_zero_on_start'))
+        imu = ImuState(zero_on_start=param('imu_yaw_zero_on_start'),
+                       extrapolate_sec=param('imu_yaw_extrapolate_sec'))
         if self.odom_source == 'command':
             self.odom = CommandOdometry(
                 self.wheel_separation, self.max_vel_value, self.max_linear_speed, yaw_source, imu)
