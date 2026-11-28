@@ -23,5 +23,6 @@ setup(
     license='MIT',
     entry_points={'console_scripts': [
         'synthetic_grid_node = ddr_navigation.synthetic_grid_node:main',
+        'go_to_goal_node = ddr_navigation.go_to_goal_node:main',
     ]},
 )

@@ -98,3 +98,17 @@ DDPlayer（robots-unity-sim main `27bbef2e` のビルド）と rus-ros-jazzy で
 - 目視では、フリーに消された走行領域の周囲に超音波ヒットの壁らしい輪郭が現れた。ただし輪郭は脚ごとに回転して重なっており、これは合成に使う姿勢（RTAB-Map の補正後姿勢）にオドメトリのヨードリフト（直進1辺ごとに約 +0.31 rad）が残っているためである。走行終了時点で map→odom の補正は identity で、この走行では RTAB-Map の補正がドリフトを打ち消していない。姿勢誤差の切り分けと計測は後段（Issue #145）の対象。
 - 点群レイヤの寄与は 0 セルだった。単眼＋外部オドメトリ構成の RTAB-Map は集合点群を出さず（`/rtabmap/cloud_map` は 0 点、mapData のノードの word_pts も空）、特徴点の3D位置は公開されないことを実接続で確認した。この構成では壁の再現は超音波と軌跡が担う（比較文書の前提どおり）。点群レイヤの入力経路は用意してあり、点群が出る構成（深度の追加等）に変えればそのまま寄与する。
 
+
+## シミュレータ用軽量 go-to-goal（Sim Cam 検証）
+
+Nav2 を使わない本線のナビゲーション。`launch/go_to_goal_sim.launch.py` が `go_to_goal_node` を起動し、制御ロジックの本体は ROS 非依存の `ddr_navigation/go_to_goal_core.py` に置く。単体テストは `test/test_go_to_goal_core.py` と `test/test_go_to_goal_node.py`（`scripts/ci/run-check.sh nav-tests`）。設計と根拠は `docs/sim-cam-go-to-goal.md`。
+
+振る舞いの要点：
+
+- 入力は補正済み姿勢（TF の map→base_link）、合成格子 `/synthetic_grid`、超音波3本の測距。ゴールは `/go_to_goal/goal`（PoseStamped、map フレーム）で1件ずつ受け、`/cmd_vel` を出す。状態（idle / align / drive / final_align / done / blocked / estop / timeout）は `/go_to_goal/status` に配信する。
+- ゴールへの直進が基本で、未知・フリーは走行可能、占有セルだけが進路を塞ぐ。直線区間上に占有が先読み距離（既定 1.0 m）以内にあれば停止して格子の更新を待ち、迂回計画はしない。
+- 超音波の緊急停止は格子と独立に常時有効（停止 0.20 m・解除 0.30 m のヒステリシス）。コントローラの到達許容（0.10 m・0.15 rad）は、登録済みの判定基準（0.15 m・0.20 rad）より狭く置いてある。
+
+起動順序は DDPlayer → `ddr_bringup sim.launch.py` → `rtabmap_sim.launch.py` → `synthetic_grid_sim.launch.py` → 本 launch。パラメータは `config/go_to_goal_params_sim.yaml`。
+
+状態：実装と単体テストまで完了。実走確認は Issue #153 のシミュレータ使用が終わった後に行い、正式な到達検証（9回試行）は地図化検証（Issue #145）の再計測合格の後に実施する。
