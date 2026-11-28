@@ -26,7 +26,7 @@ simulator publishes the ranges with frame ids that robot_state_
 publisher does not define), so the mounting offsets are parameters
 here. Their defaults mirror the simulator's sonar placement
 (front 0.10 m, up 0.10 m, tilted 7 degrees upward; the side
-sonars offset 0.05 m laterally and angled 30 degrees outward).
+sonars offset 0.05 m laterally and angled 45 degrees outward).
 The upward tilt is part of the mounting design against floor
 reflections (see docs/sim-cam-sonar-mounting.md); a measured
 range is the slant distance along the tilted beam, so it is
@@ -44,7 +44,7 @@ DEFAULT_SONAR_TOPICS = ["/sonar/front", "/sonar/front_left",
                         "/sonar/front_right"]
 DEFAULT_SONAR_OFFSET_X = [0.10, 0.10, 0.10]
 DEFAULT_SONAR_OFFSET_Y = [0.0, 0.05, -0.05]
-DEFAULT_SONAR_OFFSET_YAW = [0.0, 0.5235987755982988, -0.5235987755982988]
+DEFAULT_SONAR_OFFSET_YAW = [0.0, 0.7853981633974483, -0.7853981633974483]
 # Upward tilt of each beam [rad], parallel to the topic list.
 # The simulator's designed placement tilts all three sonars
 # 7 degrees upward; the node's own defaults stay level so the
