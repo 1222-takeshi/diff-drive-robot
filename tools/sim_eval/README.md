@@ -222,7 +222,64 @@ drive the registered route, record everything, and judge offline.
 (launches, recorders, drive, cleanup); the DDPlayer must already be
 running. It refuses to start if sim processes from an earlier run are
 still alive, because a second `base_driver` would fight the first
-over the virtual Pico connection.
+over the virtual Pico connection. With `KEEP_STACK=1` the final
+cleanup is skipped and the stack stays running, so the arrival phase
+below can continue in the same session.
+
+## Arrival verification — Sim Cam arrival (Issue #146)
+
+`verify_arrival.py` runs the pre-registered arrival trials
+(`docs/roadmap.md` item 3, procedure in
+`docs/sim-cam-arrival-verification.md`) against the lightweight
+go-to-goal controller, in the same session as the mapping phase
+above (the synthetic grid node cannot reload a saved grid, so the
+stack must still be running):
+
+- goals G1 (1.2, 1.2, yaw 0), G2 (-1.2, 1.0, yaw pi/2) and
+  G3 (-1.0, -1.2, yaw pi) are sent in order to `/go_to_goal/goal`,
+  3 rounds (9 trials) by default;
+- one trial succeeds when the controller reports `done` within
+  120 s and the final pose, judged against the ground truth
+  `/sim/truth`, is within 0.15 m and 0.20 rad of the goal;
+- the run passes with at least 8 successes and no wall contact in
+  any trial; a contact is an ultrasonic minimum (the three
+  `/sonar/*` Range topics) below 0.05 m during the trial — the
+  contact input swapped from the `/scan` minimum `verify_nav2.py`
+  used, at the same registered 0.05 m threshold.
+
+Per trial the tool records the controller status, duration, path
+length along the ground truth, final pose error, ultrasonic
+minimum and contact events, and writes a results JSON plus a
+plain-text summary; the full truth series of every trial goes to a
+CSV sidecar (`<output>_truth.csv`, `record_truth.py` columns with
+a leading trial index). The judgement core is ROS-free and
+unit-tested, like the other tools.
+
+`run_arrival.sh` runs this phase inside the sim container: it
+checks the mapping stack is alive exactly once each, starts
+`go_to_goal_sim.launch.py`, runs the trials into the mapping run
+directory (`RUN_DIR`, default `/tmp/i145-run`), and cleans up only
+the go-to-goal node it started.
+
+### Run
+
+In the ROS 2 container, after the mapping phase
+(`KEEP_STACK=1 bash tools/sim_eval/run_mapping.sh`):
+
+```
+bash tools/sim_eval/run_arrival.sh
+```
+
+Or, with the stack and `go_to_goal_sim.launch.py` already running:
+
+```
+python3 -m tools.sim_eval.verify_arrival arrival_result.json
+```
+
+Useful options: `--goals G1 --repeats 1 --min-successes 1` for a
+single-goal smoke run (not the formal verification). Exit code is
+0 on overall PASS, 1 on overall FAIL, 2 on a usage or environment
+error.
 
 ### Test
 
@@ -236,5 +293,5 @@ On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
 (Issue #115) and `check_qos` (AC-Q-1) are implemented. `eval_odom`
 from #68 is not part of this tool set yet. Reading a bag is also out
 of scope: record the samples with `record_tf.py` first, then judge
-them here. The mapping verification set above (Issue #145) is
-implemented; its arrival counterpart is Issue #146.
+them here. The mapping verification set above (Issue #145) and its
+arrival counterpart (Issue #146) are implemented.
