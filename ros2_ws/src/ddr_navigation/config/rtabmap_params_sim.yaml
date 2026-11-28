@@ -61,3 +61,33 @@
     # depth, accepted hypotheses are verified with epipolar
     # geometry instead of 3D correspondences.
     VhEp/Enabled: "true"
+    # Appearance-only mode (no RGB-D SLAM mode). With RGBD/Enabled
+    # at its default (true), every loop closure hypothesis that
+    # passes the verification above is then rejected at the
+    # transform step: the visual registration needs 3D word
+    # positions (Vis/EstimationType=1, PnP over the old signature's
+    # words3), which a depth-less monocular camera never provides
+    # (words3 stays empty, so the "Not enough features in images
+    # (old=0, ...)" rejection fires for every hypothesis; measured
+    # in Issue #153, see docs/sim-cam-loop-verification.md). In
+    # appearance-only mode a verified hypothesis is accepted
+    # directly as a loop closure link and no visual transform is
+    # computed, so detection works with a depth-less camera. Note
+    # that this mode does not run pose-graph optimization: node
+    # poses stay the odometry poses and the map->odom correction
+    # stays identity, which is acceptable for the Sim Cam stage
+    # because the wheel odometry is the pose source by design and
+    # the synthetic grid is built from those poses. The epipolar
+    # verification above stays enabled as the geometric gate.
+    RGBD/Enabled: "false"
+    # Loop closure hypothesis threshold, raised from the default
+    # 0.11. At 0.11 the appearance-only configuration above accepts
+    # a few closures to wrong places while the map is still young
+    # (the room is small and self-similar; measured on the Issue
+    # #145 recordings: 6 of 63 accepted closures in the marker room
+    # and 1 of 44 in the plain room were to poses more than 0.5 m
+    # or 0.6 rad away in ground truth). At 0.20 no wrong-place
+    # closure remains in either room while lap-2 closures still
+    # fire (49 and 5 times respectively). See
+    # docs/sim-cam-loop-verification.md.
+    Rtabmap/LoopThr: "0.20"
