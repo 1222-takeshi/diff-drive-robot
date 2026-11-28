@@ -46,6 +46,33 @@ docker exec rus-ros-jazzy bash -lc 'apt-get update && apt-get install -y ros-jaz
 - 成立の目安：ライフサイクルノード（自己位置推定側2つとナビゲーション側一式）がすべて active になり、NavigateToPose のゴールを送るとロボットが自律走行して到達し、結果が SUCCEEDED になること。
 - sim 用パラメータの実機用との主な違い（詳細は `config/nav2_params_sim.yaml` 内のコメント）：ゴール許容誤差を検証基準（位置 0.15 m・向き 0.20 rad）より厳しい 0.10 m / 0.15 rad に締めている。フットプリントは URDF の車体寸法 0.20 m × 0.15 m の矩形を使い、costmap と collision_monitor に共通させている。全節に use_sim_time=true を明示している。
 
+## シミュレータ用 RTAB-Map（Sim Cam 検証）
+
+新本線（Pi Camera 単眼＋融合オドメトリ＋RTAB-Map）の sim 先行検証用に、`launch/rtabmap_sim.launch.py` が RTAB-Map を単眼＋外部オドメトリ構成で起動する。Nav2 の sim 構成（`nav2_sim.launch.py`）とは分けてあり、同時には起動しない。
+
+- 入力経路：画像はシミュレータのカメラモデルが出す `/camera/image_raw`（rgb8、640×480、10 Hz）と `/camera/camera_info`（同じ stamp で対）。オドメトリは base_driver の `/odom` トピック（sim では車輪オドメトリ、実機では融合オドメトリが入る受け口）。RTAB-Map の視覚オドメトリは単眼では使わず、外部オドメトリ入力＋ループ閉じ込み＋グラフ最適化の構成とする（`odom_frame_id` を空にしてトピック入力を選ぶのが rtabmap_ros の作法）。
+- カメラの光学フレーム `camera_frame` は URDF（`ddr_description`）に定義し、robot_state_publisher が出す（laser_frame と同じ扱い）。取り付け位置（前方 0.09 m・上方 0.08 m）はシミュレータ側のカメラモデル配置と一致させてある。
+- パラメータは `config/rtabmap_params_sim.yaml` に外出し。キーフレーム処理は 1 Hz（`Rtabmap/DetectionRate`）に絞る軽量構成。データベースは起動ごとに消して作り直す（`--delete_db_on_start`、保存先は launch 引数 `database_path`、既定 `/tmp/rtabmap_sim.db`）。
+- 起動順序は DDPlayer → `ddr_bringup sim.launch.py` → 本 launch。
+- 成立の目安：走行に伴い `/rtabmap/info` でノードが増え、map→odom の TF が引けること。ループ閉じ込み・壁再現率・到達の本計測は Sim Cam 検証の後段で行う（合格条件は `docs/roadmap.md` の事前登録どおり）。
+
+### コンテナの前提（RTAB-Map の導入）
+
+Nav2 と同様、実行コンテナには RTAB-Map が入っていないため、初回だけ次を行う。コンテナの再作成で消えるので、その都度必要。
+
+```bash
+docker exec rus-ros-jazzy bash -lc 'apt-get update && apt-get install -y ros-jazzy-rtabmap-ros'
+```
+
 ## 状態
 
 シミュレータ側は map_sim、AMCL による自己位置推定、Nav2 接続（単一ゴール到達の実証まで）実装済み。複数ゴールの正式な検証は MN3 で行う。実機向けは未実装。M4で着手予定。
+
+### 実接続の確認記録（2026-11-28）
+
+DDPlayer（robots-unity-sim のカメラ／超音波モデル入りビルド）と rus-ros-jazzy の組み合わせで確認した。
+
+- カメラ：15 秒の観測窓で `/camera/image_raw` 130 件（約 8.6 Hz、公称 10 Hz）・`/camera/camera_info` 131 件を受信。stamp の対は 130/130 一致、frame は両方とも `camera_frame`、画像は 640×480 rgb8、歪みモデルは plumb_bob。
+- 超音波：`/sonar/front`・`/sonar/front_left`・`/sonar/front_right` は各 130 件（約 8.6 Hz）配信され、frame・視野角（0.2618 rad）・範囲（0.02〜4.0 m）は仕様どおり。ただし現行の ROS 2 Jazzy の `sensor_msgs/Range` には末尾に `variance` フィールドがあり、シミュレータ側の送信（52 バイト）が標準（56 バイト）より短いため、通常の購読ではデシリアライズできない。値の確認は raw 受信に variance 分を補って行った（静止時の値は 3 本とも約 0.42 m で、コーン下端が床に当たる幾何と整合する）。修正は robots-unity-sim の Issue #232 で追跡する。合成格子や接触判定で超音波を通常購読する前に解消が要る。
+- RTAB-Map：1 m × 4 辺の正方形周回を走らせ、データベースにノード 105 件・近傍リンク 44 件・ループ閉じ込みリンク 39 件が記録された（ループ閉じ込みの大半は開始地点での静止中に発火したもの）。map→odom の TF は出力されており、`tools/sim_eval` の記録ツールで走行中の TF（map→odom 1006 サンプル）と `/odom` 姿勢（1010 件）を記録できた。RTAB-Map の処理時間は中央値 0.006 秒（1 Hz 処理、実行ホスト側の値）。
+- 注意：Pico の TCP 接続は、プレイヤー起動直後に sim launch を接続すると切断と再接続を繰り返すことがある。プレイヤーの起動が落ち着いてから sim launch を起動すると安定する（この確認では接続 1 回・受信失敗 0 回）。

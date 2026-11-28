@@ -9,6 +9,7 @@
 
   <depend>rclpy</depend>
   <depend>nav2_bringup</depend>
+  <depend>rtabmap_slam</depend>
   <depend>slam_toolbox</depend>
   <depend>ydlidar_ros2_driver</depend>
 

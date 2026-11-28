@@ -1,0 +1,63 @@
+# RTAB-Map parameters for the Unity simulator (Sim Cam verification).
+#
+# Configuration: monocular camera (Pi Camera model in the simulator)
+# plus external odometry. RTAB-Map's own visual odometry is not used;
+# the node takes odometry from the /odom topic (base_driver, wheel
+# odometry in the simulator) and runs loop closure detection and
+# graph optimization on top of it. Odometry is therefore read from
+# the topic, not from TF (odom_frame_id stays empty, which is how
+# rtabmap_ros selects the topic input).
+#
+# The camera frame ("camera_frame", the optical frame) is defined in
+# the URDF (ddr_description) and published by robot_state_publisher,
+# like laser_frame. RTAB-Map looks it up through TF.
+#
+# The top-level key is the node's fully qualified name (namespace
+# "rtabmap" + name "rtabmap", as declared in rtabmap_sim.launch.py);
+# a shorter key would not match and the parameters would silently
+# stay at the node's defaults.
+/rtabmap/rtabmap:
+  ros__parameters:
+    use_sim_time: true
+
+    # Frames and inputs
+    frame_id: base_link
+    map_frame_id: map
+    odom_frame_id: ""
+    subscribe_depth: false
+    subscribe_rgb: true
+    subscribe_rgbd: false
+    subscribe_stereo: false
+    subscribe_scan: false
+    subscribe_scan_cloud: false
+    subscribe_odom_info: false
+    approx_sync: true
+    topic_queue_size: 10
+    sync_queue_size: 10
+    # The simulator publishers (ROS-TCP-Endpoint) are RELIABLE, so
+    # subscribe with reliable QoS explicitly.
+    qos_image: 1
+    qos_camera_info: 1
+    qos_odom: 1
+    wait_for_transform: 0.2
+    publish_tf: true
+    database_path: /tmp/rtabmap_sim.db
+
+    # RTAB-Map core parameters. Values are strings, as the node
+    # expects RTAB-Map's own parameter format. Only the parameters
+    # this configuration deliberately chooses are listed; everything
+    # else keeps RTAB-Map's defaults.
+    #
+    # Keyframe rate for the mapping front-end. The camera publishes
+    # at 10 Hz; processing is throttled to 1 Hz so the load stays in
+    # the range planned for the real configuration (keyframes at
+    # 1-2 Hz). The acceptance measurements (processing time) are a
+    # separate step; this value is part of the input path setup.
+    Rtabmap/DetectionRate: "1"
+    # Upper bound on features extracted per keyframe, keeping the
+    # per-node cost bounded on VGA frames.
+    Kp/MaxFeatures: "400"
+    # Loop closure verification for a depth-less camera: without
+    # depth, accepted hypotheses are verified with epipolar
+    # geometry instead of 3D correspondences.
+    VhEp/Enabled: "true"

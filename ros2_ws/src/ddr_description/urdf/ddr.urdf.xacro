@@ -17,6 +17,15 @@
   <xacro:property name="laser_y" value="0"/>
   <xacro:property name="laser_z" value="0.05"/>
   <xacro:property name="laser_rpy" value="0 0 0"/>
+  <!-- Camera mount: matches the simulator's camera model placement
+       (DiffDriveCameraMath.DefaultMountForwardM / DefaultMountUpM in
+       robots-unity-sim). camera_frame is the optical frame: its axes
+       follow the ROS camera convention (x right, y down, z forward),
+       hence the rotation against base_link (x forward, y left, z up). -->
+  <xacro:property name="camera_x" value="0.09"/>
+  <xacro:property name="camera_y" value="0"/>
+  <xacro:property name="camera_z" value="0.08"/>
+  <xacro:property name="camera_rpy" value="${-pi/2} 0 ${-pi/2}"/>
 
   <link name="base_link">
     <visual>
@@ -117,6 +126,16 @@
     <parent link="base_link"/>
     <child link="laser_frame"/>
     <origin xyz="${laser_x} ${laser_y} ${laser_z}" rpy="${laser_rpy}"/>
+  </joint>
+
+  <!-- Optical frame of the onboard camera (Pi Camera in the real
+       configuration, camera model in the simulator). The image
+       header's frame_id is "camera_frame" on both sides. -->
+  <link name="camera_frame"/>
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_frame"/>
+    <origin xyz="${camera_x} ${camera_y} ${camera_z}" rpy="${camera_rpy}"/>
   </joint>
 
 </robot>
