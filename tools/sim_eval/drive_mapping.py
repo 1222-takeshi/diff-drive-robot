@@ -1,0 +1,247 @@
+"""Drive the pre-registered mapping route for the Sim Cam verification.
+
+Route (docs/roadmap.md, Sim Cam pre-registration): two laps around
+the room with a rotation of at least 180 degrees in each lap. The
+implementation drives, in the /odom frame:
+
+    spin 360 deg -> lap (square through the four corners, back to
+    the start point) -> spin 360 deg -> lap -> align to yaw 0
+
+using /odom feedback and /cmd_vel, the same driving style as the
+earlier square-circuit checks. Segment boundaries are written to a
+phases JSON with simulation-time stamps so eval_mapping can tell
+which lap each loop closure belongs to:
+
+    lap 1 = [run_start, lap2_start), lap 2 = [lap2_start, run_end]
+
+(each lap's spin counts as part of that lap).
+
+The control core (angle wrapping, clamping, segment sequencing) does
+not depend on ROS and is unit-tested. Only main() imports rclpy.
+
+CLI (in a ROS 2 environment, with the sim stack running):
+    python3 -m tools.sim_eval.drive_mapping phases.json
+
+Exits 0 when the route completed, 1 on a segment timeout.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import sys
+
+# Square circuit through the room corners, in the /odom frame. The
+# robot starts at the origin; the first waypoint leaves the start
+# point along +x so the circuit is entered cleanly.
+LAP_WAYPOINTS = [
+    (1.2, 0.0),
+    (1.2, 1.2),
+    (-1.2, 1.2),
+    (-1.2, -1.2),
+    (1.2, -1.2),
+    (1.2, 0.0),
+    (0.0, 0.0),
+]
+
+MAX_LINEAR = 0.15   # m/s (base_driver sim limit is 0.2111 m/s)
+MAX_ANGULAR = 0.5   # rad/s
+GOTO_TOLERANCE = 0.05   # m
+ALIGN_TOLERANCE = 0.02  # rad
+SPIN_TOLERANCE = 0.03   # rad of accumulated rotation
+
+
+def wrap_angle(angle):
+    """Wrap an angle to (-pi, pi]."""
+    wrapped = (angle + math.pi) % (2.0 * math.pi) - math.pi
+    return math.pi if wrapped == -math.pi else wrapped
+
+
+def clamp(value, low, high):
+    return max(low, min(high, value))
+
+
+def build_segments():
+    """The route as a segment list: ("spin",) / ("goto", x, y) / ("align", yaw)."""
+    segments = [("spin",)]
+    segments.extend(("goto", x, y) for x, y in LAP_WAYPOINTS)
+    segments.append(("spin",))
+    segments.extend(("goto", x, y) for x, y in LAP_WAYPOINTS)
+    segments.append(("align", 0.0))
+    return segments
+
+
+def lap2_segment_index():
+    """Index of the first segment of lap 2 (its opening spin)."""
+    return 1 + len(LAP_WAYPOINTS)
+
+
+def goto_command(pose, target):
+    """(v, omega, done) for driving `pose` (x, y, yaw) toward `target` (x, y)."""
+    x, y, yaw = pose
+    tx, ty = target
+    dist = math.hypot(tx - x, ty - y)
+    if dist < GOTO_TOLERANCE:
+        return 0.0, 0.0, True
+    target_yaw = math.atan2(ty - y, tx - x)
+    yaw_err = wrap_angle(target_yaw - yaw)
+    if abs(yaw_err) > 0.35:
+        return 0.0, clamp(1.5 * yaw_err, -MAX_ANGULAR, MAX_ANGULAR), False
+    v = clamp(0.9 * dist, 0.03, MAX_LINEAR)
+    omega = clamp(1.2 * yaw_err, -0.3, 0.3)
+    return v, omega, False
+
+
+def spin_command(accumulated):
+    """(omega, done) for a 360-degree spin given the accumulated rotation."""
+    remaining = 2.0 * math.pi - accumulated
+    if remaining < SPIN_TOLERANCE:
+        return 0.0, True
+    return clamp(1.2 * remaining, 0.15, MAX_ANGULAR), False
+
+
+def align_command(yaw, target_yaw):
+    """(omega, done) for rotating in place to `target_yaw`."""
+    err = wrap_angle(target_yaw - yaw)
+    if abs(err) < ALIGN_TOLERANCE:
+        return 0.0, True
+    return clamp(1.5 * err, -MAX_ANGULAR, MAX_ANGULAR), False
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) != 1:
+        print("usage: drive_mapping.py <phases.json>", file=sys.stderr)
+        return 2
+    phases_path = argv[0]
+
+    try:
+        import rclpy
+        from geometry_msgs.msg import Twist
+        from nav_msgs.msg import Odometry
+        from rclpy.executors import ExternalShutdownException
+        from rclpy.node import Node
+        from rclpy.parameter import Parameter
+    except ImportError as exc:
+        print(f"error: drive_mapping needs a ROS 2 environment: {exc}",
+              file=sys.stderr)
+        return 2
+
+    rclpy.init()
+    node = Node("drive_mapping", parameter_overrides=[
+        Parameter("use_sim_time", Parameter.Type.BOOL, True)])
+    state = {"pose": None, "yaw_unwrapped": 0.0, "prev_yaw": None}
+
+    def on_odom(msg):
+        o = msg.pose.pose.orientation
+        yaw = math.atan2(2.0 * (o.w * o.z + o.x * o.y),
+                         1.0 - 2.0 * (o.y * o.y + o.z * o.z))
+        if state["prev_yaw"] is not None:
+            state["yaw_unwrapped"] += wrap_angle(yaw - state["prev_yaw"])
+        state["prev_yaw"] = yaw
+        state["pose"] = (msg.pose.pose.position.x,
+                         msg.pose.pose.position.y, yaw)
+
+    node.create_subscription(Odometry, "/odom", on_odom, 100)
+    publisher = node.create_publisher(Twist, "/cmd_vel", 10)
+
+    def now():
+        return node.get_clock().now().nanoseconds / 1e9
+
+    def publish(v, omega):
+        twist = Twist()
+        twist.linear.x = v
+        twist.angular.z = omega
+        publisher.publish(twist)
+
+    segments = build_segments()
+    lap2_index = lap2_segment_index()
+    phases = {"segments": []}
+    result = 0
+
+    try:
+        # Wait until the simulation clock is actually flowing. With
+        # use_sim_time, now() reads 0 until the first /clock message
+        # is processed; stamping phase boundaries or measuring
+        # segment timeouts against that dead clock would corrupt the
+        # run (the first segment would "time out" the moment the
+        # clock starts and jumps past the segment start).
+        clock_deadline = 120.0
+        waited = 0.0
+        while True:
+            rclpy.spin_once(node, timeout_sec=0.1)
+            first = now()
+            if first > 0.0:
+                rclpy.spin_once(node, timeout_sec=0.1)
+                if now() > first:
+                    break
+            waited += 0.1
+            if waited > clock_deadline:
+                print("error: simulation clock did not start", file=sys.stderr)
+                return 1
+
+        # Wait for the first odometry sample.
+        start_wait = now()
+        while state["pose"] is None:
+            rclpy.spin_once(node, timeout_sec=0.1)
+            if now() - start_wait > 60.0:
+                print("error: no /odom received", file=sys.stderr)
+                return 1
+
+        phases["run_start"] = now()
+        phases["lap1_start"] = phases["run_start"]
+        print(f"start pose: {state['pose']}")
+
+        for index, segment in enumerate(segments):
+            if index == lap2_index:
+                phases["lap2_start"] = now()
+            seg_start = now()
+            spin_base = state["yaw_unwrapped"]
+            timeout = 120.0 if segment[0] == "spin" else 300.0
+            done = False
+            while not done:
+                rclpy.spin_once(node, timeout_sec=0.05)
+                pose = state["pose"]
+                if segment[0] == "goto":
+                    v, omega, done = goto_command(pose, segment[1:])
+                    publish(v, omega)
+                elif segment[0] == "spin":
+                    accumulated = state["yaw_unwrapped"] - spin_base
+                    omega, done = spin_command(accumulated)
+                    publish(0.0, omega)
+                else:  # align
+                    omega, done = align_command(pose[2], segment[1])
+                    publish(0.0, omega)
+                if now() - seg_start > timeout:
+                    print(f"segment {index} {segment} timed out at {pose}",
+                          file=sys.stderr)
+                    result = 1
+                    break
+            phases["segments"].append(
+                {"index": index, "segment": list(segment), "end": now()})
+            if result:
+                break
+            print(f"segment {index} {segment} done, pose: {state['pose']}")
+
+        phases["run_end"] = now()
+        # Settle at zero command for a second of simulation time.
+        settle_start = now()
+        while now() - settle_start < 1.0:
+            publish(0.0, 0.0)
+            rclpy.spin_once(node, timeout_sec=0.05)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        result = 1
+    finally:
+        publish(0.0, 0.0)
+        with open(phases_path, "w", encoding="utf-8") as f:
+            json.dump(phases, f, indent=2)
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+        print(f"wrote {phases_path}")
+        print("DRIVE RESULT:", "PASS" if result == 0 else "FAIL")
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(main())
