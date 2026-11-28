@@ -21,5 +21,7 @@ setup(
     maintainer_email='takeshimiura@users.noreply.github.com',
     description='SLAM and Nav2 configuration for differential drive robot',
     license='MIT',
-    entry_points={'console_scripts': []},
+    entry_points={'console_scripts': [
+        'synthetic_grid_node = ddr_navigation.synthetic_grid_node:main',
+    ]},
 )

@@ -8,6 +8,10 @@
   <license>MIT</license>
 
   <depend>rclpy</depend>
+  <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>sensor_msgs_py</depend>
+  <depend>tf2_ros</depend>
   <depend>nav2_bringup</depend>
   <depend>rtabmap_slam</depend>
   <depend>slam_toolbox</depend>
