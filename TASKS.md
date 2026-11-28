@@ -33,8 +33,11 @@
 - [ ] オドメトリ
 - [ ] BNO055 IMU
 
-## Milestone 4: SLAM + Nav2
+## Milestone 4: 地図作成 + 自律走行
 
-- [ ] YDLIDAR X4
-- [ ] SLAM Toolbox
-- [ ] Nav2
+- [ ] Pi Camera + RTAB-Map（地図作成・自己位置推定）
+- [ ] 軽量 go-to-goal（自律走行）
+- [ ] 超音波（緊急停止）
+
+（2026-11-28 に YDLIDAR X4 + SLAM Toolbox + Nav2 から本線を変更した。
+経緯と段階の全体像は docs/roadmap.md を参照）
