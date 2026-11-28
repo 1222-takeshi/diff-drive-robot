@@ -18,6 +18,7 @@ pico_sdk_init()
 add_executable(ddr_firmware
     src/main.cpp
     src/motor.cpp
+    src/direction_gate.cpp
     src/protocol.cpp
     src/imu.cpp
     src/encoder.cpp
@@ -44,4 +45,7 @@ if(BUILD_TESTS)
     add_executable(test_protocol tests/test_protocol.cpp src/protocol.cpp)
     target_include_directories(test_protocol PRIVATE src)
     add_test(NAME protocol_tests COMMAND test_protocol)
+    add_executable(test_direction_gate tests/test_direction_gate.cpp src/direction_gate.cpp)
+    target_include_directories(test_direction_gate PRIVATE src)
+    add_test(NAME direction_gate_tests COMMAND test_direction_gate)
 endif()

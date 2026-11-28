@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "motor.h"
+#include "direction_gate.h"
 #include "protocol.h"
 #include "imu.h"
 #include "encoder.h"
@@ -17,6 +18,8 @@ static IMU imu;
 static EncoderPair encoders;
 static PidController pid_left;
 static PidController pid_right;
+static DirectionGate gate_left(DIRECTION_STOP_MS);
+static DirectionGate gate_right(DIRECTION_STOP_MS);
 
 static absolute_time_t last_command_time;
 static absolute_time_t last_imu_report;
@@ -71,7 +74,7 @@ static float ramp_toward(float current, float target, float max_step) {
     return target;
 }
 
-static void pid_control(float dt_sec) {
+static void pid_control(float dt_sec, uint32_t now_ms) {
     int32_t pulses_l = encoders.read_left_and_reset();
     int32_t pulses_r = encoders.read_right_and_reset();
 
@@ -82,7 +85,8 @@ static void pid_control(float dt_sec) {
         ramped_rpm_l = ramp_toward(ramped_rpm_l, 0.0f, RAMP_RPM_PER_STEP);
         ramped_rpm_r = ramp_toward(ramped_rpm_r, 0.0f, RAMP_RPM_PER_STEP);
         if (ramped_rpm_l == 0.0f && ramped_rpm_r == 0.0f) {
-            drive.set_velocity(0, 0);
+            drive.set_velocity(gate_left.apply(0, now_ms),
+                               gate_right.apply(0, now_ms));
             pid_left.reset();
             pid_right.reset();
             return;
@@ -113,7 +117,11 @@ static void pid_control(float dt_sec) {
     if (pwm_r > 255) pwm_r = 255;
     if (pwm_r < -255) pwm_r = -255;
 
-    drive.set_velocity(pwm_l, pwm_r);
+    // Route the final output through the direction gates so a wheel is
+    // never driven in the opposite direction without a DIRECTION_STOP_MS
+    // stop in between.
+    drive.set_velocity(gate_left.apply(pwm_l, now_ms),
+                       gate_right.apply(pwm_r, now_ms));
 
     report_encoders(measured_rpm_l, measured_rpm_r);
 }
@@ -147,6 +155,12 @@ int main() {
             ramped_rpm_l = 0.0f;
             ramped_rpm_r = 0.0f;
             drive.stop();
+            // The watchdog stopped the drive outside the gates; tell
+            // them when, so a later reversal dwell is measured from
+            // this stop. The gates keep their last direction, so a
+            // reversal still waits out the remaining dwell.
+            gate_left.notify_stopped(to_ms_since_boot(now));
+            gate_right.notify_stopped(to_ms_since_boot(now));
             pid_left.reset();
             pid_right.reset();
             timeout_triggered = true;
@@ -155,7 +169,7 @@ int main() {
         int64_t since_pid = absolute_time_diff_us(last_pid_control, now);
         if (since_pid > PID_CONTROL_INTERVAL_US) {
             float dt_sec = static_cast<float>(since_pid) / 1000000.0f;
-            pid_control(dt_sec);
+            pid_control(dt_sec, to_ms_since_boot(now));
             last_pid_control = now;
         }
 
