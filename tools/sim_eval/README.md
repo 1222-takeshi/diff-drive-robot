@@ -191,10 +191,50 @@ The tool prints PASS/FAIL lines with the reason and exits 0 (PASS),
 judgement itself is ROS-free; only the `--live` collection imports
 rclpy.
 
+## Mapping verification set — Sim Cam mapping (Issue #145)
+
+Five tools run the pre-registered mapping verification
+(`docs/roadmap.md`, results in `docs/sim-cam-mapping-verification.md`):
+drive the registered route, record everything, and judge offline.
+
+- `drive_mapping.py <phases.json>` — drives the mapping route
+  (360° spin, two laps of the ±1.2 m square with a spin between them,
+  return to origin and align to yaw 0) from `/odom` feedback and
+  writes the phase boundaries (run/lap starts, segment ends) as JSON.
+- `record_truth.py <output.csv>` — records the simulator ground truth
+  `/sim/truth` (robots-unity-sim truth publisher) in the
+  `record_odom.py` CSV shape.
+- `record_map_pose.py <output.csv>` — samples the TF poses
+  `map -> base_link` (graph-optimized pose) and `map -> odom`
+  (correction) at 10 Hz.
+- `record_rtabmap_info.py <output-base>` — records `/rtabmap/info`
+  (node ids, loop closure ids) to `<output-base>.csv` and the
+  per-update statistics maps to `<output-base>_stats.json`.
+- `eval_mapping.py --truth T --odom O --map-pose M --info I --grid G
+  --phases P [--out result.json]` — the ROS-free judgement: loop
+  closures in lap 2, misclosures (a closure after which the optimized
+  pose error against ground truth grows), final pose error, wall
+  reproduction per wall from the saved synthetic grid, and the
+  RTAB-Map processing-time summary. Exits 0 (PASS), 1 (FAIL) or 2
+  (input error), like the other tools.
+
+`run_mapping.sh` ties one full run together inside the sim container
+(launches, recorders, drive, cleanup); the DDPlayer must already be
+running. It refuses to start if sim processes from an earlier run are
+still alive, because a second `base_driver` would fight the first
+over the virtual Pico connection.
+
+### Test
+
+```
+python3 -m unittest discover -s tools/sim_eval -t . -v
+```
+
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
 (Issue #115) and `check_qos` (AC-Q-1) are implemented. `eval_odom`
 from #68 is not part of this tool set yet. Reading a bag is also out
 of scope: record the samples with `record_tf.py` first, then judge
-them here.
+them here. The mapping verification set above (Issue #145) is
+implemented; its arrival counterpart is Issue #146.

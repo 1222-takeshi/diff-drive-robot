@@ -1,0 +1,73 @@
+#!/bin/bash
+# Sim Cam mapping verification run (Issue #145), executed inside
+# the rus-ros-jazzy container. DDPlayer must already be running.
+export ROS_DOMAIN_ID=20
+source /opt/ros/jazzy/setup.bash
+source /ddr_ws/install/setup.bash
+RUN=/tmp/i145-run
+export PYTHONUNBUFFERED=1
+mkdir -p $RUN
+cd /tmp/i145
+
+cleanup_nodes() {
+  pkill -9 -f "lib/ddr_base_driver/base_driver_node" 2>/dev/null
+  pkill -9 -f "lib/rtabmap_slam/rtabmap" 2>/dev/null
+  pkill -9 -f "lib/ddr_navigation/synthetic_grid_node" 2>/dev/null
+  pkill -9 -f "tools.sim_eval.record" 2>/dev/null
+  pkill -9 -f "tools.sim_eval.drive_mapping" 2>/dev/null
+  pkill -9 -f "ros2 launch ddr_bringup sim.launch.py" 2>/dev/null
+  pkill -9 -f "ros2 launch ddr_navigation" 2>/dev/null
+}
+
+# Pre-flight: refuse to start on a polluted process table.
+if pgrep -f "base_driver_node|rtabmap_slam/rtabmap|synthetic_grid_node" > /dev/null; then
+  echo "PREFLIGHT FAIL: leftover sim processes present"
+  pgrep -af "base_driver_node|rtabmap_slam/rtabmap|synthetic_grid_node"
+  exit 1
+fi
+echo "preflight clean"
+
+ros2 launch ddr_bringup sim.launch.py > $RUN/sim_launch.log 2>&1 &
+PID_SIM=$!
+sleep 15
+NBD=$(pgrep -fc "lib/ddr_base_driver/base_driver_node" || true)
+FLAP=$(grep -c "TCP recv failed" $RUN/sim_launch.log || true)
+echo "base_driver processes: $NBD, tcp recv failures so far: $FLAP"
+if [ "$NBD" != "1" ]; then
+  echo "PREFLIGHT FAIL: expected exactly one base_driver"
+  cleanup_nodes
+  exit 1
+fi
+
+python3 -m tools.sim_eval.record_odom $RUN/odom.csv > $RUN/record_odom.log 2>&1 &
+PID_R1=$!
+python3 -m tools.sim_eval.record_tf $RUN/tf_samples.json > $RUN/record_tf.log 2>&1 &
+PID_R2=$!
+python3 -m tools.sim_eval.record_truth $RUN/truth.csv > $RUN/record_truth.log 2>&1 &
+PID_R3=$!
+python3 -m tools.sim_eval.record_rtabmap_info $RUN/info > $RUN/record_info.log 2>&1 &
+PID_R4=$!
+python3 -m tools.sim_eval.record_map_pose $RUN/map_pose.csv > $RUN/record_map_pose.log 2>&1 &
+PID_R5=$!
+sleep 3
+ros2 launch ddr_navigation rtabmap_sim.launch.py database_path:=$RUN/rtabmap.db > $RUN/rtabmap_launch.log 2>&1 &
+PID_RTAB=$!
+sleep 10
+ros2 launch ddr_navigation synthetic_grid_sim.launch.py > $RUN/grid_launch.log 2>&1 &
+PID_GRID=$!
+sleep 10
+ros2 topic list > $RUN/topics.txt 2>&1
+ros2 topic hz /sim/truth --window 50 > $RUN/truth_hz.txt 2>&1 &
+PID_HZ=$!
+sleep 8
+kill $PID_HZ 2>/dev/null
+echo "=== starting drive"
+python3 -m tools.sim_eval.drive_mapping $RUN/phases.json > $RUN/drive.log 2>&1
+echo "drive exit: $?"
+sleep 8
+kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 2>/dev/null
+sleep 3
+cleanup_nodes
+sleep 2
+ls -la $RUN
+echo RUN-DONE
