@@ -106,6 +106,39 @@ message in receipt order:
 The CSV reflects the `/odom` pose reset from Issue #120, so a recording
 spanning a reset retains both the time reference and the pose change.
 
+## eval_odom.py — odometry vs ground truth (Issue #68)
+
+Aggregates the error of a recorded `/odom` series against ground
+truth on the same virtual timeline:
+
+```
+python3 -m tools.sim_eval.eval_odom --odom odom.csv --truth truth.csv [--out result.json]
+```
+
+- `--truth` accepts a `record_truth.py` CSV or a mock_pico run log
+  `truth.csv` (the Issue #56 format; the time base is `t_virt`).
+  Every `/odom` sample is paired with the nearest truth sample
+  within `--match-tolerance` seconds (default 0.05). The wrapped
+  yaw from `record_odom.py` is unwrapped here.
+- The comparison is relative: the mean odom-minus-truth offset over
+  the stationary anchor window after a reset (the first matched
+  sample plus `--anchor-duration` seconds by default; move it with
+  `--anchor-start`) is removed before the errors are computed.
+- Intervals where the real-time factor deviates can be invalidated
+  with `--exclude START:END` (repeatable), or derived from a
+  mock_pico `truth.csv` with `--rtf-tolerance` (per-1 s-bucket RTF
+  from `t_mono`/`t_virt`). The `record_truth.py` format has no
+  wall-clock column, so `--rtf-tolerance` with it is an error.
+- The report gives the sample counts and the position / yaw error
+  max, RMS, mean and final values. The AC-B-2..4 limits live in the
+  requirements document (requirements.md v1.2.1 §5.2, outside this
+  repository), so thresholds are CLI parameters with no defaults
+  (`--max-pos-error`, `--rms-pos-error`, `--final-pos-error`, and
+  the yaw counterparts); a check line is printed only for the
+  thresholds given, and with none the tool reports `OVERALL: NOT
+  JUDGED`. Exit code is 0 (all given checks passed, or aggregation
+  only), 1 (a given check failed), or 2 (usage or input error).
+
 ## verify_nav2.py — Nav2 autonomous driving (Issue #115)
 
 Drives the Unity simulator through a sequence of `NavigateToPose`
@@ -308,7 +341,10 @@ python3 -m tools.sim_eval.replay_odom_yaw <run_dir>
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
 (Issue #115) and `check_qos` (AC-Q-1) are implemented. `eval_odom`
-from #68 is not part of this tool set yet. Reading a bag is also out
-of scope: record the samples with `record_tf.py` first, then judge
-them here. The mapping verification set above (Issue #145) and its
+from #68 is implemented as aggregation plus parameterised
+judgement: the AC-B-2..4 limits themselves live in the requirements
+document outside this repository, so they are passed as CLI
+thresholds and no verdict is printed without them. Reading a bag is
+also out of scope: record the samples with `record_tf.py` first,
+then judge them here. The mapping verification set above (Issue #145) and its
 arrival counterpart (Issue #146) are implemented.
