@@ -1,0 +1,48 @@
+# 実機用 params.yaml の雛形（Issue #127 で使用）
+#
+# 使い方:
+#   1. #126 で確定した実測値を下の <...> に入れる。
+#   2. 中身を ros2_ws/src/ddr_base_driver/config/params.yaml へ反映する。
+#      その際、ros2_ws/src/ddr_base_driver/test/test_params_sim.py の
+#      test_real_params_unchanged の期待値も合わせて更新する
+#      （params.yaml の現行値は同テストで固定されているため、
+#        #126 が終わるまでは params.yaml を直接編集しないこと）。
+#
+# 方針:
+#   - odom_source は入れない。MN1 では既定の command（指令オドメトリ）のまま。
+#     エンコーダオドメトリへの切替は MN4 で行う。
+#   - tcp_host / tcp_port は書かない（シリアル接続。TCP は sim 専用）。
+
+base_driver:
+  ros__parameters:
+    # Linux ホスト用。Mac 直結時は /dev/tty.usbmodem* になる
+    # （環境変数 PICO_SERIAL_PORT でも上書きできる）。
+    serial_port: "/dev/ttyACM0"
+    # ファームウェアの USB_BAUD_RATE (115200) と一致させる。
+    baud_rate: 115200
+
+    # OQ-06 の実測値 [m]。現行の仮値 0.14 を置き換える。
+    wheel_separation: <OQ-06 実測値>
+    # OQ-05 の実測車輪径 [mm] / 2000（径→半径 [m]）。
+    wheel_radius: <OQ-05 実測値から換算>
+    # OQ-07 の実測スリット数（ホスト側の数え方 P）。
+    encoder_slits: <OQ-07 実測値>
+    # ファームウェア config.h の ENCODER_SLITS と同じ値。
+    # 現在は 24。OQ-07 と違う場合は、ファームウェア側を実測に合わせるか、
+    # ずれを補正として扱うかを #127 で決めて記録する
+    # （報告 RPM は 実スリット数 / この値 の比率でずれる）。
+    firmware_encoder_slits: <ファームウェア ENCODER_SLITS と同じ値>
+
+    max_vel_value: 255
+    # VEL 255 のときの直進速度 [m/s]。
+    #   = TARGET_RPM_MAX(50) × 2π × wheel_radius / 60
+    # スリット数がファームウェアと実物で違う場合は、さらに
+    # × firmware_encoder_slits / encoder_slits を掛ける
+    # （params_sim.yaml の max_linear_speed の換算と同じ考え方）。
+    # 現行の仮値 0.3 は 50 RPM 上限と不整合なので必ず置き換える。
+    max_linear_speed: <上記の式で換算>
+
+    # ファームウェアの指令タイムアウト 300 ms に対し 200 ms 周期。
+    command_rate_hz: 5.0
+    # /cmd_vel が止まったら指令をゼロにする ROS 側の監視 [秒]。
+    timeout_sec: 0.3
