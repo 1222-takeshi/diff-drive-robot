@@ -21,11 +21,18 @@ not depend on ROS and is unit-tested. Only main() imports rclpy.
 
 The lap waypoints can be swapped with --route for the additional
 scenarios registered in docs/sim-cam-extra-scenarios.md (Issue
-#182): the default route (also scenario A, whose registration
-keeps it) is the square circuit above; scenario B ("house")
-drives the 14-point lap from tools/sim_eval/scenarios/house.yaml,
-with the same segment structure (an opening spin per lap and a
-final alignment).
+#182): the default route is the square circuit above; scenario B
+("house") drives the 14-point lap from
+tools/sim_eval/scenarios/house.yaml, with the same segment
+structure (an opening spin per lap and a final alignment).
+Scenario A ("obstacles") drives the square circuit for its two
+laps and then one reverse lap -- the same square traversed in
+the opposite direction -- appended by the 2026-11-29 amendment
+of its registration (the faces of A3/A4/A5 that the normal laps
+cannot supply are the target of the reversed traversal; the
+evaluation and its pass line are unchanged). A route is a list
+of laps; the phases JSON records each lap's start (lap2_start,
+and lap3_start when a third lap exists).
 
 CLI (in a ROS 2 environment, with the sim stack running):
     python3 -m tools.sim_eval.drive_mapping [--route NAME] phases.json
@@ -69,19 +76,37 @@ def clamp(value, low, high):
     return max(low, min(high, value))
 
 
+def build_lap_segments(laps):
+    """The route as a segment list for an explicit list of laps.
+
+    Each lap is preceded by an opening spin and a final alignment
+    closes the route. Segments are ("spin",) / ("goto", x, y) /
+    ("align", yaw).
+    """
+    segments = []
+    for lap in laps:
+        segments.append(("spin",))
+        segments.extend(("goto", x, y) for x, y in lap)
+    segments.append(("align", 0.0))
+    return segments
+
+
 def build_segments(lap_waypoints=None):
     """The route as a segment list: ("spin",) / ("goto", x, y) / ("align", yaw).
 
-    `lap_waypoints` is one lap of the circuit; the default is
-    LAP_WAYPOINTS (the registered square circuit).
+    `lap_waypoints` is one lap of the circuit, driven twice; the
+    default is LAP_WAYPOINTS (the registered square circuit).
     """
     waypoints = LAP_WAYPOINTS if lap_waypoints is None else lap_waypoints
-    segments = [("spin",)]
-    segments.extend(("goto", x, y) for x, y in waypoints)
-    segments.append(("spin",))
-    segments.extend(("goto", x, y) for x, y in waypoints)
-    segments.append(("align", 0.0))
-    return segments
+    return build_lap_segments([waypoints, waypoints])
+
+
+def lap_start_segment_index(laps, lap_index):
+    """Index of the first segment of lap `lap_index` (0-based)."""
+    index = 0
+    for lap in laps[:lap_index]:
+        index += 1 + len(lap)
+    return index
 
 
 def lap2_segment_index(lap_waypoints=None):
@@ -90,16 +115,8 @@ def lap2_segment_index(lap_waypoints=None):
     return 1 + len(waypoints)
 
 
-def load_lap_waypoints(route):
-    """Lap waypoints for a route name (see the module docstring).
-
-    "default" and "obstacles" (scenario A keeps the default
-    route) return LAP_WAYPOINTS. Any other name is resolved to
-    tools/sim_eval/scenarios/<name>.yaml and its
-    mapping_route.lap_waypoints is returned.
-    """
-    if route in ("default", "obstacles"):
-        return [tuple(point) for point in LAP_WAYPOINTS]
+def _load_route_def(route):
+    """The mapping_route value of scenarios/<route>.yaml."""
     import os
 
     import yaml
@@ -113,10 +130,41 @@ def load_lap_waypoints(route):
             scenario = yaml.safe_load(f)
     except yaml.YAMLError as exc:
         raise ValueError(f"{path}: invalid YAML: {exc}") from exc
-    route_def = scenario.get("mapping_route") if scenario else None
+    if not scenario or "mapping_route" not in scenario:
+        raise ValueError(f"scenario {route} has no mapping route")
+    return scenario["mapping_route"]
+
+
+def load_route_laps(route):
+    """The laps of a route, in driving order (see the docstring).
+
+    "default" is the registered square circuit driven twice. A
+    scenario YAML's mapping_route either names another route or
+    defines lap_waypoints, an optional laps count (default 2)
+    and an optional reverse_lap_waypoints appended once at the
+    end (scenario A's amended registration).
+    """
+    if route == "default":
+        return [[tuple(point) for point in LAP_WAYPOINTS]
+                for _ in range(2)]
+    route_def = _load_route_def(route)
+    if isinstance(route_def, str):
+        if route_def == route:
+            raise ValueError(f"scenario {route} has no lap waypoints")
+        return load_route_laps(route_def)
     if not isinstance(route_def, dict) or "lap_waypoints" not in route_def:
         raise ValueError(f"scenario {route} has no lap waypoints")
-    return [tuple(point) for point in route_def["lap_waypoints"]]
+    lap = [tuple(point) for point in route_def["lap_waypoints"]]
+    laps = [list(lap) for _ in range(int(route_def.get("laps", 2)))]
+    reverse = route_def.get("reverse_lap_waypoints")
+    if reverse:
+        laps.append([tuple(point) for point in reverse])
+    return laps
+
+
+def load_lap_waypoints(route):
+    """The (first) lap waypoints of a route name."""
+    return load_route_laps(route)[0]
 
 
 def latched_turn(yaw_err, latch):
@@ -216,7 +264,7 @@ def main(argv=None):
               file=sys.stderr)
         return 2
     try:
-        lap_waypoints = load_lap_waypoints(route)
+        laps = load_route_laps(route)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -260,8 +308,10 @@ def main(argv=None):
         twist.angular.z = omega
         publisher.publish(twist)
 
-    segments = build_segments(lap_waypoints)
-    lap2_index = lap2_segment_index(lap_waypoints)
+    segments = build_lap_segments(laps)
+    lap_start_indexes = {
+        lap_start_segment_index(laps, lap_index): lap_index + 1
+        for lap_index in range(1, len(laps))}
     phases = {"route": route, "segments": []}
     result = 0
 
@@ -299,8 +349,8 @@ def main(argv=None):
         print(f"start pose: {state['pose']}")
 
         for index, segment in enumerate(segments):
-            if index == lap2_index:
-                phases["lap2_start"] = now()
+            if index in lap_start_indexes:
+                phases[f"lap{lap_start_indexes[index]}_start"] = now()
             seg_start = now()
             spin_base = state["yaw_unwrapped"]
             turn_latch = None
