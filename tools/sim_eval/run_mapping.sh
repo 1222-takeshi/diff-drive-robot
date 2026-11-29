@@ -8,6 +8,13 @@
 # same session; the synthetic grid cannot be reloaded from its
 # saved files, so the two phases must share one stack lifetime
 # (see docs/sim-cam-arrival-verification.md).
+#
+# SCENARIO selects the environment the (separately built) player
+# shows: plain (default), obstacles or house -- the additional
+# scenarios of docs/sim-cam-extra-scenarios.md (Issue #182). It
+# picks the drive_mapping route (house drives its registered
+# 14-point lap; obstacles keeps the default route) and is
+# recorded in the run directory for the evaluation.
 export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
@@ -15,6 +22,18 @@ RUN=${RUN_DIR:-/tmp/i145-run}
 export PYTHONUNBUFFERED=1
 mkdir -p $RUN
 cd /tmp/i145
+
+SCENARIO=${SCENARIO:-plain}
+case "$SCENARIO" in
+  plain|obstacles) ROUTE_ARG="" ;;
+  house) ROUTE_ARG="--route house" ;;
+  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles or house)"; exit 2 ;;
+esac
+echo "scenario: $SCENARIO"
+echo "$SCENARIO" > $RUN/scenario.txt
+if [ "$SCENARIO" != "plain" ]; then
+  cp tools/sim_eval/scenarios/$SCENARIO.yaml $RUN/scenario.yaml
+fi
 
 cleanup_nodes() {
   pkill -9 -f "lib/ddr_base_driver/base_driver_node" 2>/dev/null
@@ -69,7 +88,8 @@ PID_HZ=$!
 sleep 8
 kill $PID_HZ 2>/dev/null
 echo "=== starting drive"
-python3 -m tools.sim_eval.drive_mapping $RUN/phases.json > $RUN/drive.log 2>&1
+# $ROUTE_ARG is intentionally unquoted: it is empty or "--route house".
+python3 -m tools.sim_eval.drive_mapping $RUN/phases.json $ROUTE_ARG > $RUN/drive.log 2>&1
 echo "drive exit: $?"
 sleep 8
 kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 2>/dev/null

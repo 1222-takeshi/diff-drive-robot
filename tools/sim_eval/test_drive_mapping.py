@@ -6,8 +6,9 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from drive_mapping import (  # noqa: E402
-    LAP_WAYPOINTS, align_command, build_segments, clamp, goto_command,
-    lap2_segment_index, spin_command, wrap_angle)
+    LAP_WAYPOINTS, _parse_argv, align_command, build_segments, clamp,
+    goto_command, lap2_segment_index, load_lap_waypoints, spin_command,
+    wrap_angle)
 
 
 class WrapAngle(unittest.TestCase):
@@ -74,6 +75,52 @@ class AlignCommand(unittest.TestCase):
         omega, done = align_command(0.0, 1.0)
         self.assertFalse(done)
         self.assertGreater(omega, 0.0)
+
+
+class RouteSelection(unittest.TestCase):
+    """Lap routes of the additional scenarios (Issue #182)."""
+
+    def test_default_route_is_the_square_circuit(self):
+        self.assertEqual(LAP_WAYPOINTS, load_lap_waypoints("default"))
+        self.assertEqual(build_segments(),
+                         build_segments(load_lap_waypoints("default")))
+
+    def test_obstacles_route_keeps_the_default(self):
+        # Scenario A's registration keeps the default route.
+        self.assertEqual(LAP_WAYPOINTS, load_lap_waypoints("obstacles"))
+
+    def test_house_route_shape(self):
+        waypoints = load_lap_waypoints("house")
+        self.assertEqual(14, len(waypoints))
+        self.assertEqual((0.65, -0.40), waypoints[0])
+        self.assertEqual((0.0, 0.0), waypoints[-1])
+        segments = build_segments(waypoints)
+        # spin + lap + spin + lap + align, as with the default.
+        self.assertEqual(2 * (1 + 14) + 1, len(segments))
+        self.assertEqual(("spin",),
+                         segments[lap2_segment_index(waypoints)])
+        self.assertEqual(("align", 0.0), segments[-1])
+
+    def test_unknown_route_raises(self):
+        with self.assertRaises(ValueError):
+            load_lap_waypoints("no-such-route")
+
+
+class ParseArgv(unittest.TestCase):
+    def test_phases_only(self):
+        self.assertEqual(("phases.json", "default"),
+                         _parse_argv(["phases.json"]))
+
+    def test_route_option(self):
+        self.assertEqual(("p.json", "house"),
+                         _parse_argv(["--route", "house", "p.json"]))
+        self.assertEqual(("p.json", "house"),
+                         _parse_argv(["p.json", "--route", "house"]))
+
+    def test_misuse(self):
+        self.assertEqual((None, None), _parse_argv([]))
+        self.assertEqual((None, None), _parse_argv(["--route"]))
+        self.assertEqual((None, None), _parse_argv(["a.json", "b.json"]))
 
 
 if __name__ == "__main__":

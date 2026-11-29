@@ -14,14 +14,17 @@ from verify_arrival import (  # noqa: E402
     SonarTracker,
     TrialResult,
     TruthTrack,
+    arrival_plan,
     build_payload,
     contact_seen,
     dump_results,
     dump_truth_csv,
     format_summary,
     goal_sequence,
+    judge_constraint_trial,
     judge_run,
     judge_trial,
+    load_scenario,
     pose_error,
     resolve_trial_timing,
     wrap_angle,
@@ -29,6 +32,13 @@ from verify_arrival import (  # noqa: E402
 
 G1 = GOALS_BY_NAME["G1"]
 G3 = GOALS_BY_NAME["G3"]
+
+SCENARIOS_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "scenarios")
+
+
+def load_registered(name):
+    return load_scenario(os.path.join(SCENARIOS_DIR, name + ".yaml"))
 
 
 def ok_trial(goal=G1, **overrides):
@@ -463,6 +473,106 @@ class PayloadAndSummary(unittest.TestCase):
         self.assertIn("DONE", text)
         self.assertIn("ultrasonic", text)
         self.assertIn("successes: 1", text)
+
+
+class ScenarioPlan(unittest.TestCase):
+    """Goal sequences of the additional scenarios (Issue #182)."""
+
+    def test_obstacles_plan(self):
+        plan = arrival_plan(load_registered("obstacles"))
+        self.assertEqual(["G1", "G2", "G3"] * 3,
+                         [g.name for g in plan.goals])
+        self.assertEqual(8, plan.min_successes)
+        c1 = plan.constraint_goal
+        self.assertIsNotNone(c1)
+        self.assertEqual("C1", c1.name)
+        self.assertEqual((1.28, -0.24), (c1.x, c1.y))
+
+    def test_house_plan_is_three_tours(self):
+        plan = arrival_plan(load_registered("house"))
+        self.assertEqual(27, len(plan.goals))
+        self.assertEqual([f"T{i}" for i in range(1, 10)] * 3,
+                         [g.name for g in plan.goals])
+        self.assertEqual(24, plan.min_successes)
+        self.assertIsNone(plan.constraint_goal)
+        t2 = plan.goals[1]
+        self.assertEqual((0.65, 1.30), (t2.x, t2.y))
+        self.assertAlmostEqual(math.pi / 2.0, t2.yaw, places=3)
+
+
+class ConstraintTrial(unittest.TestCase):
+    """The unscored constraint-check trial C1 (Issue #182)."""
+
+    def _c1(self):
+        return arrival_plan(load_registered("obstacles")).constraint_goal
+
+    def test_established_when_blocked_until_timeout(self):
+        established, reasons = judge_constraint_trial("TIMEOUT", False)
+        self.assertTrue(established)
+        self.assertEqual([], reasons)
+
+    def test_not_established_when_goal_reached(self):
+        established, reasons = judge_constraint_trial("DONE", False)
+        self.assertFalse(established)
+        self.assertTrue(any("done" in r for r in reasons))
+
+    def test_not_established_on_contact(self):
+        established, reasons = judge_constraint_trial("TIMEOUT", True)
+        self.assertFalse(established)
+        self.assertTrue(any("contact" in r for r in reasons))
+
+    def test_judge_trial_marks_the_constraint_trial(self):
+        trial = judge_trial(
+            self._c1(), status="TIMEOUT", duration_s=120.0,
+            final_pose=(0.2, -0.5, 0.0), min_sonar_m=0.7,
+            constraint=True, status_history=["align", "blocked",
+                                             "timeout"])
+        self.assertTrue(trial.constraint)
+        self.assertTrue(trial.constraint_established)
+        # Not a scored success, whatever the establishment.
+        self.assertFalse(trial.success)
+        record = trial.to_dict()
+        self.assertTrue(record["constraint"])
+        self.assertTrue(record["constraint_established"])
+        self.assertEqual(["align", "blocked", "timeout"],
+                         record["status_history"])
+
+    def test_judge_trial_constraint_reached(self):
+        trial = judge_trial(
+            self._c1(), status="DONE", duration_s=30.0,
+            final_pose=(1.28, -0.24, 0.0), min_sonar_m=0.7,
+            constraint=True)
+        self.assertFalse(trial.constraint_established)
+
+    def test_constraint_trial_is_unscored_in_judge_run(self):
+        constraint = judge_trial(
+            self._c1(), status="TIMEOUT", duration_s=120.0,
+            final_pose=(0.2, -0.5, 0.0), min_sonar_m=0.03,
+            constraint=True)
+        # Even a constraint trial with contact does not enter
+        # the scored counts.
+        trials = [ok_trial() for _ in range(9)] + [constraint]
+        result = judge_run(trials)
+        self.assertTrue(result.ok)
+        self.assertEqual(9, result.trials)
+        self.assertEqual(9, result.successes)
+        self.assertEqual(0, result.contacts)
+
+    def test_constraint_section_in_payload_and_summary(self):
+        constraint = judge_trial(
+            self._c1(), status="TIMEOUT", duration_s=120.0,
+            final_pose=(0.2, -0.5, 0.0), min_sonar_m=0.7,
+            constraint=True)
+        constraint.index = 10
+        trials = [ok_trial() for _ in range(9)] + [constraint]
+        for i, trial in enumerate(trials[:9], start=1):
+            trial.index = i
+        payload = build_payload(trials, judge_run(trials))
+        self.assertTrue(payload["constraint"]["established"])
+        self.assertEqual("C1", payload["constraint"]["goal"]["name"])
+        text = format_summary(payload)
+        self.assertIn("constraint check C1: ESTABLISHED", text)
+        self.assertIn("CONSTR-OK", text)
 
 
 if __name__ == "__main__":

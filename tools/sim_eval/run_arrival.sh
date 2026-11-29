@@ -6,6 +6,12 @@
 # synthetic grid node cannot reload a saved grid (see
 # docs/sim-cam-arrival-verification.md). DDPlayer must already be
 # running.
+#
+# SCENARIO must match the mapping phase's: plain (default) runs
+# the registered G1/G2/G3 verification; obstacles and house run
+# the additional scenarios of docs/sim-cam-extra-scenarios.md
+# (Issue #182) with their goal sequences from the scenario
+# definitions.
 export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
@@ -13,6 +19,14 @@ RUN=${RUN_DIR:-/tmp/i145-run}
 export PYTHONUNBUFFERED=1
 mkdir -p $RUN
 cd /tmp/i145
+
+SCENARIO=${SCENARIO:-plain}
+case "$SCENARIO" in
+  plain) SCENARIO_ARG="" ;;
+  obstacles|house) SCENARIO_ARG="--scenario $SCENARIO" ;;
+  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles or house)"; exit 2 ;;
+esac
+echo "scenario: $SCENARIO"
 
 # Pre-flight: the mapping-phase stack must be alive, exactly once
 # each; a missing or duplicated process means the session is not
@@ -46,9 +60,11 @@ if [ "$NGTG" != "1" ]; then
   exit 1
 fi
 
+# $SCENARIO_ARG is intentionally unquoted: it is empty or
+# "--scenario <name>".
 python3 -m tools.sim_eval.verify_arrival $RUN/arrival_result.json \
   --summary $RUN/arrival_result.txt \
-  --truth-csv $RUN/arrival_truth.csv
+  --truth-csv $RUN/arrival_truth.csv $SCENARIO_ARG
 RESULT=$?
 echo "verify_arrival exit: $RESULT"
 
