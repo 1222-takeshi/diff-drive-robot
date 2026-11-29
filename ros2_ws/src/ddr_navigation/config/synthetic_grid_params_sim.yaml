@@ -65,6 +65,26 @@
     # up to one cell in the beam direction.
     sonar_boundary_tolerance: 0.01
 
+    # Wait budget [s] for the stamped TF lookup that places
+    # each sonar reading with the corrected pose at its
+    # measurement time. Without a wait, the lookup races the
+    # publication of RTAB-Map's correction (map -> odom) after
+    # each processing cycle and loses structurally: in the
+    # Issue #198 diagnosis all 9,728 recorded placements fell
+    # back to the newest pose, so the stamped placement of
+    # Issue #157 never actually engaged. The budget is sized
+    # from the two publication periods that gate coverage of a
+    # stamp: the TF chain (odom -> base_link) is published at
+    # 20 Hz (0.05 s period), and RTAB-Map runs its cycle at
+    # DetectionRate 1 Hz with measured processing times of
+    # 0.006-0.023 s in the Sim Cam runs, so the correction
+    # covering a stamp lands well within 0.1 s. The budget
+    # stays an order of magnitude below the RTAB-Map cycle, so
+    # sonar callbacks (10 Hz per topic) are not held for a full
+    # cycle; a wait also ends as soon as the covering transform
+    # arrives.
+    tf_lookup_timeout_sec: 0.1
+
     # Grid geometry (same as maps/map_sim.yaml)
     resolution: 0.05
     grid_width: 100

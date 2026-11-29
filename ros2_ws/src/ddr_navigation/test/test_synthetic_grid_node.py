@@ -141,5 +141,77 @@ class TestPoseFromTransform(unittest.TestCase):
         self.assertAlmostEqual(pose[2], 0.5)
 
 
+class TestStampedPoseLookup(unittest.TestCase):
+    def _transform(self, x, y):
+        return types.SimpleNamespace(
+            transform=types.SimpleNamespace(
+                translation=types.SimpleNamespace(x=x, y=y, z=0.0),
+                rotation=types.SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
+            )
+        )
+
+    def _lookup(self, results):
+        # results maps "stamped request?" to the transform to
+        # return (or None); every call is recorded.
+        calls = []
+
+        def lookup(stamp, timeout_sec):
+            calls.append((stamp, timeout_sec))
+            return results[stamp is not None]
+
+        return lookup, calls
+
+    def test_stamped_hit_uses_configured_wait(self):
+        lookup, calls = self._lookup({True: self._transform(1.0, 2.0)})
+        policy = sgn.StampedPoseLookup(lookup, 0.1)
+        pose, used_fallback = policy.pose(123.0)
+        self.assertEqual(pose, (1.0, 2.0, 0.0))
+        self.assertFalse(used_fallback)
+        self.assertEqual(calls, [(123.0, 0.1)])
+
+    def test_stamped_miss_falls_back_to_latest(self):
+        lookup, calls = self._lookup(
+            {True: None, False: self._transform(3.0, 4.0)})
+        policy = sgn.StampedPoseLookup(lookup, 0.1)
+        pose, used_fallback = policy.pose(123.0)
+        self.assertEqual(pose, (3.0, 4.0, 0.0))
+        self.assertTrue(used_fallback)
+        self.assertEqual(calls, [(123.0, 0.1), (None, 0.0)])
+
+    def test_stamped_total_miss_reports_fallback(self):
+        lookup, calls = self._lookup({True: None, False: None})
+        policy = sgn.StampedPoseLookup(lookup, 0.1)
+        pose, used_fallback = policy.pose(123.0)
+        self.assertIsNone(pose)
+        self.assertTrue(used_fallback)
+        self.assertEqual(calls, [(123.0, 0.1), (None, 0.0)])
+
+    def test_unstamped_never_waits_nor_falls_back(self):
+        lookup, calls = self._lookup({False: self._transform(5.0, 6.0)})
+        policy = sgn.StampedPoseLookup(lookup, 0.1)
+        pose, used_fallback = policy.pose(None)
+        self.assertEqual(pose, (5.0, 6.0, 0.0))
+        self.assertFalse(used_fallback)
+        self.assertEqual(calls, [(None, 0.0)])
+
+    def test_unstamped_miss_is_not_a_fallback(self):
+        lookup, calls = self._lookup({False: None})
+        policy = sgn.StampedPoseLookup(lookup, 0.1)
+        pose, used_fallback = policy.pose(None)
+        self.assertIsNone(pose)
+        self.assertFalse(used_fallback)
+        self.assertEqual(calls, [(None, 0.0)])
+
+    def test_zero_wait_keeps_previous_call_shape(self):
+        # With the node default (0 s) the stamped lookup is
+        # attempted without a wait, as before Issue #201.
+        lookup, calls = self._lookup({True: self._transform(1.0, 2.0)})
+        policy = sgn.StampedPoseLookup(lookup, 0.0)
+        pose, used_fallback = policy.pose(123.0)
+        self.assertEqual(pose, (1.0, 2.0, 0.0))
+        self.assertFalse(used_fallback)
+        self.assertEqual(calls, [(123.0, 0.0)])
+
+
 if __name__ == "__main__":
     unittest.main()
