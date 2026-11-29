@@ -12,10 +12,10 @@ from dataclasses import dataclass
 
 @dataclass
 class EncoderParams:
-    wheel_radius: float = 0.0336
+    wheel_radius: float = 0.0335915
     wheel_radius_left: float = 0.0   # <= 0: use wheel_radius
     wheel_radius_right: float = 0.0  # <= 0: use wheel_radius
-    wheel_separation: float = 0.1287
+    wheel_separation: float = 0.12873
     encoder_slits: int = 20
     encoder_gear_ratio: float = 1.0
     encoder_edges_per_slit: int = 1

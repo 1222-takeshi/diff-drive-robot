@@ -39,8 +39,8 @@ from ddr_base_driver.odometry import (  # noqa: E402
     IMU_YAW_EXTRAPOLATE_SEC, EncoderOdometry, EncoderParams, ImuState)
 
 PERIOD = 0.1               # firmware control period (encoder_period_sec)
-WHEEL_SEPARATION = 0.1287  # params_sim.yaml
-WHEEL_RADIUS = 0.0336      # params_sim.yaml
+WHEEL_SEPARATION = 0.12873  # params_sim.yaml
+WHEEL_RADIUS = 0.0335915      # params_sim.yaml
 FIRMWARE_SLITS = 24        # params_sim.yaml
 TRUE_PULSES = 20           # params_sim.yaml encoder_slits
 

@@ -6,7 +6,7 @@ from tools.mock_pico.kinematics import Body
 from tools.mock_pico.mock_pico import MockPico
 from tools.mock_pico.wheel_model import WheelModel
 
-R = 0.0336
+R = 0.0335915
 JITTER = (0.05, -0.05, 0.03, -0.02, 0.0, 0.04, -0.04, 0.01)  # fraction of the period
 
 

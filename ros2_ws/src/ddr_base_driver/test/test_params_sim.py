@@ -40,7 +40,7 @@ def declared_defaults():
 class ParamsSimTest(unittest.TestCase):
     def test_sim_values(self):
         self.assertEqual(read_params('params_sim.yaml'), {
-            'wheel_separation': (float, 0.1287), 'wheel_radius': (float, 0.0336),
+            'wheel_separation': (float, 0.12873), 'wheel_radius': (float, 0.0335915),
             'encoder_slits': (int, 20), 'firmware_encoder_slits': (int, 24),
             'odom_source': (str, 'encoder'), 'yaw_source': (str, 'imu'),
             'reset_odom_on_sim_reset': (bool, True),

@@ -179,10 +179,10 @@ class SimInPlaceRotationYaw(unittest.TestCase):
     """#87 (FU-6): encoder yaw of an in-place rotation against the mock Pico.
 
     The mock is the truth: its body turns with the true wheel_separation
-    (mock_params.yaml, 0.1287), and its ENC lines are fed to an
+    (mock_params.yaml, 0.12873), and its ENC lines are fed to an
     EncoderOdometry built from params_sim.yaml. Before params_sim.yaml the
     driver ran with wheel_separation 0.14 and the encoder yaw was about
-    8.8% off ((0.14 - 0.1287) / 0.1287); the pass limit is a 2% relative
+    8.8% off ((0.14 - 0.12873) / 0.12873); the pass limit is a 2% relative
     error. yaw_source='encoder' because wheel_separation enters the yaw
     only on the encoder path (the IMU yaw is the true yaw by construction).
     """

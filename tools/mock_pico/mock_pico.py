@@ -183,8 +183,8 @@ def build_parser():
     a = p.add_argument
     a('--host', default='0.0.0.0')
     a('--port', type=int, default=9000)
-    a('--wheel-radius', type=float, default=0.0336, help='r_true [m]')
-    a('--wheel-separation', type=float, default=0.1287, help='b_true [m]')
+    a('--wheel-radius', type=float, default=0.0335915, help='r_true [m]')
+    a('--wheel-separation', type=float, default=0.12873, help='b_true [m]')
     a('--true-encoder-slits', type=float, default=20)
     a('--true-encoder-gear-ratio', type=float, default=1.0)
     a('--encoder-edges-per-slit', type=float, default=1)

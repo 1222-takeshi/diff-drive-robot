@@ -1,11 +1,14 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="ddr">
 
-  <!-- Measured 2026-10-17: tyre outer diameter 67.2 mm, tread 128.7 mm (geometric). -->
-  <xacro:property name="wheel_separation" value="0.1287"/>
-  <xacro:property name="wheel_diameter" value="0.0672"/>
+  <!-- Measured: tyre outer diameter and tread, 2026-10-17 values refined by the
+       2026-11-29 caliper averages (docs/measurement-record-20261129.md):
+       diameter 67.183 mm (left 67.37 / right 67.00), tread 128.73 mm. -->
+  <xacro:property name="wheel_separation" value="0.12873"/>
+  <xacro:property name="wheel_diameter" value="0.067183"/>
+  <!-- Wheel width measured 2026-11-29 (left 24.70 / right 24.43 mm, mean value used). -->
+  <xacro:property name="wheel_width" value="0.024567"/>
   <!-- Provisional values (DQ-8): replace when measured. -->
-  <xacro:property name="wheel_width" value="0.0246"/>
   <xacro:property name="chassis_length" value="0.20"/>
   <xacro:property name="chassis_width" value="0.15"/>
   <xacro:property name="chassis_height" value="0.04"/>

@@ -15,7 +15,7 @@ from tools.mock_pico.mock_pico import Server, build_parser, make_mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 YAML_PATH = os.path.join(os.path.dirname(HERE), 'mock_params.yaml')
-R_TRUE, PERIOD = 0.0336, 0.1
+R_TRUE, PERIOD = 0.0335915, 0.1
 
 
 class FakeClient:
@@ -340,7 +340,7 @@ class Params(unittest.TestCase):
         args, src, err = self.resolve(['--port', '9100'], None, yaml_available=False)
         self.assertEqual(err.count('\n'), 1)
         self.assertIn('PyYAML', err)
-        self.assertEqual((args.port, args.wheel_radius), (9100, 0.0336))
+        self.assertEqual((args.port, args.wheel_radius), (9100, 0.0335915))
         self.assertTrue(set(src.values()) <= {'cli', 'default'})
 
     def test_unknown_key_exits_with_2_and_no_traceback(self):

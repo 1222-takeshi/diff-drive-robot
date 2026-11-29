@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ddr_base_driver.odometry import CommandOdometry, EncoderOdometry, EncoderParams, parse_enc
 
-R, B, F, P = 0.0336, 0.1287, 24, 20
+R, B, F, P = 0.0335915, 0.12873, 24, 20
 
 
 def v_of(rpm):
