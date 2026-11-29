@@ -112,3 +112,15 @@ Nav2 を使わない本線のナビゲーション。`launch/go_to_goal_sim.laun
 起動順序は DDPlayer → `ddr_bringup sim.launch.py` → `rtabmap_sim.launch.py` → `synthetic_grid_sim.launch.py` → 本 launch。パラメータは `config/go_to_goal_params_sim.yaml`。
 
 状態：実装と単体テストまで完了。実走確認は Issue #153 のシミュレータ使用が終わった後に行い、正式な到達検証（9回試行）は地図化検証（Issue #145）の再計測合格の後に実施する。
+
+## 実機向けの土台（MN6 / MN7）
+
+MN6（Issue #136）・MN7（Issue #134）向けに、sim と同じノードを使う実機用の launch とパラメータを用意した（実機では未確認）。
+
+| launch | パラメータ |
+|---|---|
+| `launch/rtabmap.launch.py` | `config/rtabmap_params.yaml` |
+| `launch/synthetic_grid.launch.py` | `config/synthetic_grid_params.yaml` |
+| `launch/go_to_goal.launch.py` | `config/go_to_goal_params.yaml` |
+
+起動順序は `ddr_bringup robot.launch.py` → `rtabmap.launch.py` → `synthetic_grid.launch.py` → `go_to_goal.launch.py`。前提・暫定値・走行前の確認事項は `docs/real-robot-navigation-foundation.md` を参照。
