@@ -23,6 +23,7 @@ from verify_arrival import (  # noqa: E402
     judge_run,
     judge_trial,
     pose_error,
+    resolve_trial_timing,
     wrap_angle,
 )
 
@@ -179,6 +180,15 @@ class TruthTrackTest(unittest.TestCase):
         self.assertEqual((0.3, 0.4, 0.2), track.final_pose)
         self.assertAlmostEqual(0.5, track.path_length_m)
 
+    def test_stamp_properties(self):
+        track = TruthTrack()
+        self.assertIsNone(track.first_stamp_s)
+        self.assertIsNone(track.last_stamp_s)
+        track.feed(449, 550_000_000, 0.0, 0.0, 0.0)
+        track.feed(461, 200_000_000, 1.0, 1.0, 0.0)
+        self.assertAlmostEqual(449.55, track.first_stamp_s)
+        self.assertAlmostEqual(461.20, track.last_stamp_s)
+
     def test_csv_rows_carry_the_trial_index(self):
         track = TruthTrack()
         track.feed(10, 5, 1.0, 2.0, 0.5)
@@ -259,6 +269,106 @@ class JudgeTrial(unittest.TestCase):
                          trial.errors)
 
 
+class ResolveTrialTiming(unittest.TestCase):
+    def test_filming_session_reproduction(self):
+        # 2026-11-29 filming session: the node clock had not
+        # received /clock at the trial start (read 0), so the
+        # old code recorded the end clock reading itself,
+        # 460.2 s, as the duration. The truth stamps bracket
+        # the real arrival: 449.55 s to 460.20 s.
+        timing = resolve_trial_timing(
+            start_stamp_s=449.55, end_stamp_s=460.20,
+            truth_span_s=11.65, clock_start_s=0.0,
+            clock_end_s=460.2)
+        self.assertIsNone(timing.invalid_reason)
+        self.assertAlmostEqual(10.65, timing.duration_s)
+        self.assertEqual("truth stamps", timing.source)
+        self.assertTrue(any("/clock" in n for n in timing.notes))
+
+    def test_clock_and_stamps_agreeing_is_valid(self):
+        timing = resolve_trial_timing(
+            start_stamp_s=473.85, end_stamp_s=484.65,
+            truth_span_s=11.75, clock_start_s=473.90,
+            clock_end_s=484.70)
+        self.assertIsNone(timing.invalid_reason)
+        self.assertAlmostEqual(10.80, timing.duration_s)
+        self.assertEqual([], timing.notes)
+
+    def test_no_clock_at_all_still_uses_stamps(self):
+        timing = resolve_trial_timing(
+            start_stamp_s=10.0, end_stamp_s=22.0,
+            truth_span_s=12.5, clock_start_s=None,
+            clock_end_s=None)
+        self.assertIsNone(timing.invalid_reason)
+        self.assertAlmostEqual(12.0, timing.duration_s)
+
+    def test_missing_start_stamp_is_invalid(self):
+        timing = resolve_trial_timing(
+            start_stamp_s=None, end_stamp_s=460.20,
+            truth_span_s=11.65, clock_start_s=449.55,
+            clock_end_s=460.2)
+        self.assertIsNotNone(timing.invalid_reason)
+        self.assertIsNone(timing.duration_s)
+
+    def test_missing_end_stamp_is_invalid(self):
+        timing = resolve_trial_timing(
+            start_stamp_s=449.55, end_stamp_s=None,
+            truth_span_s=11.65, clock_start_s=449.55,
+            clock_end_s=460.2)
+        self.assertIsNotNone(timing.invalid_reason)
+        self.assertIsNone(timing.duration_s)
+
+    def test_negative_duration_is_invalid(self):
+        timing = resolve_trial_timing(
+            start_stamp_s=100.0, end_stamp_s=99.0,
+            truth_span_s=11.65, clock_start_s=None,
+            clock_end_s=None)
+        self.assertIsNotNone(timing.invalid_reason)
+
+    def test_duration_beyond_the_truth_window_is_invalid(self):
+        # A start stamp that cannot belong to this trial: the
+        # stamp difference claims 460 s while the tracked truth
+        # samples of the trial span only 11.65 s.
+        timing = resolve_trial_timing(
+            start_stamp_s=10.0, end_stamp_s=470.0,
+            truth_span_s=11.65, clock_start_s=None,
+            clock_end_s=None)
+        self.assertIsNotNone(timing.invalid_reason)
+        self.assertIsNone(timing.duration_s)
+
+    def test_clock_disagreeing_with_stamps_is_invalid(self):
+        timing = resolve_trial_timing(
+            start_stamp_s=449.55, end_stamp_s=460.20,
+            truth_span_s=11.65, clock_start_s=100.0,
+            clock_end_s=200.0)
+        self.assertIsNotNone(timing.invalid_reason)
+        self.assertIsNone(timing.duration_s)
+
+
+class JudgeTrialTiming(unittest.TestCase):
+    def test_invalid_timing_is_not_a_criteria_failure(self):
+        trial = ok_trial(timing_invalid="start stamp unavailable")
+        self.assertFalse(trial.success)
+        self.assertFalse(trial.valid)
+        self.assertEqual(1, len(trial.reasons))
+        self.assertTrue(
+            trial.reasons[0].startswith("measurement invalid"))
+
+    def test_invalid_timing_skips_criteria_reasons(self):
+        # Even with a pose outside the tolerances, an invalid
+        # measurement reports only the invalid reason: the
+        # criteria are not judged on untrustworthy input.
+        trial = ok_trial(final_pose=(3.0, 3.0, 1.0),
+                         timing_invalid="stamps disagree")
+        self.assertFalse(trial.valid)
+        self.assertEqual(1, len(trial.reasons))
+
+    def test_valid_trials_report_valid(self):
+        trial = ok_trial()
+        self.assertTrue(trial.valid)
+        self.assertTrue(trial.to_dict()["valid"])
+
+
 class JudgeRun(unittest.TestCase):
     def test_eight_of_nine_passes(self):
         trials = [ok_trial() for _ in range(8)] + [
@@ -287,6 +397,27 @@ class JudgeRun(unittest.TestCase):
         trials = [ok_trial()]
         self.assertTrue(judge_run(trials, min_successes=1).ok)
         self.assertFalse(judge_run(trials, min_successes=8).ok)
+
+    def test_invalid_trial_blocks_the_run_without_failing_it(self):
+        trials = [ok_trial() for _ in range(8)] + [
+            ok_trial(timing_invalid="start stamp unavailable")]
+        result = judge_run(trials)
+        self.assertFalse(result.ok)
+        self.assertEqual(1, result.invalid)
+        self.assertEqual(8, result.successes)
+        self.assertTrue(
+            any("measurement-invalid" in r for r in result.reasons))
+
+    def test_invalid_is_reported_in_payload_and_summary(self):
+        trials = [ok_trial(timing_invalid="stamps disagree")]
+        trials[0].index = 1
+        judgement = judge_run(trials, min_successes=1)
+        payload = build_payload(trials, judgement)
+        self.assertEqual(1, payload["overall"]["invalid"])
+        self.assertFalse(payload["trials"][0]["valid"])
+        text = format_summary(payload)
+        self.assertIn("OVERALL: INVALID", text)
+        self.assertIn("INVALID", text)
 
 
 class PayloadAndSummary(unittest.TestCase):
