@@ -7,10 +7,12 @@ ROS を介さずに VEL 指令と ENC/IMU の確認ができる。実機 MN1 の
 ## 使い方
 
 ```
-python3 tools/pico_probe/pico_probe.py --port /dev/tty.usbmodemXXXX
+python3.11 tools/pico_probe/pico_probe.py --port /dev/tty.usbmodemXXXX
 ```
 
-pyserial が必要。ポート名は Mac では /dev/tty.usbmodem*、
+pyserial が必要。この Mac では Homebrew の `python3`（3.15）には
+pyserial が入っていないため、`python3.11`（pyserial 3.5）を使う。
+ポート名は Mac では /dev/tty.usbmodem*、
 Linux では /dev/ttyACM0。
 
 ## コマンド
