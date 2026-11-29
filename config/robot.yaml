@@ -8,8 +8,9 @@ motion:
   direction_reversal_stop_ms: 100
 
 kinematics:
-  wheel_diameter_m: null
-  wheel_separation_m: null
+  # 2026-11-29 実測（ノギス計測の平均値、docs/measurement-record-20261129.md）
+  wheel_diameter_m: 0.067183
+  wheel_separation_m: 0.12873
 
 sensors:
   encoder:
