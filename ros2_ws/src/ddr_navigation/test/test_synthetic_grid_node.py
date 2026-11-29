@@ -161,34 +161,34 @@ class TestStampedPoseLookup(unittest.TestCase):
 
         return lookup, calls
 
-    def test_stamped_hit_uses_configured_wait(self):
+    def test_stamped_hit(self):
         lookup, calls = self._lookup({True: self._transform(1.0, 2.0)})
-        policy = sgn.StampedPoseLookup(lookup, 0.1)
+        policy = sgn.StampedPoseLookup(lookup)
         pose, used_fallback = policy.pose(123.0)
         self.assertEqual(pose, (1.0, 2.0, 0.0))
         self.assertFalse(used_fallback)
-        self.assertEqual(calls, [(123.0, 0.1)])
+        self.assertEqual(calls, [(123.0, 0.0)])
 
     def test_stamped_miss_falls_back_to_latest(self):
         lookup, calls = self._lookup(
             {True: None, False: self._transform(3.0, 4.0)})
-        policy = sgn.StampedPoseLookup(lookup, 0.1)
+        policy = sgn.StampedPoseLookup(lookup)
         pose, used_fallback = policy.pose(123.0)
         self.assertEqual(pose, (3.0, 4.0, 0.0))
         self.assertTrue(used_fallback)
-        self.assertEqual(calls, [(123.0, 0.1), (None, 0.0)])
+        self.assertEqual(calls, [(123.0, 0.0), (None, 0.0)])
 
     def test_stamped_total_miss_reports_fallback(self):
         lookup, calls = self._lookup({True: None, False: None})
-        policy = sgn.StampedPoseLookup(lookup, 0.1)
+        policy = sgn.StampedPoseLookup(lookup)
         pose, used_fallback = policy.pose(123.0)
         self.assertIsNone(pose)
         self.assertTrue(used_fallback)
-        self.assertEqual(calls, [(123.0, 0.1), (None, 0.0)])
+        self.assertEqual(calls, [(123.0, 0.0), (None, 0.0)])
 
-    def test_unstamped_never_waits_nor_falls_back(self):
+    def test_unstamped_uses_latest_without_fallback(self):
         lookup, calls = self._lookup({False: self._transform(5.0, 6.0)})
-        policy = sgn.StampedPoseLookup(lookup, 0.1)
+        policy = sgn.StampedPoseLookup(lookup)
         pose, used_fallback = policy.pose(None)
         self.assertEqual(pose, (5.0, 6.0, 0.0))
         self.assertFalse(used_fallback)
@@ -196,21 +196,156 @@ class TestStampedPoseLookup(unittest.TestCase):
 
     def test_unstamped_miss_is_not_a_fallback(self):
         lookup, calls = self._lookup({False: None})
-        policy = sgn.StampedPoseLookup(lookup, 0.1)
+        policy = sgn.StampedPoseLookup(lookup)
         pose, used_fallback = policy.pose(None)
         self.assertIsNone(pose)
         self.assertFalse(used_fallback)
         self.assertEqual(calls, [(None, 0.0)])
 
-    def test_zero_wait_keeps_previous_call_shape(self):
-        # With the node default (0 s) the stamped lookup is
-        # attempted without a wait, as before Issue #201.
-        lookup, calls = self._lookup({True: self._transform(1.0, 2.0)})
-        policy = sgn.StampedPoseLookup(lookup, 0.0)
-        pose, used_fallback = policy.pose(123.0)
-        self.assertEqual(pose, (1.0, 2.0, 0.0))
-        self.assertFalse(used_fallback)
-        self.assertEqual(calls, [(123.0, 0.0)])
+    def test_stamped_and_latest_primitives(self):
+        lookup, _ = self._lookup(
+            {True: self._transform(1.0, 2.0),
+             False: self._transform(3.0, 4.0)})
+        policy = sgn.StampedPoseLookup(lookup)
+        self.assertEqual(policy.stamped(123.0), (1.0, 2.0, 0.0))
+        self.assertEqual(policy.latest(), (3.0, 4.0, 0.0))
+        lookup, _ = self._lookup({True: None, False: None})
+        policy = sgn.StampedPoseLookup(lookup)
+        self.assertIsNone(policy.stamped(123.0))
+        self.assertIsNone(policy.latest())
+
+    def test_no_lookup_ever_waits(self):
+        # The Issue #208 guarantee at the policy seam: whatever
+        # the outcome, every TF lookup is issued with a zero
+        # timeout, so a callback can never block on the buffer.
+        for results in ({True: self._transform(1.0, 2.0)},
+                        {True: None, False: self._transform(3.0, 4.0)},
+                        {True: None, False: None},
+                        {False: self._transform(5.0, 6.0)},
+                        {False: None}):
+            with self.subTest(results=results):
+                calls = []
+
+                def lookup(stamp, timeout_sec):
+                    calls.append((stamp, timeout_sec))
+                    return results.get(stamp is not None)
+
+                policy = sgn.StampedPoseLookup(lookup)
+                policy.pose(123.0)
+                policy.pose(None)
+                policy.stamped(123.0)
+                policy.latest()
+                self.assertTrue(calls)
+                self.assertTrue(
+                    all(timeout == 0.0 for _, timeout in calls))
+
+
+class TestSonarPlacementScheduler(unittest.TestCase):
+    POSE = (1.0, 2.0, 0.0)
+
+    def _run(self, scheduler, now_sec, covered, latest=POSE):
+        placed = []
+        scheduler.drain(
+            now_sec,
+            lambda item: self.POSE if covered(item) else None,
+            lambda: latest,
+            lambda item, pose, fb: placed.append((item, pose, fb)))
+        return placed
+
+    def test_immediate_stamped_placement(self):
+        scheduler = sgn.SonarPlacementScheduler(1.5, 300)
+        scheduler.offer(10.0, "a")
+        placed = self._run(scheduler, 10.0, lambda item: True)
+        self.assertEqual(placed, [("a", self.POSE, False)])
+        self.assertEqual(len(scheduler), 0)
+
+    def test_waits_until_covered_then_stamped(self):
+        scheduler = sgn.SonarPlacementScheduler(1.5, 300)
+        scheduler.offer(10.0, "a")
+        # Coverage arrives 0.6 s after the stamp (the mapping
+        # stack's next processing cycle).
+        covered = lambda item: self._now >= 10.6
+        self._now = 10.2
+        self.assertEqual(self._run(scheduler, 10.2, covered), [])
+        self.assertEqual(len(scheduler), 1)
+        self._now = 10.7
+        placed = self._run(scheduler, 10.7, covered)
+        self.assertEqual(placed, [("a", self.POSE, False)])
+        self.assertEqual(len(scheduler), 0)
+
+    def test_deadline_fallback_uses_latest_pose(self):
+        scheduler = sgn.SonarPlacementScheduler(1.5, 300)
+        scheduler.offer(10.0, "a")
+        never = lambda item: False
+        self.assertEqual(self._run(scheduler, 11.4, never), [])
+        placed = self._run(scheduler, 11.5, never)
+        self.assertEqual(placed, [("a", self.POSE, True)])
+        self.assertEqual(len(scheduler), 0)
+
+    def test_deadline_without_any_pose_drops_unrecorded(self):
+        scheduler = sgn.SonarPlacementScheduler(1.5, 300)
+        scheduler.offer(10.0, "a")
+        placed = self._run(scheduler, 12.0, lambda item: False,
+                           latest=None)
+        self.assertEqual(placed, [])
+        self.assertEqual(len(scheduler), 0)
+
+    def test_zero_deadline_places_on_first_drain(self):
+        # Deadline 0 is the pre-queue behaviour: stamped when
+        # covered, newest pose (fallback) otherwise, at once.
+        scheduler = sgn.SonarPlacementScheduler(0.0, 300)
+        scheduler.offer(10.0, "a")
+        scheduler.offer(10.0, "b")
+        placed = self._run(scheduler, 10.0,
+                           lambda item: item == "a")
+        self.assertEqual(placed, [("a", self.POSE, False),
+                                  ("b", self.POSE, True)])
+        self.assertEqual(len(scheduler), 0)
+
+    def test_queue_bound_drops_oldest(self):
+        scheduler = sgn.SonarPlacementScheduler(1.5, 3)
+        for i in range(5):
+            scheduler.offer(10.0 + i, i)
+        self.assertEqual(scheduler.dropped_count, 2)
+        self.assertEqual(len(scheduler), 3)
+        placed = self._run(scheduler, 20.0, lambda item: True)
+        self.assertEqual([item for item, _, _ in placed], [2, 3, 4])
+
+    def test_full_input_rate_without_loss(self):
+        # 30 readings/s for 10 s, coverage lagging each stamp by
+        # 0.5 s, deadline 1.5 s: every reading is placed, every
+        # placement is stamped, nothing is dropped. This is the
+        # input rate the in-callback wait of PR #203 reduced to
+        # about 10 placements/s with most readings lost.
+        scheduler = sgn.SonarPlacementScheduler(1.5, 300)
+        placed = []
+        state = {"now": 0.0}
+
+        def stamped_pose(item):
+            if state["now"] >= item + 0.5:
+                return self.POSE
+            return None
+
+        def drain(now):
+            state["now"] = now
+            scheduler.drain(
+                now, stamped_pose, lambda: self.POSE,
+                lambda item, pose, fb: placed.append((item, fb)))
+
+        stamps = [i / 30.0 for i in range(300)]
+        offered = 0
+        now = 0.0
+        while now <= 11.0:
+            while offered < 300 and stamps[offered] <= now:
+                scheduler.offer(stamps[offered], stamps[offered])
+                offered += 1
+            drain(now)
+            now += 0.1
+        self.assertEqual(offered, 300)
+        self.assertEqual(len(placed), 300)
+        self.assertTrue(all(not fb for _, fb in placed))
+        self.assertEqual(scheduler.dropped_count, 0)
+        self.assertEqual(len(scheduler), 0)
 
 
 if __name__ == "__main__":
