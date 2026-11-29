@@ -7,7 +7,7 @@ import math
 
 
 class Body:
-    def __init__(self, wheel_radius=0.0336, wheel_separation=0.1287,
+    def __init__(self, wheel_radius=0.0335915, wheel_separation=0.12873,
                  imu_yaw_offset_deg=0.0, max_substep=0.001):
         self.r = wheel_radius        # r_true
         self.b = wheel_separation    # b_true

@@ -44,7 +44,7 @@ class BaseDriverNode(Node):
         self.declare_parameter('tcp_host', tcp_host_default)
         self.declare_parameter('tcp_port', tcp_port_default)
         # wheel_separation default: the real-robot value, kept until calibration
-        # (#69-#72) decides it. Simulation overrides it with params_sim.yaml (0.1287) (#87).
+        # (#69-#72) decides it. Simulation overrides it with params_sim.yaml (0.12873) (#87).
         self.declare_parameter('wheel_separation', 0.14)
         self.declare_parameter('max_vel_value', 255)
         self.declare_parameter('max_linear_speed', 0.3)
@@ -54,7 +54,7 @@ class BaseDriverNode(Node):
         # Odometry (defaults keep the previous behaviour: odom_source=command)
         self.declare_parameter('odom_source', 'command')
         self.declare_parameter('yaw_source', '')
-        self.declare_parameter('wheel_radius', 0.0336)
+        self.declare_parameter('wheel_radius', 0.0335915)
         self.declare_parameter('wheel_radius_left', 0.0)
         self.declare_parameter('wheel_radius_right', 0.0)
         self.declare_parameter('encoder_slits', 20)

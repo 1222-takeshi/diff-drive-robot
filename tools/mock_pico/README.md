@@ -15,7 +15,7 @@ Recommended log directory: `~/workspace/robots-unity-sim/eval/<run_id>/mock/`. W
 | Option | Default | Meaning |
 |---|---|---|
 | `--host` / `--port` | 0.0.0.0 / 9000 | listen address |
-| `--wheel-radius` / `--wheel-separation` | 0.0336 / 0.1287 | r_true, b_true [m] |
+| `--wheel-radius` / `--wheel-separation` | 0.0335915 / 0.12873 | r_true, b_true [m] |
 | `--true-encoder-slits` | 20 | P_true slits |
 | `--true-encoder-gear-ratio` | 1.0 | gear ratio |
 | `--encoder-edges-per-slit` | 1 | edges per slit |

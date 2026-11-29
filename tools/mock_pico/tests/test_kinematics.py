@@ -4,7 +4,7 @@ import unittest
 from tools.mock_pico.kinematics import Body
 from tools.mock_pico.wheel_model import WheelModel
 
-R, B = 0.0336, 0.1287
+R, B = 0.0335915, 0.12873
 
 
 def drive(vel_l, vel_r, seconds, slits=20):
@@ -78,8 +78,8 @@ class ImuLine(unittest.TestCase):
     def test_full_line_with_nonzero_gz(self):
         body = Body()
         body.yaw = math.radians(-90.0)
-        body.advance(-5.0, 5.0, 0.0)  # w = 0.0336 * 10 / 0.1287 rad/s = 149.58 deg/s
-        self.assertEqual(body.imu_line(), 'IMU 270.00 0.00 0.00 0.00 0.00 149.58\n')
+        body.advance(-5.0, 5.0, 0.0)  # w = 0.0335915 * 10 / 0.12873 rad/s = 149.51 deg/s
+        self.assertEqual(body.imu_line(), 'IMU 270.00 0.00 0.00 0.00 0.00 149.51\n')
 
     def test_zero_gz_is_never_negative_zero(self):
         body = Body()
@@ -92,7 +92,7 @@ class ImuLine(unittest.TestCase):
         body = Body()
         self.assertEqual(body.imu_line().split()[6], '0.00')  # initial omega is 0
         body.advance(-5.0, 5.0, 0.1)
-        self.assertEqual(body.imu_line().split()[6], '149.58')
+        self.assertEqual(body.imu_line().split()[6], '149.51')
         body.advance(0.0, 0.0, 0.0)  # the stop is visible at once; yaw keeps the motion
         self.assertEqual(body.imu_line().split()[6], '0.00')
         self.assertGreater(body.yaw, 0.0)

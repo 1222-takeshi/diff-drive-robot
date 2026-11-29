@@ -226,7 +226,7 @@ def last_pose(node):
     return (msg.pose.pose.position.x, msg.pose.pose.position.y, 2.0 * math.atan2(o.z, o.w))
 
 
-STEP_X = 50.0 * 24 / 20 * 2 * math.pi / 60 * 0.0336 * 0.1  # one ENC line at 50 rpm
+STEP_X = 50.0 * 24 / 20 * 2 * math.pi / 60 * 0.0335915 * 0.1  # one ENC line at 50 rpm
 
 
 class SimResetTests(unittest.TestCase):

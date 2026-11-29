@@ -2,8 +2,8 @@
 # CLI options win over this file; this file wins over the built-in defaults.
 host: 0.0.0.0                   # listen address
 port: 9000                      # TCP port
-wheel_radius: 0.0336            # r_true [m]
-wheel_separation: 0.1287        # b_true [m]
+wheel_radius: 0.0335915         # r_true [m]
+wheel_separation: 0.12873       # b_true [m]
 true_encoder_slits: 20          # P_true: pulses per wheel revolution of the real encoder
 true_encoder_gear_ratio: 1.0    # gear ratio in front of the encoder
 encoder_edges_per_slit: 1       # counted edges per slit

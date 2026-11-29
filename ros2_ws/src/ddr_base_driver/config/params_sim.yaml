@@ -4,8 +4,8 @@
 # Real-robot values stay in params.yaml until calibration (#69-#72) decides them.
 base_driver:
   ros__parameters:
-    wheel_separation: 0.1287
-    wheel_radius: 0.0336
+    wheel_separation: 0.12873
+    wheel_radius: 0.0335915
     encoder_slits: 20
     firmware_encoder_slits: 24
     odom_source: encoder
