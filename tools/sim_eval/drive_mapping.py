@@ -119,20 +119,49 @@ def load_lap_waypoints(route):
     return [tuple(point) for point in route_def["lap_waypoints"]]
 
 
-def goto_command(pose, target):
-    """(v, omega, done) for driving `pose` (x, y, yaw) toward `target` (x, y)."""
+def latched_turn(yaw_err, latch):
+    """(omega, latch) for rotating in place toward a heading error.
+
+    When the target is almost exactly behind (yaw error near +/-pi),
+    the wrapped error sits on the angle-wrap discontinuity and its
+    sign is decided by odometry noise: successive samples flip the
+    commanded rotation direction, the alternating commands cancel
+    out through the motor response, and the robot deadlocks facing
+    away from the target (observed as a ~58 s stall in segment 9 of
+    lap 2, Issue #200). Latching the direction chosen when the
+    rotation phase starts avoids this: along a fixed direction the
+    magnitude of the wrapped error decreases monotonically, so the
+    phase terminates deterministically. `latch` is None or the
+    chosen sign (+1.0 / -1.0); the caller keeps it per segment and
+    passes it back on every call while the phase lasts.
+    """
+    if latch is None:
+        latch = 1.0 if yaw_err >= 0.0 else -1.0
+    omega = latch * clamp(1.5 * abs(yaw_err), 0.0, MAX_ANGULAR)
+    return omega, latch
+
+
+def goto_command(pose, target, turn_latch=None):
+    """(v, omega, done, turn_latch) for driving `pose` toward `target`.
+
+    `pose` is (x, y, yaw), `target` is (x, y). `turn_latch` is the
+    rotation direction of the current rotate-in-place phase (see
+    latched_turn); it is returned updated and is None outside that
+    phase.
+    """
     x, y, yaw = pose
     tx, ty = target
     dist = math.hypot(tx - x, ty - y)
     if dist < GOTO_TOLERANCE:
-        return 0.0, 0.0, True
+        return 0.0, 0.0, True, None
     target_yaw = math.atan2(ty - y, tx - x)
     yaw_err = wrap_angle(target_yaw - yaw)
     if abs(yaw_err) > 0.35:
-        return 0.0, clamp(1.5 * yaw_err, -MAX_ANGULAR, MAX_ANGULAR), False
+        omega, turn_latch = latched_turn(yaw_err, turn_latch)
+        return 0.0, omega, False, turn_latch
     v = clamp(0.9 * dist, 0.03, MAX_LINEAR)
     omega = clamp(1.2 * yaw_err, -0.3, 0.3)
-    return v, omega, False
+    return v, omega, False, None
 
 
 def spin_command(accumulated):
@@ -143,12 +172,18 @@ def spin_command(accumulated):
     return clamp(1.2 * remaining, 0.15, MAX_ANGULAR), False
 
 
-def align_command(yaw, target_yaw):
-    """(omega, done) for rotating in place to `target_yaw`."""
+def align_command(yaw, target_yaw, turn_latch=None):
+    """(omega, done, turn_latch) for rotating in place to `target_yaw`.
+
+    `turn_latch` is the rotation direction chosen when the turn
+    started (see latched_turn); it is returned updated and is None
+    once the target heading is reached.
+    """
     err = wrap_angle(target_yaw - yaw)
     if abs(err) < ALIGN_TOLERANCE:
-        return 0.0, True
-    return clamp(1.5 * err, -MAX_ANGULAR, MAX_ANGULAR), False
+        return 0.0, True, None
+    omega, turn_latch = latched_turn(err, turn_latch)
+    return omega, False, turn_latch
 
 
 def _parse_argv(argv):
@@ -268,20 +303,23 @@ def main(argv=None):
                 phases["lap2_start"] = now()
             seg_start = now()
             spin_base = state["yaw_unwrapped"]
+            turn_latch = None
             timeout = 120.0 if segment[0] == "spin" else 300.0
             done = False
             while not done:
                 rclpy.spin_once(node, timeout_sec=0.05)
                 pose = state["pose"]
                 if segment[0] == "goto":
-                    v, omega, done = goto_command(pose, segment[1:])
+                    v, omega, done, turn_latch = goto_command(
+                        pose, segment[1:], turn_latch)
                     publish(v, omega)
                 elif segment[0] == "spin":
                     accumulated = state["yaw_unwrapped"] - spin_base
                     omega, done = spin_command(accumulated)
                     publish(0.0, omega)
                 else:  # align
-                    omega, done = align_command(pose[2], segment[1])
+                    omega, done, turn_latch = align_command(
+                        pose[2], segment[1], turn_latch)
                     publish(0.0, omega)
                 if now() - seg_start > timeout:
                     print(f"segment {index} {segment} timed out at {pose}",
