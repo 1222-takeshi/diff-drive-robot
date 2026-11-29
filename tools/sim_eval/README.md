@@ -245,8 +245,10 @@ drive the registered route, record everything, and judge offline.
   per-update statistics maps to `<output-base>_stats.json`.
 - `eval_mapping.py --truth T --odom O --map-pose M --info I --grid G
   --phases P [--out result.json]` — the ROS-free judgement: loop
-  closures in lap 2, misclosures (a closure after which the optimized
-  pose error against ground truth grows), final pose error, wall
+  closures in lap 2, misclosures (an accepted pair whose two
+  nodes' ground-truth poses differ by more than 0.5 m or 0.6 rad,
+  the truth-comparison definition fixed in
+  docs/sim-cam-loop-verification.md), final pose error, wall
   reproduction per wall from the saved synthetic grid, and the
   RTAB-Map processing-time summary. Exits 0 (PASS), 1 (FAIL) or 2
   (input error), like the other tools.

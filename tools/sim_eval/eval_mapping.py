@@ -6,12 +6,19 @@ in docs/roadmap.md ("Sim Cam verification pre-registration", fixed
 2026-11-28 before any result was seen; this tool does not loosen
 them):
 
-1. Loop closure: at least one loop closure fires during lap 2, and
-   no misclosure occurs. A misclosure is an event after which the
-   graph-optimized pose error against ground truth is worse than
-   before the event (position or yaw, compared 2 s before the
-   event's Info update against 3 s after it, once the optimization
-   has settled).
+1. Loop closure: at least one loop closure is accepted during
+   lap 2, and no misclosure occurs during lap 2. Acceptance and
+   misclosure use the truth-comparison definition fixed for
+   Issue #145's final verdict (docs/sim-cam-loop-verification.md):
+   an accepted pair is an Info update with loop_closure_id > 0,
+   attributed to the lap of the newer node's time (the update's
+   own stamp; lap 2 starts at the phases' lap2_start), and a pair
+   is a misclosure when the ground-truth poses at the two node
+   times differ by more than 0.5 m in position or 0.6 rad in yaw.
+   A pair whose partner node time is not among the recorded
+   updates, or without a truth sample near either node time, is
+   unjudgeable and does not count either way. Misclosures in
+   lap 1 are recorded but not judged.
 2. Final pose: at the end of the run, the graph-optimized pose
    differs from ground truth by at most 0.15 m and 0.20 rad.
 3. Wall reproduction: in the synthetic occupancy grid, at least
@@ -33,9 +40,10 @@ walls (the definition above, unchanged) plus, for each inner
 object, the footprint perimeter cells on the faces with at
 least 0.35 m of enterable space beyond them (a corner cell
 qualifies through either adjoining face). Loop closures, final
-pose and processing time are still computed with the
-definitions above and recorded, but they do not enter the
-scenario verdict.
+pose and processing time are still computed and recorded, but
+they do not enter the scenario verdict; the recorded misclosure
+count there keeps the before/after-worsening definition (see
+judge_misclosures), unchanged.
 
 Inputs (all produced by the record_* tools and drive_mapping):
 
@@ -67,6 +75,11 @@ MAX_MISCLOSURES = 0
 MAX_FINAL_POS_ERROR = 0.15    # m
 MAX_FINAL_YAW_ERROR = 0.20    # rad
 MIN_WALL_RATE = 0.80
+
+# Truth-comparison misclosure thresholds, fixed for Issue #145's
+# final verdict (docs/sim-cam-loop-verification.md). Do not loosen.
+MAX_PAIR_DISTANCE = 0.5    # m
+MAX_PAIR_YAW_DIFF = 0.6    # rad
 
 # Grid geometry, shared with the simulator maps.
 RESOLUTION = 0.05
@@ -202,6 +215,68 @@ def judge_misclosures(events, optimized, truth,
             "pos_before": pos_before, "yaw_before": yaw_before,
             "pos_after": pos_after, "yaw_after": yaw_after,
             "worsened": pos_after > pos_before or yaw_after > yaw_before,
+        })
+        judged.append(entry)
+    return judged
+
+
+def accepted_pairs(info_rows):
+    """Accepted loop closure pairs: [(t, ref_id, loop_closure_id)].
+
+    One entry per Info update that accepted a loop closure
+    (loop_closure_id > 0). The update's own node is ref_id,
+    created at t; loop_closure_id is the older node it matched.
+    """
+    return [(t, ref_id, loop_id)
+            for (t, ref_id, loop_id) in info_rows if loop_id > 0]
+
+
+def node_times(info_rows):
+    """Node creation times: {ref_id: t} over all Info updates.
+
+    The first update carrying a ref_id is the one that created
+    the node, so the first occurrence wins.
+    """
+    times = {}
+    for (t, ref_id, _loop_id) in info_rows:
+        times.setdefault(ref_id, t)
+    return times
+
+
+def judge_loop_pairs(info_rows, truth, lap2_start):
+    """Judge accepted loop closure pairs against ground truth.
+
+    The truth-comparison definition fixed for Issue #145's final
+    verdict (docs/sim-cam-loop-verification.md): a pair is
+    attributed to the lap of its newer node's time (lap 2 from
+    lap2_start on), and it is a misclosure when the ground-truth
+    poses at the two node times differ by more than
+    MAX_PAIR_DISTANCE in position or MAX_PAIR_YAW_DIFF in yaw.
+    A pair whose partner node time is not among the recorded
+    updates, or without a truth sample near either node time, is
+    unjudgeable and does not count either way.
+    """
+    times = node_times(info_rows)
+    judged = []
+    for (t, ref_id, loop_id) in accepted_pairs(info_rows):
+        partner_t = times.get(loop_id)
+        entry = {"t": t, "ref_id": ref_id, "loop_closure_id": loop_id,
+                 "partner_t": partner_t, "lap2": t >= lap2_start}
+        truth_new = (nearest_pose(truth, t)
+                     if partner_t is not None else None)
+        truth_old = (nearest_pose(truth, partner_t)
+                     if partner_t is not None else None)
+        if truth_new is None or truth_old is None:
+            entry["judgeable"] = False
+            judged.append(entry)
+            continue
+        distance, yaw_diff = pose_error(truth_new, truth_old)
+        entry.update({
+            "judgeable": True,
+            "distance": distance,
+            "yaw_diff": yaw_diff,
+            "misclosure": (distance > MAX_PAIR_DISTANCE
+                           or yaw_diff > MAX_PAIR_YAW_DIFF),
         })
         judged.append(entry)
     return judged
@@ -356,13 +431,16 @@ def judge_mapping(truth, odom, optimized, correction, info_rows,
     t_end = phases["run_end"]
     lap2_start = phases["lap2_start"]
 
-    events = closure_events(info_rows)
-    lap2_events = [t for t in events if lap2_start <= t <= t_end]
-    misclosures = judge_misclosures(events, optimized, truth)
-    misclosure_count = sum(
-        1 for entry in misclosures
-        if entry.get("judgeable") and entry["worsened"])
-    unjudgeable = sum(1 for entry in misclosures if not entry.get("judgeable"))
+    pairs = judge_loop_pairs(info_rows, truth, lap2_start)
+    lap2_pairs = [entry for entry in pairs if entry["lap2"]]
+    lap2_misclosure_count = sum(
+        1 for entry in lap2_pairs
+        if entry.get("judgeable") and entry["misclosure"])
+    lap1_misclosure_count = sum(
+        1 for entry in pairs
+        if entry.get("judgeable") and entry["misclosure"]
+        and not entry["lap2"])
+    unjudgeable = sum(1 for entry in pairs if not entry.get("judgeable"))
 
     final = final_pose_records(truth, odom, optimized, correction,
                                 t_end)
@@ -371,8 +449,8 @@ def judge_mapping(truth, odom, optimized, correction, info_rows,
     processing = processing_time_summary(stats_list)
 
     checks = {
-        "lap2_loop_closures": len(lap2_events) >= MIN_LAP2_CLOSURES,
-        "no_misclosures": misclosure_count <= MAX_MISCLOSURES,
+        "lap2_loop_closures": len(lap2_pairs) >= MIN_LAP2_CLOSURES,
+        "no_misclosures": lap2_misclosure_count <= MAX_MISCLOSURES,
         "final_pose": (
             final.get("optimized_pos_error", math.inf) <= MAX_FINAL_POS_ERROR
             and final.get("optimized_yaw_error", math.inf) <= MAX_FINAL_YAW_ERROR),
@@ -383,12 +461,13 @@ def judge_mapping(truth, odom, optimized, correction, info_rows,
         "checks": checks,
         "overall_pass": all(checks.values()),
         "loop_closures": {
-            "total": len(events),
-            "lap2": len(lap2_events),
-            "lap2_times": lap2_events,
-            "misclosures": misclosure_count,
+            "total": len(pairs),
+            "lap2": len(lap2_pairs),
+            "lap2_times": [entry["t"] for entry in lap2_pairs],
+            "misclosures": lap2_misclosure_count,
+            "misclosures_lap1": lap1_misclosure_count,
             "unjudgeable": unjudgeable,
-            "events": misclosures,
+            "events": pairs,
         },
         "final_pose": final,
         "wall_reproduction": walls,
@@ -728,6 +807,7 @@ def main(argv=None):
     closures = result["loop_closures"]
     print(f"loop closures: total={closures['total']} "
           f"lap2={closures['lap2']} misclosures={closures['misclosures']} "
+          f"misclosures_lap1={closures['misclosures_lap1']} "
           f"unjudgeable={closures['unjudgeable']}")
     final = result["final_pose"]
     if "optimized_pos_error" in final:
