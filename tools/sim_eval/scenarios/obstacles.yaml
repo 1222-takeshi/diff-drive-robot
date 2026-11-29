@@ -1,0 +1,64 @@
+# Sim Cam 追加シナリオA「障害物の多い環境」の定義（正本）。
+# 登録文書：docs/sim-cam-extra-scenarios.md（Issue #182、2026-11-29 に
+# 結果を見る前に固定）。座標はすべて map フレーム（部屋中心が原点、
+# 単位は m、yaw は rad）。Unity 側のシーン生成は本ファイルと同値の
+# 定義を持ち、EditMode テストで一致を固定する。
+scenario: obstacles
+
+# 部屋は既存の登録検証と同じ（内寸 4 m x 4 m、壁は外側へ 0.05 m）。
+room:
+  inner_width: 4.0
+  inner_depth: 4.0
+  wall_thickness: 0.05
+  wall_height: 1.0
+
+# 障害物はすべて直方体（axis-aligned）。center は [x, y]、size は
+# [x 方向, y 方向] のフットプリント、height は高さ。
+# 高さ 0.40 m は、超音波の取り付け条件（docs/sim-cam-sonar-mounting.md）
+# で正面検出が難しくなる低さ（前方 0.5 m で約 0.13 m）を十分に
+# 上回る値として選んだ。
+objects:
+  - name: A1
+    kind: box
+    center: [0.55, -0.55]
+    size: [0.40, 0.40]
+    height: 0.40
+  - name: A2
+    kind: box
+    center: [-0.55, 0.55]
+    size: [0.40, 0.40]
+    height: 0.40
+  - name: A3
+    kind: box
+    center: [1.60, 0.10]
+    size: [0.30, 0.30]
+    height: 0.40
+  - name: A4
+    kind: box
+    center: [-1.60, -0.15]
+    size: [0.30, 0.30]
+    height: 0.40
+  - name: A5
+    kind: box
+    center: [0.10, 1.60]
+    size: [0.30, 0.30]
+    height: 0.40
+
+# 地図化走行は既存の登録走行（drive_mapping.py の既定：360 度旋回＋
+# ±1.2 m の正方形周回 2 周＋整列）をそのまま使う。障害物はすべて
+# 周回ラインから 0.25 m 以上離してある。
+mapping_route: default
+
+arrival:
+  # 到達ゴールは既存の登録検証と同じ G1・G2・G3 を各 3 回（計 9 回）。
+  goals: [G1, G2, G3]
+  repeats: 3
+  # 制約確認試行（採点対象外）：G3 の後に 1 回だけ送る。直線区間が
+  # A1 を横切るため、地図に A1 が入っていれば blocked のまま
+  # timeout になることが期待結果。到達判定はしないため yaw は任意。
+  constraint_goal:
+    name: C1
+    x: 1.28
+    y: -0.24
+    yaw: 0.0
+    after: G3
