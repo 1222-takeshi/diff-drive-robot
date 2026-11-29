@@ -15,6 +15,15 @@ are not loosened after seeing results):
   during the trial (laser_frame sits 0.05 m behind the vehicle
   front, so this corresponds to the front reaching a wall).
 
+A trial's duration is measured on the /scan header stamps (the last
+stamp before the goal is sent and the last one when the result arrives
+or the wait ends). The scan stream uses the simulator's fixed-step
+clock and is processed during the startup waits. The node clock is
+recorded as a cross-check only. With use_sim_time it reads 0 until
+the first /clock message has been processed. Untrustworthy timing
+makes a trial measurement-invalid, so the run reports OVERALL: INVALID
+and calls for a re-run.
+
 Per trial the tool records the action result, the duration, the path
 length, the final pose error, the /scan minimum and the number of TF
 lookup failures. The judgement core (goal table, pose errors, contact
@@ -42,7 +51,8 @@ sim.launch.py and ddr_navigation nav2_sim.launch.py running):
 
 The results are written as JSON plus a plain-text summary; the
 summary is also printed. The exit code is 0 on overall PASS, 1 on
-overall FAIL, 2 on a usage or environment error.
+overall FAIL, and 2 on a usage or environment error or when a
+measurement-invalid trial leaves the run without a verdict.
 """
 
 from __future__ import annotations
@@ -61,6 +71,11 @@ YAW_TOLERANCE_RAD = 0.20
 CONTACT_RANGE_M = 0.05
 DEFAULT_REPEATS = 3
 DEFAULT_MIN_SUCCESSES = 8
+
+# Slack for the timing consistency check in resolve_trial_timing:
+# the scan stamp duration and the node-clock duration must agree
+# within this much for a measured duration to be trusted.
+TIMING_SLACK_S = 5.0
 
 STATUS_SUCCEEDED = "SUCCEEDED"
 
@@ -116,6 +131,78 @@ def contact_seen(min_scan_m):
 
 
 @dataclass
+class TrialTiming:
+    """How one trial's duration was obtained (ROS-free).
+
+    `duration_s` is the measured sim-time duration, or None when
+    the measurement is invalid. `invalid_reason` is None for a
+    trustworthy measurement; otherwise it says why the trial is
+    measurement-invalid instead of failed. `notes` are record
+    notes that do not change the verdict (for example that the
+    node clock could not be used as the time base).
+    """
+
+    duration_s: Optional[float]
+    source: str
+    invalid_reason: Optional[str] = None
+    notes: list = field(default_factory=list)
+    start_stamp_s: Optional[float] = None
+    end_stamp_s: Optional[float] = None
+    clock_start_s: Optional[float] = None
+    clock_end_s: Optional[float] = None
+
+    def to_dict(self):
+        return {
+            "duration_source": self.source,
+            "start_stamp_s": self.start_stamp_s,
+            "end_stamp_s": self.end_stamp_s,
+            "clock_start_s": self.clock_start_s,
+            "clock_end_s": self.clock_end_s,
+        }
+
+
+def resolve_trial_timing(start_stamp_s, end_stamp_s,
+                         clock_start_s, clock_end_s):
+    """Measure elapsed sim time from scan stamps with a clock cross-check."""
+    notes = []
+    clock_duration = None
+    if clock_start_s is not None and clock_start_s <= 0.0:
+        notes.append(
+            "node sim clock had not received /clock at the trial "
+            "start (read 0); it is not used as the time base")
+    elif (clock_start_s is not None and clock_end_s is not None):
+        clock_duration = clock_end_s - clock_start_s
+
+    def invalid(reason):
+        return TrialTiming(
+            duration_s=None, source="none", invalid_reason=reason,
+            notes=notes, start_stamp_s=start_stamp_s,
+            end_stamp_s=end_stamp_s, clock_start_s=clock_start_s,
+            clock_end_s=clock_end_s)
+
+    if start_stamp_s is None or end_stamp_s is None:
+        return invalid(
+            "scan stamps for the trial start or end are "
+            "unavailable, so no sim-time duration can be tied to "
+            "the goal")
+    duration = end_stamp_s - start_stamp_s
+    if duration < 0.0:
+        return invalid(
+            f"scan stamps run backwards over the trial "
+            f"({start_stamp_s:.2f} s to {end_stamp_s:.2f} s)")
+    if (clock_duration is not None
+            and abs(clock_duration - duration) > TIMING_SLACK_S):
+        return invalid(
+            f"the node clock ({clock_duration:.2f} s) and the "
+            f"scan stamps ({duration:.2f} s) disagree "
+            "on the trial duration")
+    return TrialTiming(
+        duration_s=duration, source="scan stamps", notes=notes,
+        start_stamp_s=start_stamp_s, end_stamp_s=end_stamp_s,
+        clock_start_s=clock_start_s, clock_end_s=clock_end_s)
+
+
+@dataclass
 class TrialResult:
     goal: Goal
     status: str
@@ -133,6 +220,8 @@ class TrialResult:
     success: bool = False
     reasons: list = field(default_factory=list)
     index: int = 0
+    valid: bool = True
+    timing: Optional[dict] = None
 
     def to_dict(self):
         return {
@@ -153,6 +242,8 @@ class TrialResult:
             "errors": list(self.errors),
             "success": self.success,
             "reasons": list(self.reasons),
+            "valid": self.valid,
+            "timing": self.timing,
         }
 
 
@@ -165,25 +256,40 @@ def _pose_dict(pose):
 
 def judge_trial(goal, status, duration_s, final_pose, min_scan_m,
                 path_length_m=0.0, start_pose=None, tf_errors=0,
-                reset=None, errors=(), timeout_s=GOAL_TIMEOUT_S):
+                reset=None, errors=(), timeout_s=GOAL_TIMEOUT_S, *,
+                timing_invalid=None, timing=None):
     """Judge one trial's raw measurements against the criteria.
 
     Only the fixed criteria decide success: the action result, the
     time limit, the final pose tolerances and the wall contact.
     `errors` are recorded notes (for example TF anomalies); they are
     kept in the record but do not change the verdict by themselves.
+    A non-None `timing_invalid` records an invalid measurement and
+    skips the criteria.
     """
+    pos_error_m = yaw_error_rad = None
+    if final_pose is not None:
+        pos_error_m, yaw_error_rad = pose_error(goal, final_pose)
+    contact = contact_seen(min_scan_m)
+    if timing_invalid is not None:
+        return TrialResult(
+            goal=goal, status=status, duration_s=duration_s,
+            path_length_m=path_length_m, start_pose=start_pose,
+            final_pose=final_pose, pos_error_m=pos_error_m,
+            yaw_error_rad=yaw_error_rad, min_scan_m=min_scan_m,
+            contact=contact, tf_errors=tf_errors, reset=reset,
+            errors=list(errors), success=False,
+            reasons=[f"measurement invalid: {timing_invalid}"],
+            valid=False, timing=timing)
     reasons = []
     if status != STATUS_SUCCEEDED:
         reasons.append(f"Nav2 result is {status}, not SUCCEEDED")
     if duration_s is None or duration_s > timeout_s:
         reasons.append(
             f"duration {duration_s} s exceeds the {timeout_s:.0f} s limit")
-    pos_error_m = yaw_error_rad = None
     if final_pose is None:
         reasons.append("final pose unavailable (map -> base_link TF)")
     else:
-        pos_error_m, yaw_error_rad = pose_error(goal, final_pose)
         if pos_error_m > POS_TOLERANCE_M:
             reasons.append(
                 f"position error {pos_error_m:.3f} m exceeds "
@@ -192,7 +298,6 @@ def judge_trial(goal, status, duration_s, final_pose, min_scan_m,
             reasons.append(
                 f"yaw error {yaw_error_rad:.3f} rad exceeds "
                 f"{YAW_TOLERANCE_RAD:.2f} rad")
-    contact = contact_seen(min_scan_m)
     if contact:
         reasons.append(
             f"wall contact: /scan minimum {min_scan_m:.3f} m is below "
@@ -203,7 +308,8 @@ def judge_trial(goal, status, duration_s, final_pose, min_scan_m,
         final_pose=final_pose, pos_error_m=pos_error_m,
         yaw_error_rad=yaw_error_rad, min_scan_m=min_scan_m,
         contact=contact, tf_errors=tf_errors, reset=reset,
-        errors=list(errors), success=not reasons, reasons=reasons)
+        errors=list(errors), success=not reasons, reasons=reasons,
+        timing=timing)
 
 
 @dataclass
@@ -214,13 +320,18 @@ class RunJudgement:
     contacts: int
     min_successes: int
     reasons: list = field(default_factory=list)
+    invalid: int = 0
 
 
 def judge_run(trials, min_successes=DEFAULT_MIN_SUCCESSES):
     """Judge the whole run: enough successes and no wall contact."""
     successes = sum(1 for t in trials if t.success)
     contacts = sum(1 for t in trials if t.contact)
+    invalid = sum(1 for t in trials if not t.valid)
     reasons = []
+    if invalid:
+        reasons.append(
+            f"{invalid} trial(s) measurement-invalid; re-run the verification")
     if successes < min_successes:
         reasons.append(
             f"successes {successes} below the required {min_successes}")
@@ -228,7 +339,8 @@ def judge_run(trials, min_successes=DEFAULT_MIN_SUCCESSES):
         reasons.append(f"wall contact in {contacts} trial(s)")
     return RunJudgement(ok=not reasons, successes=successes,
                         trials=len(trials), contacts=contacts,
-                        min_successes=min_successes, reasons=reasons)
+                        min_successes=min_successes, reasons=reasons,
+                        invalid=invalid)
 
 
 def build_payload(trials, judgement, setup=None, run_errors=()):
@@ -249,6 +361,7 @@ def build_payload(trials, judgement, setup=None, run_errors=()):
             "successes": judgement.successes,
             "trials": judgement.trials,
             "contacts": judgement.contacts,
+            "invalid": judgement.invalid,
             "min_successes": judgement.min_successes,
             "reasons": reasons,
         },
@@ -269,7 +382,10 @@ def _fmt(value, digits=3):
 
 
 def _summary_row(trial):
-    verdict = "PASS" if trial["success"] else "FAIL"
+    if not trial.get("valid", True):
+        verdict = "INVALID"
+    else:
+        verdict = "PASS" if trial["success"] else "FAIL"
     return (
         f"{trial['index']:>2} {trial['goal']['name']:<4} "
         f"{trial['status']:<10} {_fmt(trial['duration_s'], 2):>7} "
@@ -299,7 +415,10 @@ def format_summary(payload):
     ]
     lines.extend(_summary_row(t) for t in payload["trials"])
     lines.append("")
-    lines.append(f"OVERALL: {'PASS' if overall['ok'] else 'FAIL'}")
+    if overall.get("invalid"):
+        lines.append("OVERALL: INVALID")
+    else:
+        lines.append(f"OVERALL: {'PASS' if overall['ok'] else 'FAIL'}")
     for reason in overall["reasons"]:
         lines.append(f"  - {reason}")
     return "\n".join(lines) + "\n"
@@ -405,6 +524,7 @@ def main(argv=None):
             self.tf_buffer = tf2_ros.Buffer()
             self.tf_listener = tf2_ros.TransformListener(
                 self.tf_buffer, self)
+            self._last_scan_stamp_s = None
             self.create_subscription(
                 LaserScan, "/scan", self._on_scan,
                 qos_profile_sensor_data)
@@ -428,6 +548,8 @@ def main(argv=None):
 
         # -- sensor and TF helpers -------------------------------------
         def _on_scan(self, msg):
+            stamp = msg.header.stamp
+            self._last_scan_stamp_s = stamp.sec + stamp.nanosec / 1e9
             valid = [r for r in msg.ranges
                      if msg.range_min <= r <= msg.range_max]
             if valid:
@@ -613,7 +735,8 @@ def main(argv=None):
                 goal_msg.pose = pose
 
                 wall0 = time.monotonic()
-                sim0 = self.get_clock().now()
+                start_stamp = self._last_scan_stamp_s
+                clock_start = self.get_clock().now().nanoseconds / 1e9
                 send_future = self.client.send_goal_async(goal_msg)
                 while (not send_future.done()
                        and time.monotonic() - wall0 < 30.0):
@@ -621,18 +744,28 @@ def main(argv=None):
                     self._track_path()
                 handle = send_future.result() if send_future.done() else None
                 if handle is None or not handle.accepted:
-                    duration = time.monotonic() - wall0
+                    end_stamp = self._last_scan_stamp_s
+                    clock_end = self.get_clock().now().nanoseconds / 1e9
+                    timing = resolve_trial_timing(
+                        start_stamp, end_stamp, clock_start, clock_end)
+                    errors.extend(timing.notes)
                     return judge_trial(
-                        goal, "REJECTED", duration, self.pose(),
+                        goal, "REJECTED", timing.duration_s, self.pose(),
                         self.scan_min, path_length_m=self.path_length,
                         start_pose=start_pose, tf_errors=self.tf_errors,
-                        errors=errors, timeout_s=timeout_s)
+                        errors=errors, timeout_s=timeout_s,
+                        timing_invalid=timing.invalid_reason,
+                        timing=timing.to_dict())
                 result_future = handle.get_result_async()
                 while (not result_future.done()
                        and time.monotonic() - wall0 < timeout_s):
                     rclpy.spin_once(self, timeout_sec=0.05)
                     self._track_path()
-                wall_elapsed = time.monotonic() - wall0
+                end_stamp = self._last_scan_stamp_s
+                clock_end = self.get_clock().now().nanoseconds / 1e9
+                timing = resolve_trial_timing(
+                    start_stamp, end_stamp, clock_start, clock_end)
+                errors.extend(timing.notes)
                 if result_future.done():
                     code = result_future.result().status
                     status = {
@@ -647,9 +780,9 @@ def main(argv=None):
                     while (not cancel_future.done()
                            and time.monotonic() < end):
                         rclpy.spin_once(self, timeout_sec=0.05)
-                sim_elapsed = (self.get_clock().now()
-                               - sim0).nanoseconds / 1e9
-                duration = sim_elapsed if sim_elapsed > 0 else wall_elapsed
+                duration = timing.duration_s
+                if duration is not None:
+                    duration = round(duration, 2)
                 # Settle, then read the final pose (retry briefly).
                 self.spin_for(2.0)
                 final_pose = None
@@ -659,10 +792,12 @@ def main(argv=None):
                         break
                     self.spin_for(0.25)
                 return judge_trial(
-                    goal, status, round(duration, 2), final_pose,
+                    goal, status, duration, final_pose,
                     self.scan_min, path_length_m=round(self.path_length, 3),
                     start_pose=start_pose, tf_errors=self.tf_errors,
-                    errors=errors, timeout_s=timeout_s)
+                    errors=errors, timeout_s=timeout_s,
+                    timing_invalid=timing.invalid_reason,
+                    timing=timing.to_dict())
             finally:
                 self._tracking = False
 
@@ -730,7 +865,11 @@ def main(argv=None):
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
-    return 0 if payload["overall"]["ok"] else 1
+    if payload["overall"]["ok"]:
+        return 0
+    if payload["overall"]["invalid"]:
+        return 2
+    return 1
 
 
 if __name__ == "__main__":
