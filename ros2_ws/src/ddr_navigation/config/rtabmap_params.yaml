@@ -1,0 +1,77 @@
+# RTAB-Map parameters for the real robot (MN6/MN7). Real-robot
+# counterpart of rtabmap_params_sim.yaml.
+#
+# Configuration: monocular Raspberry Pi Camera plus external fused
+# odometry (wheel + IMU). RTAB-Map's own visual odometry is not
+# used; the node takes odometry from the /odom topic (base_driver)
+# and runs loop closure detection and graph optimization on top of
+# it. Odometry is therefore read from the topic, not from TF
+# (odom_frame_id stays empty, which is how rtabmap_ros selects the
+# topic input).
+#
+# Values marked "provisional" are not yet backed by real-robot
+# measurements (see docs/real-robot-navigation-foundation.md).
+#
+# The camera frame ("camera_frame", the optical frame) is defined in
+# the URDF (ddr_description) and published by robot_state_publisher.
+# RTAB-Map looks it up through TF.
+#
+# The top-level key is the node's fully qualified name (namespace
+# "rtabmap" + name "rtabmap", as declared in rtabmap.launch.py);
+# a shorter key would not match and the parameters would silently
+# stay at the node's defaults.
+/rtabmap/rtabmap:
+  ros__parameters:
+    use_sim_time: false
+
+    # Frames and inputs
+    frame_id: base_link
+    map_frame_id: map
+    odom_frame_id: ""
+    subscribe_depth: false
+    subscribe_rgb: true
+    subscribe_rgbd: false
+    subscribe_stereo: false
+    subscribe_scan: false
+    subscribe_scan_cloud: false
+    subscribe_odom_info: false
+    approx_sync: true
+    topic_queue_size: 10
+    sync_queue_size: 10
+    # Provisional: 1 (RELIABLE), carried over from sim. These must
+    # match the QoS of the real camera and odometry publishers;
+    # verify at the MN6 bring-up. If a publisher is BEST_EFFORT, the
+    # corresponding value must be set to 2 or nothing arrives.
+    qos_image: 1
+    qos_camera_info: 1
+    qos_odom: 1
+    wait_for_transform: 0.2
+    publish_tf: true
+    # Provisional default. On the real robot pass a persistent
+    # absolute path through the database_path launch argument so the
+    # map survives restarts (the launch argument overrides this).
+    database_path: /tmp/rtabmap.db
+
+    # RTAB-Map core parameters. Values are strings, as the node
+    # expects RTAB-Map's own parameter format. Only the parameters
+    # this configuration deliberately chooses are listed; everything
+    # else keeps RTAB-Map's defaults.
+    #
+    # Keyframe rate for the mapping front-end: 1 Hz. Value carried
+    # over from the sim configuration; the processing load on the
+    # real computer is to be confirmed at MN6 (the sim acceptance
+    # measurements were taken on the host, not on the robot
+    # computer).
+    Rtabmap/DetectionRate: "1"
+    # Upper bound on features extracted per keyframe, keeping the
+    # per-node cost bounded. Value carried over from the sim
+    # configuration; the processing load on the real computer is to
+    # be confirmed at MN6 (sim measurements were taken on the host).
+    Kp/MaxFeatures: "400"
+    # Loop closure verification for a depth-less camera: without
+    # depth, accepted hypotheses are verified with epipolar
+    # geometry instead of 3D correspondences. Value carried over
+    # from the sim configuration; the processing load on the real
+    # computer is to be confirmed at MN6 (sim measurements were
+    # taken on the host).
+    VhEp/Enabled: "true"

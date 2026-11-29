@@ -1,0 +1,92 @@
+# Synthetic occupancy grid parameters for the real robot (MN6/MN7).
+# Real-robot counterpart of synthetic_grid_params_sim.yaml.
+#
+# The node (ddr_navigation/synthetic_grid_node) composes an
+# occupancy grid from RTAB-Map's assembled point cloud, the
+# ultrasonic range topics and the robot's corrected trajectory.
+#
+# Values marked "provisional" are not yet backed by real-robot
+# measurements (see docs/real-robot-navigation-foundation.md).
+#
+# The top-level key is the node's fully qualified name; a shorter
+# key would not match and the parameters would silently stay at the
+# node's defaults.
+/synthetic_grid:
+  ros__parameters:
+    use_sim_time: false
+
+    # Inputs and output
+    cloud_topic: /rtabmap/cloud_map
+    grid_topic: /synthetic_grid
+    sonar_topics: [/sonar/front, /sonar/front_left, /sonar/front_right]
+    # Mounting offsets in base_link, parallel to sonar_topics:
+    # (x forward, y left, yaw, upward tilt). These are the mounting
+    # design values of docs/sim-cam-sonar-mounting.md: front
+    # +0.10 m, sides +/-0.05 m, side yaw +/-45 degrees, all three
+    # tilted 7 degrees upward (height does not enter the 2D
+    # composition; measured slant ranges are projected by
+    # cos(tilt)). Provisional until the real bracket placement is
+    # measured (MN1-MN5 measurement reflection).
+    sonar_offset_x: [0.10, 0.10, 0.10]
+    sonar_offset_y: [0.0, 0.05, -0.05]
+    sonar_offset_yaw: [0.0, 0.7853981633974483, -0.7853981633974483]
+    sonar_offset_tilt: [0.12217304763960307, 0.12217304763960307,
+                        0.12217304763960307]
+
+    # Occupied (hit) votes weigh this much against free votes in
+    # the composition. A beam endpoint is a positive detection of
+    # a surface, while a traversed cell only says this one beam
+    # saw no earlier echo, so hits weigh more than passes -- the
+    # same asymmetry as log-odds occupancy mapping (OctoMap's hit
+    # update outweighs its miss update). Without it, wall cells
+    # that a few beams ended on lose to the free votes of beams
+    # that crossed them with endpoints placed past the wall by
+    # pose error (Issue #157). The trajectory carve still
+    # overrules a spurious hit because it accumulates at timer
+    # rate while the robot crosses the cell.
+    sonar_hit_weight: 2.0
+
+    # Boundary-aware voting tolerance [m] in the composition: a
+    # hit endpoint this close to its cell's far edge along the
+    # beam also votes for the cell beyond the edge. Cell
+    # coordinates line up with the room geometry, so the wall
+    # faces sit exactly on cell boundaries and an endpoint on a
+    # face is quantized to one side or the other by
+    # sub-centimetre placement differences; for the south and
+    # west walls the face cell is systematically the one the
+    # endpoint does not fall into (Issue #166). 0.010 m is the
+    # value the prior offline analysis evaluated (south 0.988 in
+    # that reconstruction), and in the run-5 reconstruction it
+    # lifts all four walls above 0.90. Larger values extend most
+    # endpoints, not just the ones whose cell assignment is
+    # ambiguous at the centimetre scale, and grow the side
+    # effect: occupancy at any reflecting surface can fatten by
+    # up to one cell in the beam direction.
+    # This value was validated against the sim room, whose walls
+    # align with cell boundaries. Real walls generally do not, so
+    # its effect on the real robot is to be re-examined at MN6.
+    sonar_boundary_tolerance: 0.01
+
+    # Grid geometry. Provisional: copied from the sim room
+    # (4 m x 4 m). It must be resized to cover the real environment
+    # at the MN6 session, before mapping.
+    resolution: 0.05
+    grid_width: 100
+    grid_height: 100
+    origin_x: -2.5
+    origin_y: -2.5
+
+    # Cloud projection height band [m]: keeps floor points out
+    # while retaining wall and furniture points.
+    cloud_z_min: 0.03
+    cloud_z_max: 1.0
+
+    # Free-space carving around the robot's map-frame positions.
+    trajectory_radius: 0.12
+    trajectory_period_sec: 0.2
+
+    # Publication and map file saving (map_server PGM + YAML).
+    publish_period_sec: 1.0
+    save_period_sec: 5.0
+    output_dir: /tmp/synthetic_grid
+    map_name: synthetic_grid

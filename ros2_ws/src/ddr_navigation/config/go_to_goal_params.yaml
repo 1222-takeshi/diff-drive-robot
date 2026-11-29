@@ -1,0 +1,73 @@
+# Lightweight go-to-goal parameters for the real robot (MN6/MN7).
+# Real-robot counterpart of go_to_goal_params_sim.yaml.
+#
+# The node (ddr_navigation/go_to_goal_node) drives to one goal
+# pose at a time on the synthetic grid with an ultrasonic
+# emergency stop. Design: docs/sim-cam-go-to-goal.md.
+#
+# WARNING: the emergency stop acts only on received ranges. With no
+# sonar publisher running, the node still drives. Confirm all three
+# sonar topics before sending a goal.
+#
+# Values marked "provisional" are not yet backed by real-robot
+# measurements (see docs/real-robot-navigation-foundation.md).
+#
+# The top-level key is the node's fully qualified name; a shorter
+# key would not match and the parameters would silently stay at
+# the node's defaults.
+/go_to_goal:
+  ros__parameters:
+    use_sim_time: false
+
+    # Topics
+    grid_topic: /synthetic_grid
+    goal_topic: /go_to_goal/goal
+    status_topic: /go_to_goal/status
+    cmd_vel_topic: /cmd_vel
+    sonar_topics: [/sonar/front, /sonar/front_left, /sonar/front_right]
+
+    # Control loop period [s] (10 Hz).
+    control_period_sec: 0.1
+
+    # Occupancy threshold: cells at or above this value block the
+    # straight segment to the goal. The synthetic grid only emits
+    # 0 (free), 100 (occupied) and -1 (unknown); unknown and free
+    # are traversable.
+    occupied_threshold: 50
+
+    # Speed limits [m/s], [rad/s] and proportional gains.
+    # max_linear_speed is provisional: the firmware caps wheel speed
+    # at 50 RPM (about 0.18 m/s at the current wheel radius), so the
+    # effective limit is lower than this value. The real limit is
+    # set after the MN3/MN5 measurements and at MN7 planning.
+    max_linear_speed: 0.20
+    max_angular_speed: 1.0
+    linear_gain: 1.0
+    angular_gain: 2.0
+
+    # Rotate in place until the heading error to the goal is at
+    # most this [rad], then drive.
+    align_threshold_rad: 0.20
+
+    # Controller stop tolerances [m], [rad]. These are controller
+    # parameters carried over from sim. The real robot's arrival
+    # criteria are NOT defined here; they are registered separately
+    # at MN7 planning.
+    goal_xy_tolerance: 0.10
+    goal_yaw_tolerance: 0.15
+
+    # Stop (BLOCKED) when an occupied cell sits on the straight
+    # segment to the goal within this distance [m].
+    blocked_lookahead_m: 1.0
+
+    # Ultrasonic emergency stop [m]: stop below the stop distance,
+    # resume only above the resume distance (hysteresis).
+    # Provisional: assumes HC-SR04-class sensors as in sim; confirm
+    # against the real sensors at MN6/MN7.
+    sonar_stop_distance_m: 0.20
+    sonar_resume_distance_m: 0.30
+
+    # Per-goal timeout [s]. A controller parameter mirroring the sim
+    # trial limit; it is not a registered criterion for the real
+    # robot. Runs on the node clock.
+    goal_timeout_sec: 120.0
