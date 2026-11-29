@@ -36,6 +36,31 @@ def yaw_from_quaternion(x, y, z, w):
     return math.atan2(siny_cosp, cosy_cosp)
 
 
+def _planar_pose(transform):
+    """(x, y, yaw) of a geometry_msgs Transform."""
+    t = transform.translation
+    q = transform.rotation
+    return (t.x, t.y, yaw_from_quaternion(q.x, q.y, q.z, q.w))
+
+
+def compose_planar_pose(outer, inner):
+    """Compose two planar (x, y, yaw) poses: outer ∘ inner.
+
+    The result is the inner pose expressed through the outer
+    transform, with the yaw wrapped to [-pi, pi]. Used to combine
+    the map -> odom correction with the odom -> base_link odometry
+    from their own newest samples (see _robot_pose).
+    """
+    ox, oy, oyaw = outer
+    ix, iy, iyaw = inner
+    c = math.cos(oyaw)
+    s = math.sin(oyaw)
+    yaw = oyaw + iyaw
+    return (ox + c * ix - s * iy,
+            oy + s * ix + c * iy,
+            math.atan2(math.sin(yaw), math.cos(yaw)))
+
+
 def min_finite_range(ranges):
     """Smallest finite range, or None.
 
@@ -179,16 +204,30 @@ def main(argv=None):
             return self.get_clock().now().nanoseconds / 1e9
 
         def _robot_pose(self):
-            """Latest map -> base_link pose as (x, y, yaw), or None."""
+            """Latest map -> base_link pose as (x, y, yaw), or None.
+
+            The two legs are looked up independently, each at its
+            own latest stamp, and composed. A single chained lookup
+            is evaluated at the latest common time of both legs,
+            which the map -> odom leg bounds: that correction is
+            only republished at RTAB-Map's processing rate, so the
+            composed pose lagged the odometry by up to about a
+            second and final_align overshot the goal yaw when it
+            had to rotate (issue #214). The correction changes
+            slowly (it is the identity in appearance-only mode), so
+            composing each leg's newest value keeps the odometry
+            leg at full freshness without giving up the correction.
+            """
             try:
-                transform = self._tf_buffer.lookup_transform(
-                    "map", "base_link", rclpy.time.Time())
+                correction = self._tf_buffer.lookup_transform(
+                    "map", "odom", rclpy.time.Time())
+                odometry = self._tf_buffer.lookup_transform(
+                    "odom", "base_link", rclpy.time.Time())
             except TransformException:
                 return None
-            t = transform.transform.translation
-            q = transform.transform.rotation
-            return (t.x, t.y,
-                    yaw_from_quaternion(q.x, q.y, q.z, q.w))
+            return compose_planar_pose(
+                _planar_pose(correction.transform),
+                _planar_pose(odometry.transform))
 
         def _on_grid(self, msg):
             info = msg.info
