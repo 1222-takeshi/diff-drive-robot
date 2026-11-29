@@ -99,6 +99,8 @@ def main(argv=None):
                     "max_linear_speed").value,
                 max_angular_speed=self.get_parameter(
                     "max_angular_speed").value,
+                final_align_max_angular_speed=self.get_parameter(
+                    "final_align_max_angular_speed").value,
                 linear_gain=self.get_parameter("linear_gain").value,
                 angular_gain=self.get_parameter(
                     "angular_gain").value,
@@ -179,6 +181,8 @@ def main(argv=None):
                                    defaults.max_linear_speed)
             self.declare_parameter("max_angular_speed",
                                    defaults.max_angular_speed)
+            self.declare_parameter("final_align_max_angular_speed",
+                                   defaults.final_align_max_angular_speed)
             self.declare_parameter("linear_gain",
                                    defaults.linear_gain)
             self.declare_parameter("angular_gain",

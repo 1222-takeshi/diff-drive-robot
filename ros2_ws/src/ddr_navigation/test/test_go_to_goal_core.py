@@ -394,5 +394,110 @@ class TestControllerEstopRecovery(unittest.TestCase):
         self.assertGreaterEqual(min_wall_gap, wall_x - (-0.929))
 
 
+class TestFinalAlignOvershoot(unittest.TestCase):
+    """Issue #218: final_align must not overshoot the goal yaw
+    when the pose and the command path are delayed.
+
+    In scenario B (issue #188) every failing arrival was a
+    final_align trial stopping 0.21-0.37 rad past the goal yaw.
+    The overshoot is the turning speed times the loop's total
+    effective latency (stale pose, control period, the base
+    driver's 5 Hz command forwarding), and there is no coasting
+    after the stop: the simulator's motor model time constant
+    is 0 and the recorded yaw did not move after DONE. The
+    plant below reproduces that loop with pure delays; with the
+    general 1.0 rad/s cap the same setup stops about 0.35 rad
+    past the goal, matching the recorded runs.
+    """
+
+    def run_final_align(self, yaw_error0, pose_delay,
+                        command_delay, **overrides):
+        """Closed loop: controller ticking at 10 Hz on a pose
+        delayed by pose_delay, commands taking effect
+        command_delay later, plant integrating at 100 Hz with
+        instant response. The robot starts at the goal position
+        with its yaw off by yaw_error0. Returns (final signed
+        yaw error, peak |angular command|, final state).
+        """
+        controller = make_controller(**overrides)
+        controller.set_goal(0.0, 0.0, 0.0, 0.0)
+        dt = 0.01
+        true_yaw = -yaw_error0
+        yaw_history = [(0.0, true_yaw)]
+        command_queue = []  # (apply time, angular)
+        active_angular = 0.0
+        peak_angular = 0.0
+        state = None
+        done_at = None
+        next_tick = 0.0
+        for step in range(3000):
+            t = step * dt
+            while command_queue and command_queue[0][0] <= t:
+                active_angular = command_queue.pop(0)[1]
+            true_yaw = gg.wrap_angle(true_yaw + active_angular * dt)
+            yaw_history.append((t, true_yaw))
+            if t >= next_tick - 1e-9:
+                next_tick += 0.1
+                delayed_yaw = yaw_history[0][1]
+                for stamp, yaw in yaw_history:
+                    if stamp <= t - pose_delay:
+                        delayed_yaw = yaw
+                    else:
+                        break
+                _, angular, state = controller.update(
+                    (0.0, 0.0, delayed_yaw), None, None, t)
+                peak_angular = max(peak_angular, abs(angular))
+                command_queue.append((t + command_delay, angular))
+                if state == gg.STATE_DONE and done_at is None:
+                    done_at = t
+            if done_at is not None and \
+                    t > done_at + command_delay + 0.5:
+                break
+        return (gg.wrap_angle(0.0 - true_yaw), peak_angular, state)
+
+    def test_small_correction_does_not_overshoot(self):
+        # The recorded failures included a 0.21 rad correction
+        # overshooting by 0.22 rad: the overshoot does not
+        # shrink with the correction, it is set by speed x
+        # latency.
+        err, _, state = self.run_final_align(0.21, 0.45, 0.25)
+        self.assertEqual(state, gg.STATE_DONE)
+        self.assertLessEqual(abs(err), 0.15)
+
+    def test_recorded_failures_stop_within_tolerance(self):
+        for yaw_error0 in (0.55, -0.55, 0.9, -0.9):
+            with self.subTest(yaw_error0=yaw_error0):
+                err, _, state = self.run_final_align(
+                    yaw_error0, 0.45, 0.25)
+                self.assertEqual(state, gg.STATE_DONE)
+                self.assertLessEqual(abs(err), 0.15)
+
+    def test_pessimistic_latency_stays_within_judged_band(self):
+        # Total effective latency 0.9 s (pose 0.6 + command 0.3),
+        # beyond anything recorded: the stop error must still
+        # stay inside the judged 0.20 rad band.
+        err, _, state = self.run_final_align(0.9, 0.6, 0.3)
+        self.assertEqual(state, gg.STATE_DONE)
+        self.assertLessEqual(abs(err), 0.20)
+
+    def test_final_align_command_capped(self):
+        _, peak, _ = self.run_final_align(0.9, 0.45, 0.25)
+        self.assertLessEqual(peak, 0.25)
+        # A single update from a large yaw error saturates at
+        # the final_align cap, not at the general cap.
+        controller = make_controller()
+        controller.set_goal(0.0, 0.0, 0.0, 0.0)
+        _, angular, state = controller.update(
+            (0.0, 0.0, -1.0), None, None, 0.1)
+        self.assertEqual(state, gg.STATE_FINAL_ALIGN)
+        self.assertEqual(abs(angular), 0.25)
+
+    def test_half_turn_completes(self):
+        err, _, state = self.run_final_align(
+            math.pi - 0.01, 0.45, 0.25)
+        self.assertEqual(state, gg.STATE_DONE)
+        self.assertLessEqual(abs(err), 0.15)
+
+
 if __name__ == "__main__":
     unittest.main()

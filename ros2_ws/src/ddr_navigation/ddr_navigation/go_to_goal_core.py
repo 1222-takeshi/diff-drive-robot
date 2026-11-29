@@ -25,6 +25,12 @@ stop tolerances are deliberately tighter than the registered
 arrival criteria (0.15 m / 0.20 rad, docs/roadmap.md) so a DONE
 state means the judged pose band is met with margin; the criteria
 themselves are not redefined here.
+
+FINAL_ALIGN turns under its own, lower angular speed cap: the
+overshoot past the goal yaw is the turning speed times the total
+effective latency of the loop (stale pose, control period,
+command forwarding), and at the general 1.0 rad/s cap that
+product exceeded the judged band in scenario B (Issue #218).
 """
 
 import math
@@ -133,6 +139,7 @@ class GoToGoalParams:
     def __init__(self,
                  max_linear_speed=0.20,
                  max_angular_speed=1.0,
+                 final_align_max_angular_speed=0.25,
                  linear_gain=1.0,
                  angular_gain=2.0,
                  align_threshold_rad=0.20,
@@ -145,6 +152,8 @@ class GoToGoalParams:
         for name, value in (
                 ("max_linear_speed", max_linear_speed),
                 ("max_angular_speed", max_angular_speed),
+                ("final_align_max_angular_speed",
+                 final_align_max_angular_speed),
                 ("linear_gain", linear_gain),
                 ("angular_gain", angular_gain),
                 ("align_threshold_rad", align_threshold_rad),
@@ -162,6 +171,8 @@ class GoToGoalParams:
                 "sonar_stop_distance_m (hysteresis would invert)")
         self.max_linear_speed = float(max_linear_speed)
         self.max_angular_speed = float(max_angular_speed)
+        self.final_align_max_angular_speed = float(
+            final_align_max_angular_speed)
         self.linear_gain = float(linear_gain)
         self.angular_gain = float(angular_gain)
         self.align_threshold_rad = float(align_threshold_rad)
@@ -280,8 +291,20 @@ class GoToGoalController:
             if abs(yaw_error) <= params.goal_yaw_tolerance:
                 self._state = STATE_DONE
                 return (0.0, 0.0, STATE_DONE)
-            angular = clamp(params.angular_gain * yaw_error,
-                            params.max_angular_speed)
+            # FINAL_ALIGN turns under its own speed cap, well
+            # below max_angular_speed: the stop overshoot is the
+            # turning speed times the loop's total effective
+            # latency (the pose is sampled, the command path
+            # forwards at a lower rate), and at 1.0 rad/s that
+            # product overshot the goal yaw by 0.21-0.37 rad in
+            # scenario B (Issue #218). The cap keeps the product
+            # inside the tolerance band without depending on how
+            # the latency splits, so it stays safe on the real
+            # robot where the latency differs (MN7).
+            angular = clamp(
+                params.angular_gain * yaw_error,
+                min(params.max_angular_speed,
+                    params.final_align_max_angular_speed))
             return (0.0, angular, STATE_FINAL_ALIGN)
 
         if self._state == STATE_BLOCKED:

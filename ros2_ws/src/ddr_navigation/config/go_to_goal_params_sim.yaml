@@ -32,6 +32,16 @@
     # Speed limits [m/s], [rad/s] and proportional gains.
     max_linear_speed: 0.20
     max_angular_speed: 1.0
+
+    # FINAL_ALIGN-only angular speed cap [rad/s]. The stop
+    # overshoot past the goal yaw is the turning speed times the
+    # loop's total effective latency (stale pose, control period,
+    # 5 Hz command forwarding); at the general 1.0 rad/s cap that
+    # product reached 0.21-0.37 rad in scenario B (Issue #218).
+    # 0.25 rad/s keeps it inside the tolerance band for total
+    # latencies up to about 0.9 s. ALIGN and DRIVE keep the
+    # general cap.
+    final_align_max_angular_speed: 0.25
     linear_gain: 1.0
     angular_gain: 2.0
 
