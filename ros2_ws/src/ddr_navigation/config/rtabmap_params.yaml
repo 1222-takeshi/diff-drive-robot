@@ -75,3 +75,28 @@
     # computer is to be confirmed at MN6 (sim measurements were
     # taken on the host).
     VhEp/Enabled: "true"
+    # Appearance-only mode (no RGB-D SLAM mode), the configuration
+    # determined on the sim side (Issues #153 and #145, see
+    # docs/sim-cam-loop-verification.md): with RGBD/Enabled at its
+    # default (true), every verified loop closure hypothesis is
+    # rejected at the transform step because the visual
+    # registration needs 3D word positions, which a depth-less
+    # monocular camera never provides. In appearance-only mode a
+    # verified hypothesis is accepted directly as a loop closure
+    # link and no visual transform is computed. This mode does not
+    # run pose-graph optimization: node poses stay the odometry
+    # poses and the map->odom correction stays identity, so map
+    # consistency depends on the accuracy of the fused odometry.
+    # The real odometry drifts more than the simulator's, so MN6
+    # planning must confirm this trade-off (landmark assistance or
+    # a depth source stays a separate option there); the value
+    # itself is carried over from the determined sim configuration.
+    RGBD/Enabled: "false"
+    # Loop closure hypothesis threshold, raised from the default
+    # 0.11. At 0.11 the appearance-only configuration above accepts
+    # a few closures to wrong places while the map is still young;
+    # at 0.20 no wrong-place closure remained in lap 2 of the sim
+    # verification while lap-2 closures still fired. Carried over
+    # from the sim configuration; see
+    # docs/sim-cam-loop-verification.md.
+    Rtabmap/LoopThr: "0.20"
