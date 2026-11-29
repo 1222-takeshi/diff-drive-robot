@@ -74,6 +74,11 @@ echo "drive exit: $?"
 sleep 8
 kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 2>/dev/null
 sleep 3
+# Snapshot the flushed sonar placement record for this run.
+GRID_OUT=/tmp/synthetic_grid
+if [ -f "$GRID_OUT/synthetic_grid_sonar.csv" ]; then
+  cp "$GRID_OUT/synthetic_grid_sonar.csv" "$RUN/sonar_stamps.csv"
+fi
 if [ "${KEEP_STACK:-0}" = "1" ]; then
   echo "KEEP_STACK=1: leaving the sim stack running for the arrival phase (run_arrival.sh)"
 else

@@ -31,6 +31,43 @@ sgn = _load_node_module()
 TILT_7DEG = math.radians(7.0)
 
 
+class TestSonarPlacementRecord(unittest.TestCase):
+    def test_counts_by_topic(self):
+        record = sgn.SonarPlacementRecord()
+        self.assertEqual((record.total_count, record.fallback_count), (0, 0))
+        self.assertEqual(record.counts(), {})
+        record.record("/sonar/front", 1.0, 2.0, False)
+        record.record("/sonar/front", 1.5, None, True)
+        record.record("/sonar/front_left", 2.0, 3.0, False)
+
+        self.assertEqual(record.total_count, 3)
+        self.assertEqual(record.fallback_count, 1)
+        self.assertEqual(record.counts(), {
+            "/sonar/front": (2, 1),
+            "/sonar/front_left": (1, 0),
+        })
+
+    def test_csv_rows(self):
+        self.assertEqual(sgn.SONAR_CSV_HEADER,
+                         "topic,stamp_sec,range_m,tf_fallback")
+        record = sgn.SonarPlacementRecord()
+        for range_m, fallback, expected in (
+            (1.25, False, "/sonar/front,2.123457,1.25,0"),
+            (None, True, "/sonar/front,2.123457,,1"),
+            (math.nan, False, "/sonar/front,2.123457,,0"),
+            (math.inf, False, "/sonar/front,2.123457,inf,0"),
+        ):
+            with self.subTest(range_m=range_m):
+                row = record.record("/sonar/front", 2.1234567, range_m, fallback)
+                self.assertEqual(row, expected)
+        self.assertEqual(record.entries, [
+            ("/sonar/front", 2.1234567, 1.25, False),
+            ("/sonar/front", 2.1234567, None, True),
+            ("/sonar/front", 2.1234567, None, False),
+            ("/sonar/front", 2.1234567, math.inf, False),
+        ])
+
+
 class TestSensorPose(unittest.TestCase):
     def test_no_offset_keeps_pose(self):
         self.assertEqual(
