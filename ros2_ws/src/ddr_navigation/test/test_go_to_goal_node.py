@@ -59,5 +59,42 @@ class TestMinFiniteRange(unittest.TestCase):
             0.7)
 
 
+class TestComposePlanarPose(unittest.TestCase):
+    def test_identity_outer(self):
+        inner = (0.4, -0.2, 0.3)
+        out = ggn.compose_planar_pose((0.0, 0.0, 0.0), inner)
+        for got, want in zip(out, inner):
+            self.assertAlmostEqual(got, want)
+
+    def test_identity_inner(self):
+        outer = (0.4, -0.2, 0.3)
+        out = ggn.compose_planar_pose(outer, (0.0, 0.0, 0.0))
+        for got, want in zip(out, outer):
+            self.assertAlmostEqual(got, want)
+
+    def test_rotated_outer_moves_inner_translation(self):
+        # Outer rotated +90 deg: inner +x offset lands on +y.
+        out = ggn.compose_planar_pose(
+            (1.0, 2.0, math.pi / 2.0), (0.5, 0.0, 0.25))
+        self.assertAlmostEqual(out[0], 1.0)
+        self.assertAlmostEqual(out[1], 2.5)
+        self.assertAlmostEqual(out[2], math.pi / 2.0 + 0.25)
+
+    def test_yaw_wraps(self):
+        out = ggn.compose_planar_pose(
+            (0.0, 0.0, 3.0), (0.0, 0.0, 0.5))
+        self.assertAlmostEqual(out[2], 3.5 - 2.0 * math.pi)
+
+    def test_matches_manual_composition(self):
+        outer = (0.3, -0.1, -0.7)
+        inner = (0.2, 0.45, 1.1)
+        out = ggn.compose_planar_pose(outer, inner)
+        self.assertAlmostEqual(
+            out[0], 0.3 + math.cos(-0.7) * 0.2 - math.sin(-0.7) * 0.45)
+        self.assertAlmostEqual(
+            out[1], -0.1 + math.sin(-0.7) * 0.2 + math.cos(-0.7) * 0.45)
+        self.assertAlmostEqual(out[2], 0.4)
+
+
 if __name__ == "__main__":
     unittest.main()
