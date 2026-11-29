@@ -24,6 +24,19 @@ them):
 4. RTAB-Map processing time is recorded (median and max), not
    judged.
 
+With --scenario <name|path>, a run of one of the additional
+scenarios registered in docs/sim-cam-extra-scenarios.md (Issue
+#182, fixed 2026-11-29 before any result was seen) is judged
+instead: the verdict is the reproduction rate only, generalized
+from the four walls to every registered target -- the outer
+walls (the definition above, unchanged) plus, for each inner
+object, the footprint perimeter cells on the faces with at
+least 0.35 m of enterable space beyond them (a corner cell
+qualifies through either adjoining face). Loop closures, final
+pose and processing time are still computed with the
+definitions above and recorded, but they do not enter the
+scenario verdict.
+
 Inputs (all produced by the record_* tools and drive_mapping):
 
     --truth truth.csv        record_truth.py output
@@ -44,6 +57,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import statistics
 import sys
 
@@ -301,20 +315,13 @@ def processing_time_summary(stats_list):
     }
 
 
-def judge_mapping(truth, odom, optimized, correction, info_rows,
-                  stats_list, pixels, width, height, phases):
-    """Assemble the full judgement as a dict (see module docstring)."""
-    t_end = phases["run_end"]
-    lap2_start = phases["lap2_start"]
+def final_pose_records(truth, odom, optimized, correction, t_end):
+    """Final-pose record entries at `t_end` (shared by both judgements).
 
-    events = closure_events(info_rows)
-    lap2_events = [t for t in events if lap2_start <= t <= t_end]
-    misclosures = judge_misclosures(events, optimized, truth)
-    misclosure_count = sum(
-        1 for entry in misclosures
-        if entry.get("judgeable") and entry["worsened"])
-    unjudgeable = sum(1 for entry in misclosures if not entry.get("judgeable"))
-
+    Optimized and raw-odometry errors against ground truth, the
+    final map->odom correction, and the worst optimized position
+    error over the whole run (context, not a criterion).
+    """
     opt_final = nearest_pose(optimized, t_end)
     truth_final = nearest_pose(truth, t_end)
     odom_final = nearest_pose(odom, t_end)
@@ -333,7 +340,6 @@ def judge_mapping(truth, odom, optimized, correction, info_rows,
             corr_final[1], corr_final[2])
         final["correction_yaw"] = abs(wrap_angle(corr_final[3]))
 
-    # Worst optimized error over the whole run (context, not a criterion).
     worst_pos = 0.0
     for sample in optimized:
         truth_sample = nearest_pose(truth, sample[0], tolerance=0.5)
@@ -341,6 +347,25 @@ def judge_mapping(truth, odom, optimized, correction, info_rows,
             pos, _yaw = pose_error(sample, truth_sample)
             worst_pos = max(worst_pos, pos)
     final["optimized_worst_pos_error"] = worst_pos
+    return final
+
+
+def judge_mapping(truth, odom, optimized, correction, info_rows,
+                  stats_list, pixels, width, height, phases):
+    """Assemble the full judgement as a dict (see module docstring)."""
+    t_end = phases["run_end"]
+    lap2_start = phases["lap2_start"]
+
+    events = closure_events(info_rows)
+    lap2_events = [t for t in events if lap2_start <= t <= t_end]
+    misclosures = judge_misclosures(events, optimized, truth)
+    misclosure_count = sum(
+        1 for entry in misclosures
+        if entry.get("judgeable") and entry["worsened"])
+    unjudgeable = sum(1 for entry in misclosures if not entry.get("judgeable"))
+
+    final = final_pose_records(truth, odom, optimized, correction,
+                                t_end)
 
     walls = wall_reproduction(pixels, width, height)
     processing = processing_time_summary(stats_list)
@@ -371,6 +396,287 @@ def judge_mapping(truth, odom, optimized, correction, info_rows,
     }
 
 
+# --- Additional scenarios (docs/sim-cam-extra-scenarios.md) ------
+#
+# The target-cell definition below is the one registered for
+# Issue #182; the registered counts it produces (outer walls 82
+# per side, A1/A2 28, A3/A4/A5 16, P1a 88, P1b 36, P2 36, P3 30)
+# are pinned by the unit tests.
+
+# A face of an inner object is evaluated only when the enterable
+# space beyond it is at least this wide (registered definition).
+MIN_FACE_CLEARANCE_M = 0.35
+
+
+def load_scenario(path):
+    """Load a scenario definition YAML (tools/sim_eval/scenarios/)."""
+    import yaml
+
+    try:
+        with open(path, encoding="utf-8") as f:
+            scenario = yaml.safe_load(f)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path}: invalid YAML: {exc}") from exc
+    if not isinstance(scenario, dict) or "scenario" not in scenario:
+        raise ValueError(f"{path}: not a scenario definition")
+    return scenario
+
+
+def scenario_file(name_or_path):
+    """Resolve a scenario name or path to its YAML file.
+
+    A path that exists is used as-is; otherwise the name is
+    looked up in the scenarios directory next to this file.
+    """
+    if os.path.exists(name_or_path):
+        return name_or_path
+    filename = (name_or_path if name_or_path.endswith(".yaml")
+                else name_or_path + ".yaml")
+    candidate = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "scenarios",
+        filename)
+    if os.path.exists(candidate):
+        return candidate
+    raise ValueError(f"scenario not found: {name_or_path}")
+
+
+def object_rect(obj):
+    """(x0, y0, x1, y1) of an object's footprint rectangle."""
+    cx, cy = obj["center"]
+    sx, sy = obj["size"]
+    return (cx - sx / 2.0, cy - sy / 2.0, cx + sx / 2.0, cy + sy / 2.0)
+
+
+def rect_cells(rect):
+    """Cells whose centres lie in the rectangle (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = rect
+    cells = []
+    for row in range(SIZE):
+        for col in range(SIZE):
+            x, y = cell_center(col, row)
+            if (x0 - 1e-9 <= x <= x1 + 1e-9
+                    and y0 - 1e-9 <= y <= y1 + 1e-9):
+                cells.append((col, row))
+    return cells
+
+
+def footprint_cells(obj):
+    """All cells whose centres lie in an object's footprint."""
+    return set(rect_cells(object_rect(obj)))
+
+
+def _outside_directions(cell, cells):
+    """Faces of a footprint a cell touches from inside.
+
+    The set of directions (E/W/N/S) in which the cell's
+    4-neighbour leaves the footprint; a perimeter cell has at
+    least one, a corner cell has two.
+    """
+    col, row = cell
+    directions = set()
+    if (col + 1, row) not in cells:
+        directions.add("E")
+    if (col - 1, row) not in cells:
+        directions.add("W")
+    if (col, row - 1) not in cells:
+        directions.add("N")
+    if (col, row + 1) not in cells:
+        directions.add("S")
+    return directions
+
+
+def face_clearance(obj, face, objects):
+    """Free width [m] beyond one face of an object.
+
+    Measured from the face to the room's inner wall (at
+    +-WALL_INNER) or to the nearest other object whose span
+    overlaps the face's span, whichever comes first.
+    """
+    x0, y0, x1, y1 = object_rect(obj)
+    others = [object_rect(other) for other in objects
+              if other is not obj]
+    if face == "E":
+        best = WALL_INNER - x1
+        for (a, b, _c, d) in others:
+            if a >= x1 and min(y1, d) - max(y0, b) > 1e-9:
+                best = min(best, a - x1)
+    elif face == "W":
+        best = x0 + WALL_INNER
+        for (_a, b, c, d) in others:
+            if c <= x0 and min(y1, d) - max(y0, b) > 1e-9:
+                best = min(best, x0 - c)
+    elif face == "N":
+        best = WALL_INNER - y1
+        for (a, b, c, _d) in others:
+            if b >= y1 and min(x1, c) - max(x0, a) > 1e-9:
+                best = min(best, b - y1)
+    elif face == "S":
+        best = y0 + WALL_INNER
+        for (a, _b, c, d) in others:
+            if d <= y0 and min(x1, c) - max(x0, a) > 1e-9:
+                best = min(best, y0 - d)
+    else:
+        raise ValueError(f"unknown face {face!r}")
+    return best
+
+
+def evaluated_faces(obj, objects):
+    """Faces of an object whose reproduction is judged.
+
+    A face qualifies when the enterable space beyond it is at
+    least MIN_FACE_CLEARANCE_M wide; a face 0.25 m from a wall
+    (A3 east, A4 west, A5 north in the registered scenarios)
+    does not.
+    """
+    return {face for face in ("E", "W", "N", "S")
+            if face_clearance(obj, face, objects)
+            >= MIN_FACE_CLEARANCE_M - 1e-9}
+
+
+def object_target_cells(obj, objects):
+    """Judged cells of one inner object (registered definition).
+
+    The footprint's perimeter cells -- cells with a 4-neighbour
+    outside the footprint, since sonar endpoints only land on
+    faces -- restricted to cells touching at least one evaluated
+    face. A corner cell qualifies through either adjoining face,
+    so only the middle cells of an unevaluated face drop out.
+    """
+    cells = footprint_cells(obj)
+    faces = evaluated_faces(obj, objects)
+    return sorted(
+        cell for cell in cells
+        if _outside_directions(cell, cells) & faces)
+
+
+def scenario_targets(scenario):
+    """All judged cells: the outer walls plus the scenario's objects."""
+    targets = dict(wall_cells())
+    objects = scenario.get("objects") or []
+    for obj in objects:
+        targets[obj["name"]] = object_target_cells(obj, objects)
+    return targets
+
+
+def reproduction_counts(pixels, width, height, targets):
+    """{name: (occupied, total)} of the target cells in a grid.
+
+    Occupied is pixel value 0, the same convention as
+    wall_reproduction.
+    """
+    if (width, height) != (SIZE, SIZE):
+        raise ValueError(f"grid is {width}x{height}, expected {SIZE}x{SIZE}")
+    counts = {}
+    for name, cells in targets.items():
+        occupied = sum(
+            1 for (col, row) in cells if pixels[row * width + col] == 0)
+        counts[name] = (occupied, len(cells))
+    return counts
+
+
+def doorway_occupied_counts(pixels, width, height, scenario):
+    """Occupied cell counts inside the doorway rects (record only)."""
+    if (width, height) != (SIZE, SIZE):
+        raise ValueError(f"grid is {width}x{height}, expected {SIZE}x{SIZE}")
+    counts = {}
+    for doorway in scenario.get("doorways") or []:
+        cells = rect_cells(tuple(doorway["rect"]))
+        counts[doorway["name"]] = sum(
+            1 for (col, row) in cells if pixels[row * width + col] == 0)
+    return counts
+
+
+def judge_scenario_mapping(truth, odom, optimized, correction,
+                           info_rows, stats_list, pixels, width,
+                           height, phases, scenario):
+    """Judge a scenario mapping run (see the module docstring).
+
+    The verdict is the reproduction rate over all registered
+    targets; loop closures, final pose and processing time are
+    assembled with the same definitions as judge_mapping and
+    returned under "records", unjudged.
+    """
+    t_end = phases["run_end"]
+    lap2_start = phases["lap2_start"]
+
+    events = closure_events(info_rows)
+    lap2_events = [t for t in events if lap2_start <= t <= t_end]
+    misclosures = judge_misclosures(events, optimized, truth)
+    misclosure_count = sum(
+        1 for entry in misclosures
+        if entry.get("judgeable") and entry["worsened"])
+    unjudgeable = sum(1 for entry in misclosures if not entry.get("judgeable"))
+
+    counts = reproduction_counts(
+        pixels, width, height, scenario_targets(scenario))
+    targets = {
+        name: {"occupied": occupied, "total": total,
+               "rate": occupied / total if total else 0.0}
+        for name, (occupied, total) in counts.items()}
+    reproduction = all(
+        entry["rate"] >= MIN_WALL_RATE for entry in targets.values())
+
+    return {
+        "scenario": scenario["scenario"],
+        "checks": {"reproduction": reproduction},
+        "overall_pass": reproduction,
+        "targets": targets,
+        "records": {
+            "loop_closures": {
+                "total": len(events),
+                "lap2": len(lap2_events),
+                "lap2_times": lap2_events,
+                "misclosures": misclosure_count,
+                "unjudgeable": unjudgeable,
+                "events": misclosures,
+            },
+            "final_pose": final_pose_records(
+                truth, odom, optimized, correction, t_end),
+            "processing_time": processing_time_summary(stats_list),
+            "doorway_occupied": doorway_occupied_counts(
+                pixels, width, height, scenario),
+        },
+    }
+
+
+def _report_scenario(result, args):
+    """Print a scenario judgement and write --out; returns the exit code."""
+    print(f"scenario: {result['scenario']}")
+    for name in sorted(result["targets"]):
+        entry = result["targets"][name]
+        print(f"target reproduction {name}: {entry['rate']:.3f} "
+              f"({entry['occupied']}/{entry['total']})")
+    records = result["records"]
+    closures = records["loop_closures"]
+    print(f"record loop closures: total={closures['total']} "
+          f"lap2={closures['lap2']} misclosures={closures['misclosures']} "
+          f"unjudgeable={closures['unjudgeable']}")
+    final = records["final_pose"]
+    if "optimized_pos_error" in final:
+        print(f"record final pose error (optimized): "
+              f"pos={final['optimized_pos_error']:.3f} m "
+              f"yaw={final['optimized_yaw_error']:.3f} rad")
+    if "odom_pos_error" in final:
+        print(f"record final pose error (raw odometry): "
+              f"pos={final['odom_pos_error']:.3f} m "
+              f"yaw={final['odom_yaw_error']:.3f} rad")
+    processing = records["processing_time"]
+    if processing:
+        print(f"record rtabmap processing time: "
+              f"median={processing['median']:.4f} s "
+              f"max={processing['max']:.4f} s n={processing['count']}")
+    for name, count in sorted(records["doorway_occupied"].items()):
+        print(f"record doorway occupied cells {name}: {count}")
+    passed = result["checks"]["reproduction"]
+    print(f"check reproduction: {'PASS' if passed else 'FAIL'}")
+    print("OVERALL:", "PASS" if result["overall_pass"] else "FAIL")
+
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=2)
+    return 0 if result["overall_pass"] else 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Judge a Sim Cam mapping run (see module docstring).")
@@ -382,6 +688,11 @@ def main(argv=None):
                              "(<base>.csv and <base>_stats.json)")
     parser.add_argument("--grid", required=True)
     parser.add_argument("--phases", required=True)
+    parser.add_argument("--scenario",
+                        help="additional scenario to judge (name in "
+                             "tools/sim_eval/scenarios/ or YAML path); "
+                             "the verdict is then the reproduction "
+                             "rate only (docs/sim-cam-extra-scenarios.md)")
     parser.add_argument("--out")
     args = parser.parse_args(argv)
 
@@ -398,12 +709,21 @@ def main(argv=None):
             phases = json.load(f)
         if not truth or not optimized:
             raise ValueError("empty truth or map-pose recording")
-        result = judge_mapping(truth, odom, optimized, correction,
-                               info_rows, stats_list, pixels, width,
-                               height, phases)
+        if args.scenario:
+            scenario = load_scenario(scenario_file(args.scenario))
+            result = judge_scenario_mapping(
+                truth, odom, optimized, correction, info_rows,
+                stats_list, pixels, width, height, phases, scenario)
+        else:
+            result = judge_mapping(truth, odom, optimized, correction,
+                                   info_rows, stats_list, pixels, width,
+                                   height, phases)
     except (OSError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+
+    if args.scenario:
+        return _report_scenario(result, args)
 
     closures = result["loop_closures"]
     print(f"loop closures: total={closures['total']} "
