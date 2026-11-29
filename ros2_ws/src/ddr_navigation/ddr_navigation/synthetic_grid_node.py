@@ -35,6 +35,7 @@ projected onto the ground plane before composition.
 
 import math
 import sys
+from pathlib import Path
 
 from .grid_core import GridSpec, SyntheticGrid
 
@@ -50,6 +51,33 @@ DEFAULT_SONAR_OFFSET_YAW = [0.0, 0.7853981633974483, -0.7853981633974483]
 # 7 degrees upward; the node's own defaults stay level so the
 # parameter only takes effect where a placement defines it.
 DEFAULT_SONAR_OFFSET_TILT = [0.0, 0.0, 0.0]
+SONAR_CSV_HEADER = "topic,stamp_sec,range_m,tf_fallback"
+
+
+class SonarPlacementRecord:
+    """Collect placed readings and their TF fallback counts."""
+
+    def __init__(self):
+        self.entries = []
+        self.total_count = 0
+        self.fallback_count = 0
+        self._counts = {}
+
+    def record(self, topic, stamp_sec, range_m, used_fallback):
+        """Store one reading and return its CSV row."""
+        if range_m is not None and math.isnan(range_m):
+            range_m = None
+        self.entries.append((topic, stamp_sec, range_m, used_fallback))
+        fallback = int(used_fallback)
+        self.total_count += 1
+        self.fallback_count += fallback
+        total, topic_fallback = self._counts.get(topic, (0, 0))
+        self._counts[topic] = (total + 1, topic_fallback + fallback)
+        range_text = "" if range_m is None else str(range_m)
+        return f"{topic},{stamp_sec:.6f},{range_text},{fallback}"
+
+    def counts(self):
+        return self._counts.copy()
 
 
 def yaw_from_quaternion(x, y, z, w):
@@ -133,6 +161,17 @@ def main(argv=None):
             self._output_dir = self.get_parameter("output_dir").value
             self._map_name = self.get_parameter("map_name").value
             self._sonars = self._sonar_configs()
+            self._sonar_record = None
+            self._sonar_record_file = None
+            if self.get_parameter("sonar_record_enabled").value:
+                self._sonar_record = SonarPlacementRecord()
+                path = self.get_parameter("sonar_record_path").value
+                record_path = (Path(path) if path else
+                               Path(self._output_dir) / f"{self._map_name}_sonar.csv")
+                record_path.parent.mkdir(parents=True, exist_ok=True)
+                self._sonar_record_file = record_path.open("w", encoding="utf-8")
+                self._sonar_record_file.write(SONAR_CSV_HEADER + "\n")
+                self._sonar_record_file.flush()
 
             self._tf_buffer = Buffer()
             self._tf_listener = TransformListener(self._tf_buffer, self)
@@ -146,9 +185,7 @@ def main(argv=None):
                 self._on_cloud, sensor_qos)
             for topic, cfg in self._sonars:
                 self.create_subscription(
-                    Range, topic,
-                    lambda msg, cfg=cfg: self._on_sonar(msg, cfg),
-                    sensor_qos)
+                    Range, topic, self._sonar_callback(cfg, topic), sensor_qos)
 
             latched_qos = QoSProfile(
                 depth=1,
@@ -185,6 +222,8 @@ def main(argv=None):
             self.declare_parameter("save_period_sec", 5.0)
             self.declare_parameter("output_dir", "/tmp/synthetic_grid")
             self.declare_parameter("map_name", "synthetic_grid")
+            self.declare_parameter("sonar_record_enabled", False)
+            self.declare_parameter("sonar_record_path", "")
             self.declare_parameter("sonar_topics", DEFAULT_SONAR_TOPICS)
             self.declare_parameter("sonar_offset_x",
                                    DEFAULT_SONAR_OFFSET_X)
@@ -222,8 +261,15 @@ def main(argv=None):
 
         # -- inputs ---------------------------------------------------
 
+        def _sonar_callback(self, cfg, topic):
+            return lambda msg: self._on_sonar(msg, cfg, topic)
+
         def _robot_pose(self, stamp=None):
-            """Map -> base_link pose as (x, y, yaw), or None.
+            """Map -> base_link pose as (x, y, yaw), or None."""
+            return self._robot_pose_checked(stamp)[0]
+
+        def _robot_pose_checked(self, stamp):
+            """Return the robot pose and whether stamped lookup fell back.
 
             With a stamp (a reading's header time), the transform
             is interpolated at that time so the reading is placed
@@ -238,9 +284,10 @@ def main(argv=None):
                     "map", "base_link", when)
             except TransformException:
                 if stamp is None:
-                    return None
-                return self._robot_pose()
-            return pose_from_transform(transform)
+                    return None, False
+                pose, _ = self._robot_pose_checked(None)
+                return pose, True
+            return pose_from_transform(transform), False
 
         def _on_cloud(self, msg):
             if msg.header.frame_id != "map" and not self._cloud_warned:
@@ -259,21 +306,28 @@ def main(argv=None):
                 f"cloud layer updated: {count} occupied cells",
                 throttle_duration_sec=10.0)
 
-        def _on_sonar(self, msg, cfg):
-            stamp = rclpy.time.Time.from_msg(msg.header.stamp)
-            pose = self._robot_pose(stamp)
+        def _on_sonar(self, msg, cfg, topic):
+            header_stamp = msg.header.stamp
+            stamp = rclpy.time.Time.from_msg(header_stamp)
+            pose, used_fallback = self._robot_pose_checked(stamp)
             if pose is None:
                 return
             offset_x, offset_y, offset_yaw, tilt = cfg
             sx, sy, syaw = sensor_pose(
                 pose, offset_x, offset_y, offset_yaw)
-            range_m = msg.range
-            if range_m is not None and math.isnan(range_m):
-                range_m = None
+            raw_range_m = msg.range
+            if raw_range_m is not None and math.isnan(raw_range_m):
+                raw_range_m = None
             range_m, max_range_m = project_sonar_range(
-                range_m, msg.max_range, tilt)
+                raw_range_m, msg.max_range, tilt)
             self._grid.add_sonar_reading(
                 sx, sy, syaw, range_m, max_range_m)
+            if self._sonar_record is not None:
+                stamp_sec = header_stamp.sec + header_stamp.nanosec * 1e-9
+                row = self._sonar_record.record(
+                    topic, stamp_sec, raw_range_m, used_fallback)
+                self._sonar_record_file.write(row + "\n")
+                self._sonar_record_file.flush()
 
         def _on_trajectory_timer(self):
             pose = self._robot_pose()
@@ -301,9 +355,19 @@ def main(argv=None):
                 f"grid: occupied={occupied} free={free} "
                 f"unknown={unknown}",
                 throttle_duration_sec=10.0)
+            if self._sonar_record is not None:
+                self.get_logger().info(
+                    f"sonar placement: readings={self._sonar_record.total_count} "
+                    f"tf_fallback={self._sonar_record.fallback_count}",
+                    throttle_duration_sec=10.0)
 
         def _on_save_timer(self):
             self.save_map()
+
+        def destroy_node(self):
+            if self._sonar_record_file is not None:
+                self._sonar_record_file.close()
+            return super().destroy_node()
 
         def save_map(self):
             path = self._grid.write_map_files(self._output_dir,

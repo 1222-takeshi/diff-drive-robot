@@ -86,3 +86,7 @@
     save_period_sec: 5.0
     output_dir: /tmp/synthetic_grid
     map_name: synthetic_grid
+
+    # Sonar placement record for the Issue #145 analysis.
+    sonar_record_enabled: true
+    sonar_record_path: ""   # Default path under output_dir.
