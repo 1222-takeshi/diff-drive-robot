@@ -8,17 +8,21 @@ simulator topics:
 - The ultrasonic range topics are placed with the corrected robot
   pose (TF map -> base_link, i.e. RTAB-Map's optimized pose, never
   the raw drifting odometry) plus per-sensor mounting offsets.
-  The pose is looked up at each reading's header stamp, so a
-  reading is placed with the pose at its measurement time; using
-  the newest pose instead lets transport timing decide the
-  effective pose age, which smears endpoints along walls while
-  the robot rotates (Issue #157). The stamped lookup waits up
-  to tf_lookup_timeout_sec for the buffer to cover the stamp:
-  the correction that completes the chain is published only
-  after the mapping stack's processing, and a lookup without a
-  wait lost that race structurally and fell back for every
-  reading (Issue #201). When the stamp is still not covered
-  after the wait, the newest pose is the fallback.
+  Each reading is placed with the pose at its measurement time
+  (its header stamp); using the newest pose instead lets
+  transport timing decide the effective pose age, which smears
+  endpoints along walls while the robot rotates (Issue #157).
+  The correction that completes the chain is published only
+  after the mapping stack's next processing cycle, stamped with
+  the processed frame's time, so a reading usually cannot be
+  placed at its stamp the moment it arrives. Readings therefore
+  wait in a pending queue (SonarPlacementScheduler) and are
+  placed at their stamp as soon as the TF buffer covers it, or
+  with the newest pose -- recorded as a fallback -- once they
+  are older than sonar_stamp_deadline_sec. Lookups never wait
+  inside callbacks: a blocking wait in the sonar callback
+  capped placement at the inverse of the wait and dropped most
+  readings (Issue #208).
 - The robot's map-frame trajectory is carved as free space.
 
 The composed grid is published as nav_msgs/OccupancyGrid on
@@ -38,6 +42,7 @@ range is the slant distance along the tilted beam, so it is
 projected onto the ground plane before composition.
 """
 
+import collections
 import math
 import sys
 from pathlib import Path
@@ -103,34 +108,124 @@ class StampedPoseLookup:
     """Pose lookup policy behind the node's TF access.
 
     ``lookup`` is a callable (stamp, timeout_sec) -> transform or
-    None; a stamp of None asks for the latest transform. A stamped
-    request is first tried with the configured wait so the TF
-    buffer can catch up with the correction published after the
-    mapping stack's processing; only when that still returns
-    nothing does the lookup fall back to the latest transform,
-    and the caller records the placement as a fallback. Requests
-    without a stamp (trajectory carving has no measurement time)
-    never wait and are never counted as fallbacks.
+    None; a stamp of None asks for the latest transform. Every
+    lookup is issued with a zero timeout: waiting for the TF
+    buffer inside a subscription callback blocks the executor
+    thread that must process the remaining input, and when the
+    wait was tried it capped placement at the inverse of the
+    wait and dropped most sonar readings (Issue #208). A caller
+    that needs a stamp the buffer does not cover yet defers the
+    reading instead of waiting (SonarPlacementScheduler).
     """
 
-    def __init__(self, lookup, stamped_timeout_sec):
+    def __init__(self, lookup):
         self._lookup = lookup
-        self._stamped_timeout_sec = stamped_timeout_sec
+
+    def stamped(self, stamp):
+        """Pose interpolated at stamp, or None if not covered."""
+        transform = self._lookup(stamp, 0.0)
+        if transform is None:
+            return None
+        return pose_from_transform(transform)
+
+    def latest(self):
+        """Newest pose, or None if no transform is known yet."""
+        transform = self._lookup(None, 0.0)
+        if transform is None:
+            return None
+        return pose_from_transform(transform)
 
     def pose(self, stamp):
-        """Return (pose, used_fallback); pose None if unknown."""
+        """Return (pose, used_fallback); pose None if unknown.
+
+        With a stamp, the pose interpolated at that time is
+        preferred; when the buffer does not cover the stamp, the
+        latest pose is the fallback. Without a stamp, the latest
+        pose is used and never counts as a fallback.
+        """
         if stamp is not None:
-            transform = self._lookup(stamp, self._stamped_timeout_sec)
-            if transform is not None:
-                return pose_from_transform(transform), False
-            transform = self._lookup(None, 0.0)
-            if transform is not None:
-                return pose_from_transform(transform), True
+            pose = self.stamped(stamp)
+            if pose is not None:
+                return pose, False
+            pose = self.latest()
+            if pose is not None:
+                return pose, True
             return None, True
-        transform = self._lookup(None, 0.0)
-        if transform is not None:
-            return pose_from_transform(transform), False
+        pose = self.latest()
+        if pose is not None:
+            return pose, False
         return None, False
+
+
+# One sonar reading waiting for placement. ``stamp`` is the
+# header stamp object the TF lookup takes; ``stamp_sec`` is the
+# same time in seconds for the scheduler's age arithmetic. The
+# range fields are the raw message values (NaN not yet folded);
+# projection onto the ground plane happens at placement time.
+PendingSonarReading = collections.namedtuple(
+    "PendingSonarReading",
+    ["topic", "offset_x", "offset_y", "offset_yaw", "tilt",
+     "stamp", "stamp_sec", "range_m", "max_range_m"])
+
+
+class SonarPlacementScheduler:
+    """Deferred placement of sonar readings (pure policy).
+
+    A reading's stamp is covered by the TF buffer only once the
+    mapping stack publishes the correction from its next
+    processing cycle -- in the Sim Cam configuration up to about
+    a second after the measurement -- so placement is retried
+    instead of waited for. offer() only enqueues and never
+    blocks, so the input callback cannot be stalled by placement
+    (Issue #208). drain() places each pending reading at its
+    stamp as soon as a stamped pose is available, or with the
+    latest pose once the reading's age reaches the deadline
+    (the caller records that placement as a fallback). A
+    deadline of 0 places every reading on the first drain, with
+    the newest pose when its stamp is not covered yet: the
+    behaviour before the deferred queue existed.
+
+    Items are opaque to the scheduler; offer() takes the item's
+    stamp in seconds, on the same clock as drain()'s now_sec.
+    ``stamped_pose`` maps an item to the pose at its stamp or
+    None, ``latest_pose`` returns the newest pose or None, and
+    ``place`` consumes (item, pose, used_fallback). A reading
+    whose deadline passes while no pose is known at all is
+    dropped unrecorded, as readings were when no pose was
+    available at arrival.
+    """
+
+    def __init__(self, deadline_sec, max_pending):
+        self._deadline_sec = deadline_sec
+        self._max_pending = max_pending
+        self._pending = collections.deque()
+        self.dropped_count = 0
+
+    def __len__(self):
+        return len(self._pending)
+
+    def offer(self, stamp_sec, item):
+        """Enqueue one reading; drop the oldest beyond the bound."""
+        self._pending.append((stamp_sec, item))
+        while len(self._pending) > self._max_pending:
+            self._pending.popleft()
+            self.dropped_count += 1
+
+    def drain(self, now_sec, stamped_pose, latest_pose, place):
+        """Place every pending reading that can be placed now."""
+        remaining = collections.deque()
+        for stamp_sec, item in self._pending:
+            pose = stamped_pose(item)
+            if pose is not None:
+                place(item, pose, False)
+                continue
+            if now_sec - stamp_sec >= self._deadline_sec:
+                pose = latest_pose()
+                if pose is not None:
+                    place(item, pose, True)
+                continue
+            remaining.append((stamp_sec, item))
+        self._pending = remaining
 
 
 def sensor_pose(robot_pose, offset_x, offset_y, offset_yaw):
@@ -214,17 +309,19 @@ def main(argv=None):
                 self._sonar_record_file.flush()
 
             self._tf_buffer = Buffer()
-            # spin_thread=True: the stamped lookup below waits
-            # inside subscription callbacks, and on the node's own
-            # single-threaded executor that wait could never
-            # observe new TF data (the waiting callback would
-            # starve the /tf subscription), so the listener spins
-            # the node on a dedicated thread.
-            self._tf_listener = TransformListener(
-                self._tf_buffer, self, spin_thread=True)
-            self._pose_lookup = StampedPoseLookup(
-                self._lookup_transform,
-                self.get_parameter("tf_lookup_timeout_sec").value)
+            # No spin_thread: lookups never wait (StampedPoseLookup),
+            # so the single executor that spins this node also
+            # keeps the /tf subscription fed. A dedicated listener
+            # thread was tried together with the in-callback wait
+            # (Issue #201) and made placement slower and bursty:
+            # the node's mutually exclusive callback group still
+            # serialised the sonar callbacks while two executors
+            # contended for the same wait set (Issue #208).
+            self._tf_listener = TransformListener(self._tf_buffer, self)
+            self._pose_lookup = StampedPoseLookup(self._lookup_transform)
+            self._sonar_scheduler = SonarPlacementScheduler(
+                self.get_parameter("sonar_stamp_deadline_sec").value,
+                self.get_parameter("sonar_pending_max").value)
 
             sensor_qos = QoSProfile(depth=10,
                                     reliability=ReliabilityPolicy
@@ -245,6 +342,9 @@ def main(argv=None):
                 OccupancyGrid,
                 self.get_parameter("grid_topic").value, latched_qos)
 
+            self.create_timer(
+                self.get_parameter("sonar_drain_period_sec").value,
+                self._on_sonar_drain_timer)
             self.create_timer(
                 self.get_parameter("trajectory_period_sec").value,
                 self._on_trajectory_timer)
@@ -272,15 +372,24 @@ def main(argv=None):
             self.declare_parameter("save_period_sec", 5.0)
             self.declare_parameter("output_dir", "/tmp/synthetic_grid")
             self.declare_parameter("map_name", "synthetic_grid")
-            # Wait budget [s] for the stamped TF lookup that
-            # places sonar readings (see StampedPoseLookup). 0
-            # disables the wait, which is the behaviour before
-            # Issue #201: a stamped lookup the buffer does not
-            # cover yet falls back to the newest pose at once.
-            # Placements whose mapping stack publishes its
-            # correction after a processing cycle set a budget
-            # covering that publication lag in their parameters.
-            self.declare_parameter("tf_lookup_timeout_sec", 0.0)
+            # Deferred stamped placement of sonar readings (see
+            # SonarPlacementScheduler): a reading is placed at
+            # its stamp once the TF buffer covers it, or with
+            # the newest pose once it is older than this deadline
+            # [s]. The default 0 places every reading on arrival,
+            # with the newest pose when its stamp is not covered
+            # yet (the behaviour before Issue #208). Placements
+            # whose mapping stack publishes its correction after
+            # a processing cycle set a deadline covering that
+            # publication lag in their parameters.
+            self.declare_parameter("sonar_stamp_deadline_sec", 0.0)
+            # Period [s] of the timer that retries placement of
+            # pending sonar readings between arrivals.
+            self.declare_parameter("sonar_drain_period_sec", 0.1)
+            # Bound on pending sonar readings; beyond it the
+            # oldest are dropped (and counted) so a TF outage
+            # cannot grow the queue without limit.
+            self.declare_parameter("sonar_pending_max", 300)
             self.declare_parameter("sonar_record_enabled", False)
             self.declare_parameter("sonar_record_path", "")
             self.declare_parameter("sonar_topics", DEFAULT_SONAR_TOPICS)
@@ -332,8 +441,8 @@ def main(argv=None):
 
             A stamp of None asks for the latest transform.
             timeout_sec is tf2's wait for the buffer to cover the
-            stamp (wall-clock seconds, polled by tf2_ros); 0 does
-            not wait.
+            stamp (wall-clock seconds, polled by tf2_ros); the
+            node's lookups always pass 0 (StampedPoseLookup).
             """
             when = rclpy.time.Time() if stamp is None else stamp
             try:
@@ -348,10 +457,8 @@ def main(argv=None):
 
             With a stamp (a reading's header time), the transform
             is interpolated at that time so the reading is placed
-            with the pose at its measurement time; the lookup
-            waits up to tf_lookup_timeout_sec for the buffer to
-            cover the stamp (StampedPoseLookup). When the stamp
-            is still not covered, the latest transform is the
+            with the pose at its measurement time. When the buffer
+            does not cover the stamp, the latest transform is the
             fallback. Without a stamp, the latest transform is
             used (trajectory carving has no measurement time).
             """
@@ -375,25 +482,51 @@ def main(argv=None):
                 throttle_duration_sec=10.0)
 
         def _on_sonar(self, msg, cfg, topic):
+            # Enqueue only: placement is retried by the drain
+            # (here and on the drain timer) once the TF buffer
+            # covers the reading's stamp, so this callback never
+            # blocks on TF (SonarPlacementScheduler).
             header_stamp = msg.header.stamp
-            stamp = rclpy.time.Time.from_msg(header_stamp)
-            pose, used_fallback = self._robot_pose_checked(stamp)
-            if pose is None:
-                return
+            stamp_sec = header_stamp.sec + header_stamp.nanosec * 1e-9
             offset_x, offset_y, offset_yaw, tilt = cfg
+            reading = PendingSonarReading(
+                topic=topic,
+                offset_x=offset_x, offset_y=offset_y,
+                offset_yaw=offset_yaw, tilt=tilt,
+                stamp=rclpy.time.Time.from_msg(header_stamp),
+                stamp_sec=stamp_sec,
+                range_m=msg.range, max_range_m=msg.max_range)
+            self._sonar_scheduler.offer(stamp_sec, reading)
+            self._drain_sonar()
+
+        def _on_sonar_drain_timer(self):
+            self._drain_sonar()
+
+        def _drain_sonar(self):
+            if len(self._sonar_scheduler) == 0:
+                return
+            now_sec = self.get_clock().now().nanoseconds * 1e-9
+            self._sonar_scheduler.drain(
+                now_sec,
+                lambda reading: self._pose_lookup.stamped(reading.stamp),
+                self._pose_lookup.latest,
+                self._place_sonar)
+
+        def _place_sonar(self, reading, pose, used_fallback):
             sx, sy, syaw = sensor_pose(
-                pose, offset_x, offset_y, offset_yaw)
-            raw_range_m = msg.range
+                pose, reading.offset_x, reading.offset_y,
+                reading.offset_yaw)
+            raw_range_m = reading.range_m
             if raw_range_m is not None and math.isnan(raw_range_m):
                 raw_range_m = None
             range_m, max_range_m = project_sonar_range(
-                raw_range_m, msg.max_range, tilt)
+                raw_range_m, reading.max_range_m, reading.tilt)
             self._grid.add_sonar_reading(
                 sx, sy, syaw, range_m, max_range_m)
             if self._sonar_record is not None:
-                stamp_sec = header_stamp.sec + header_stamp.nanosec * 1e-9
                 row = self._sonar_record.record(
-                    topic, stamp_sec, raw_range_m, used_fallback)
+                    reading.topic, reading.stamp_sec, raw_range_m,
+                    used_fallback)
                 self._sonar_record_file.write(row + "\n")
                 self._sonar_record_file.flush()
 
@@ -426,7 +559,9 @@ def main(argv=None):
             if self._sonar_record is not None:
                 self.get_logger().info(
                     f"sonar placement: readings={self._sonar_record.total_count} "
-                    f"tf_fallback={self._sonar_record.fallback_count}",
+                    f"tf_fallback={self._sonar_record.fallback_count} "
+                    f"pending={len(self._sonar_scheduler)} "
+                    f"dropped={self._sonar_scheduler.dropped_count}",
                     throttle_duration_sec=10.0)
 
         def _on_save_timer(self):
