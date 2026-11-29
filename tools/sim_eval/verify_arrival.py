@@ -26,6 +26,19 @@ verdict always follows the registered ruler above (truth pose,
 time limit, contact), never the controller's self-report alone
 (see docs/sim-cam-go-to-goal.md).
 
+A trial's duration is measured on the /sim/truth header stamps
+(the last stamp before the goal is published and the last one
+when the terminal status arrives): the same sim time base as
+/clock, but on a stream whose flow is a readiness precondition
+of the run. The node clock is recorded as a cross-check only;
+with use_sim_time it reads 0 until the first /clock message has
+been processed, which once turned a real 10.7 s arrival into a
+bogus 460.2 s duration and a false failure (2026-11-29 filming
+session, see resolve_trial_timing). A trial whose timing cannot
+be trusted is recorded as measurement-invalid instead: it is
+neither a success nor a criteria failure, the run reports
+OVERALL: INVALID and the arrival phase is re-run.
+
 Per trial the tool records the controller status, the duration,
 the path length along the ground truth, the final pose error, the
 ultrasonic minimum and the contact events; the full truth pose
@@ -57,7 +70,9 @@ running):
 
 The results are written as JSON plus a plain-text summary; the
 summary is also printed. The exit code is 0 on overall PASS, 1 on
-overall FAIL, 2 on a usage or environment error.
+overall FAIL, 2 on a usage or environment error (a run with a
+measurement-invalid trial also exits 2: it produced no verdict
+and is re-run, not failed).
 """
 
 from __future__ import annotations
@@ -78,6 +93,12 @@ YAW_TOLERANCE_RAD = 0.20
 CONTACT_RANGE_M = 0.05
 DEFAULT_REPEATS = 3
 DEFAULT_MIN_SUCCESSES = 8
+
+# Slack for the timing consistency checks in
+# resolve_trial_timing: the ground-truth stamp duration, the
+# node-clock duration and the tracked truth window must agree
+# within this much for a measured duration to be trusted.
+TIMING_SLACK_S = 5.0
 
 # The ultrasonic model topics (the go_to_goal node's sonar_topics
 # in the sim configuration). Contact is judged on their minimum.
@@ -213,6 +234,22 @@ class TruthTrack:
                              float(y), float(yaw)))
 
     @property
+    def first_stamp_s(self):
+        """Sim time (float seconds) of the first sample, or None."""
+        if not self.samples:
+            return None
+        sec, nanosec, *_ = self.samples[0]
+        return sec + nanosec / 1e9
+
+    @property
+    def last_stamp_s(self):
+        """Sim time (float seconds) of the last sample, or None."""
+        if not self.samples:
+            return None
+        sec, nanosec, *_ = self.samples[-1]
+        return sec + nanosec / 1e9
+
+    @property
     def start_pose(self):
         if not self.samples:
             return None
@@ -230,6 +267,109 @@ class TruthTrack:
         """CSV rows for dump_truth_csv, tagged with the trial."""
         return [[trial_index, sec, nanosec, x, y, yaw]
                 for sec, nanosec, x, y, yaw in self.samples]
+
+
+@dataclass
+class TrialTiming:
+    """How one trial's duration was obtained (ROS-free).
+
+    `duration_s` is the measured sim-time duration, or None when
+    the measurement is invalid. `invalid_reason` is None for a
+    trustworthy measurement; otherwise it says why the trial is
+    measurement-invalid instead of failed. `notes` are record
+    notes that do not change the verdict (for example that the
+    node clock could not be used as the time base).
+    """
+
+    duration_s: Optional[float]
+    source: str
+    invalid_reason: Optional[str] = None
+    notes: list = field(default_factory=list)
+    start_stamp_s: Optional[float] = None
+    end_stamp_s: Optional[float] = None
+    clock_start_s: Optional[float] = None
+    clock_end_s: Optional[float] = None
+
+    def to_dict(self):
+        return {
+            "duration_source": self.source,
+            "start_stamp_s": self.start_stamp_s,
+            "end_stamp_s": self.end_stamp_s,
+            "clock_start_s": self.clock_start_s,
+            "clock_end_s": self.clock_end_s,
+        }
+
+
+def resolve_trial_timing(start_stamp_s, end_stamp_s, truth_span_s,
+                         clock_start_s, clock_end_s):
+    """Decide one trial's duration from the available sim times.
+
+    The primary basis is the ground-truth header stamps: the
+    last /sim/truth stamp before the goal was published and the
+    last one when the controller reported its terminal state.
+    They are the same sim time base as /clock (both come from
+    the simulator's fixed-step clock) but travel on a stream
+    whose flow is a readiness precondition of the run, so the
+    start stamp is tied to the goal publish by construction.
+
+    The node clock is only a cross-check. With use_sim_time it
+    reads 0 until the first /clock message has been processed,
+    and the readiness wait does not cover the clock: in the
+    2026-11-29 filming session the start read still returned 0
+    after the mapped stack was up, so the duration came out as
+    the end clock reading itself (460.2 s) for an arrival the
+    truth stamps and the controller log both put at about
+    10.7 s, and the trial was recorded as a failure. A start
+    clock reading of 0 therefore only disqualifies the clock,
+    never the trial.
+
+    A measurement that cannot be trusted on either basis is
+    reported as invalid (invalid_reason set) rather than as a
+    long duration: the run then calls for a re-run instead of
+    recording a false failure against the registered criteria.
+    """
+    notes = []
+    clock_duration = None
+    if clock_start_s is not None and clock_start_s <= 0.0:
+        notes.append(
+            "node sim clock had not received /clock at the trial "
+            "start (read 0); it is not used as the time base")
+    elif (clock_start_s is not None and clock_end_s is not None):
+        clock_duration = clock_end_s - clock_start_s
+
+    def invalid(reason):
+        return TrialTiming(
+            duration_s=None, source="none", invalid_reason=reason,
+            notes=notes, start_stamp_s=start_stamp_s,
+            end_stamp_s=end_stamp_s, clock_start_s=clock_start_s,
+            clock_end_s=clock_end_s)
+
+    if start_stamp_s is None or end_stamp_s is None:
+        return invalid(
+            "ground-truth stamps for the trial start or end are "
+            "unavailable, so no sim-time duration can be tied to "
+            "the goal")
+    duration = end_stamp_s - start_stamp_s
+    if duration < 0.0:
+        return invalid(
+            f"ground-truth stamps run backwards over the trial "
+            f"({start_stamp_s:.2f} s to {end_stamp_s:.2f} s)")
+    if (truth_span_s is not None
+            and duration > truth_span_s + TIMING_SLACK_S):
+        return invalid(
+            f"duration {duration:.2f} s exceeds the tracked "
+            f"ground-truth window of {truth_span_s:.2f} s; the "
+            "start stamp cannot belong to this trial")
+    if (clock_duration is not None
+            and abs(clock_duration - duration) > TIMING_SLACK_S):
+        return invalid(
+            f"the node clock ({clock_duration:.2f} s) and the "
+            f"ground-truth stamps ({duration:.2f} s) disagree "
+            "on the trial duration")
+    return TrialTiming(
+        duration_s=duration, source="truth stamps", notes=notes,
+        start_stamp_s=start_stamp_s, end_stamp_s=end_stamp_s,
+        clock_start_s=clock_start_s, clock_end_s=clock_end_s)
 
 
 def dump_truth_csv(path, rows):
@@ -264,6 +404,8 @@ class TrialResult:
     success: bool = False
     reasons: list = field(default_factory=list)
     index: int = 0
+    valid: bool = True
+    timing: Optional[dict] = None
 
     def to_dict(self):
         return {
@@ -284,6 +426,8 @@ class TrialResult:
             "errors": list(self.errors),
             "success": self.success,
             "reasons": list(self.reasons),
+            "valid": self.valid,
+            "timing": self.timing,
         }
 
 
@@ -297,7 +441,8 @@ def _pose_dict(pose):
 def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
                 path_length_m=0.0, start_pose=None,
                 contact_events=(), truth_samples=0, errors=(),
-                timeout_s=GOAL_TIMEOUT_S):
+                timeout_s=GOAL_TIMEOUT_S, timing_invalid=None,
+                timing=None):
     """Judge one trial's raw measurements against the criteria.
 
     Only the fixed criteria decide success: the controller must
@@ -305,7 +450,28 @@ def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
     be inside the tolerances, and no wall contact may occur.
     `errors` are recorded notes; they are kept in the record but
     do not change the verdict by themselves.
+
+    `timing_invalid` (from resolve_trial_timing) marks a trial
+    whose measurements cannot be trusted: it is recorded as
+    measurement-invalid (valid=False), which is neither a success
+    nor a criteria failure, and the criteria are not judged on
+    untrustworthy input.
     """
+    pos_error_m = yaw_error_rad = None
+    if final_pose is not None:
+        pos_error_m, yaw_error_rad = pose_error(goal, final_pose)
+    contact = contact_seen(min_sonar_m)
+    if timing_invalid is not None:
+        return TrialResult(
+            goal=goal, status=status, duration_s=duration_s,
+            path_length_m=path_length_m, start_pose=start_pose,
+            final_pose=final_pose, pos_error_m=pos_error_m,
+            yaw_error_rad=yaw_error_rad, min_sonar_m=min_sonar_m,
+            contact=contact, contact_events=list(contact_events),
+            truth_samples=truth_samples, errors=list(errors),
+            success=False,
+            reasons=[f"measurement invalid: {timing_invalid}"],
+            valid=False, timing=timing)
     reasons = []
     if status != STATUS_DONE:
         reasons.append(
@@ -314,11 +480,9 @@ def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
         reasons.append(
             f"duration {duration_s} s exceeds the {timeout_s:.0f} s "
             "limit")
-    pos_error_m = yaw_error_rad = None
     if final_pose is None:
         reasons.append("final pose unavailable (/sim/truth)")
     else:
-        pos_error_m, yaw_error_rad = pose_error(goal, final_pose)
         if pos_error_m > POS_TOLERANCE_M:
             reasons.append(
                 f"position error {pos_error_m:.3f} m exceeds "
@@ -327,7 +491,6 @@ def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
             reasons.append(
                 f"yaw error {yaw_error_rad:.3f} rad exceeds "
                 f"{YAW_TOLERANCE_RAD:.2f} rad")
-    contact = contact_seen(min_sonar_m)
     if contact:
         reasons.append(
             f"wall contact: ultrasonic minimum {min_sonar_m:.3f} m "
@@ -339,7 +502,7 @@ def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
         yaw_error_rad=yaw_error_rad, min_sonar_m=min_sonar_m,
         contact=contact, contact_events=list(contact_events),
         truth_samples=truth_samples, errors=list(errors),
-        success=not reasons, reasons=reasons)
+        success=not reasons, reasons=reasons, timing=timing)
 
 
 @dataclass
@@ -350,13 +513,24 @@ class RunJudgement:
     contacts: int
     min_successes: int
     reasons: list = field(default_factory=list)
+    invalid: int = 0
 
 
 def judge_run(trials, min_successes=DEFAULT_MIN_SUCCESSES):
-    """Judge the whole run: enough successes and no wall contact."""
+    """Judge the whole run: enough successes and no wall contact.
+
+    A measurement-invalid trial makes the run not-ok without
+    making it a criteria failure: the overall record says the
+    arrival phase is to be re-run.
+    """
     successes = sum(1 for t in trials if t.success)
     contacts = sum(1 for t in trials if t.contact)
+    invalid = sum(1 for t in trials if not t.valid)
     reasons = []
+    if invalid:
+        reasons.append(
+            f"{invalid} trial(s) measurement-invalid; re-run "
+            "the arrival phase")
     if successes < min_successes:
         reasons.append(
             f"successes {successes} below the required "
@@ -365,7 +539,8 @@ def judge_run(trials, min_successes=DEFAULT_MIN_SUCCESSES):
         reasons.append(f"wall contact in {contacts} trial(s)")
     return RunJudgement(ok=not reasons, successes=successes,
                         trials=len(trials), contacts=contacts,
-                        min_successes=min_successes, reasons=reasons)
+                        min_successes=min_successes, reasons=reasons,
+                        invalid=invalid)
 
 
 def build_payload(trials, judgement, setup=None, run_errors=()):
@@ -389,6 +564,7 @@ def build_payload(trials, judgement, setup=None, run_errors=()):
             "trials": judgement.trials,
             "contacts": judgement.contacts,
             "min_successes": judgement.min_successes,
+            "invalid": judgement.invalid,
             "reasons": reasons,
         },
     }
@@ -408,7 +584,10 @@ def _fmt(value, digits=3):
 
 
 def _summary_row(trial):
-    verdict = "PASS" if trial["success"] else "FAIL"
+    if not trial.get("valid", True):
+        verdict = "INVALID"
+    else:
+        verdict = "PASS" if trial["success"] else "FAIL"
     return (
         f"{trial['index']:>2} {trial['goal']['name']:<4} "
         f"{trial['status']:<10} {_fmt(trial['duration_s'], 2):>7} "
@@ -439,7 +618,10 @@ def format_summary(payload):
     ]
     lines.extend(_summary_row(t) for t in payload["trials"])
     lines.append("")
-    lines.append(f"OVERALL: {'PASS' if overall['ok'] else 'FAIL'}")
+    if overall.get("invalid"):
+        lines.append("OVERALL: INVALID")
+    else:
+        lines.append(f"OVERALL: {'PASS' if overall['ok'] else 'FAIL'}")
     for reason in overall["reasons"]:
         lines.append(f"  - {reason}")
     return "\n".join(lines) + "\n"
@@ -542,6 +724,7 @@ def main(argv=None):
             self.status = None
             self._status_messages = 0
             self.last_truth_pose = None
+            self._last_truth_stamp_s = None
             self._truth_wall = None
             self._sonar_counts = {t: 0 for t in SONAR_TOPICS}
             self.sonar = SonarTracker()
@@ -569,6 +752,8 @@ def main(argv=None):
             pose = (msg.pose.position.x, msg.pose.position.y,
                     yaw_of(msg.pose.orientation))
             self.last_truth_pose = pose
+            self._last_truth_stamp_s = (stamp.sec
+                                        + stamp.nanosec / 1e9)
             self._truth_wall = time.monotonic()
             if self._tracking:
                 self.truth.feed(stamp.sec, stamp.nanosec, *pose)
@@ -576,7 +761,13 @@ def main(argv=None):
         def _on_range(self, msg, topic):
             self._sonar_counts[topic] += 1
             if self._tracking:
-                self.sonar.feed(topic, msg.range, self._sim_now())
+                # Contact events are stamped on the truth time
+                # base; the node clock is not trusted for timing
+                # (see resolve_trial_timing).
+                t_s = self._last_truth_stamp_s
+                self.sonar.feed(topic, msg.range,
+                                t_s if t_s is not None
+                                else self._sim_now())
 
         def _on_status(self, msg):
             self.status = msg.data
@@ -642,7 +833,16 @@ def main(argv=None):
             errors = []
             self._tracking = True
             try:
-                sim0 = self._sim_now()
+                # The trial's time base is the ground-truth
+                # stamp stream: the last stamp received before
+                # the goal is published and the last one when
+                # the terminal status arrives. The node clock is
+                # recorded only as a cross-check; it reads 0
+                # until the first /clock has been processed,
+                # which the readiness wait does not cover (see
+                # resolve_trial_timing).
+                start_stamp = self._last_truth_stamp_s
+                clock_start = self._sim_now()
                 wall0 = time.monotonic()
                 # The status topic is latched, so self.status may
                 # still hold the previous trial's terminal state.
@@ -690,22 +890,33 @@ def main(argv=None):
                         errors.append(
                             "controller reported no terminal status "
                             "within the trial limit plus grace")
-                sim_elapsed = self._sim_now() - sim0
-                wall_elapsed = time.monotonic() - wall0
-                duration = (sim_elapsed if sim_elapsed > 0
-                            else wall_elapsed)
+                end_stamp = self._last_truth_stamp_s
+                clock_end = self._sim_now()
                 # Settle, then take the final truth pose of the
                 # trial (tracking stays on so late samples land).
                 self.spin_for(1.0)
+                truth_span = None
+                if self.truth.samples:
+                    truth_span = (self.truth.last_stamp_s
+                                  - self.truth.first_stamp_s)
+                timing = resolve_trial_timing(
+                    start_stamp, end_stamp, truth_span,
+                    clock_start, clock_end)
+                errors.extend(timing.notes)
+                duration = (round(timing.duration_s, 2)
+                            if timing.duration_s is not None
+                            else None)
                 return judge_trial(
-                    goal, terminal, round(duration, 2),
+                    goal, terminal, duration,
                     self.truth.final_pose, self.sonar.min_range_m,
                     path_length_m=round(self.truth.path_length_m, 3),
                     start_pose=(self.truth.start_pose
                                 or self.last_truth_pose),
                     contact_events=self.sonar.contact_events,
                     truth_samples=len(self.truth.samples),
-                    errors=errors, timeout_s=timeout_s)
+                    errors=errors, timeout_s=timeout_s,
+                    timing_invalid=timing.invalid_reason,
+                    timing=timing.to_dict())
             finally:
                 self._tracking = False
 
@@ -759,7 +970,11 @@ def main(argv=None):
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
-    return 0 if payload["overall"]["ok"] else 1
+    if payload["overall"]["ok"]:
+        return 0
+    # A measurement-invalid run produced no verdict: report it
+    # as an environment error (2), not as a criteria failure.
+    return 2 if payload["overall"].get("invalid") else 1
 
 
 if __name__ == "__main__":
