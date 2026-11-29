@@ -18,6 +18,7 @@ from verify_nav2 import (  # noqa: E402
     judge_run,
     judge_trial,
     pose_error,
+    resolve_trial_timing,
     wrap_angle,
 )
 
@@ -154,6 +155,91 @@ class JudgeTrial(unittest.TestCase):
         self.assertTrue(trial.success)
         self.assertEqual(["TF lookup failed 2 times"], trial.errors)
         self.assertEqual(2, trial.tf_errors)
+
+
+class ResolveTrialTiming(unittest.TestCase):
+    def test_clock_and_stamps_agreeing_uses_stamp_duration(self):
+        timing = resolve_trial_timing(100.0, 110.5, 100.2, 111.0)
+        self.assertIsNone(timing.invalid_reason)
+        self.assertEqual(10.5, timing.duration_s)
+        self.assertEqual([], timing.notes)
+        self.assertEqual({
+            "duration_source": "scan stamps",
+            "start_stamp_s": 100.0,
+            "end_stamp_s": 110.5,
+            "clock_start_s": 100.2,
+            "clock_end_s": 111.0,
+        }, timing.to_dict())
+
+    def test_zero_start_clock_still_uses_stamps_and_records_note(self):
+        timing = resolve_trial_timing(100.0, 110.5, 0.0, 111.0)
+        self.assertIsNone(timing.invalid_reason)
+        self.assertEqual(10.5, timing.duration_s)
+        self.assertEqual("scan stamps", timing.source)
+        self.assertTrue(any("/clock" in note for note in timing.notes))
+
+    def test_no_clock_still_uses_stamps(self):
+        timing = resolve_trial_timing(100.0, 110.5, None, None)
+        self.assertIsNone(timing.invalid_reason)
+        self.assertEqual(10.5, timing.duration_s)
+
+    def test_missing_start_stamp_is_invalid(self):
+        timing = resolve_trial_timing(None, 110.5, 100.0, 110.5)
+        self.assertIsNotNone(timing.invalid_reason)
+        self.assertIsNone(timing.duration_s)
+
+    def test_missing_end_stamp_is_invalid(self):
+        timing = resolve_trial_timing(100.0, None, 100.0, 110.5)
+        self.assertIsNotNone(timing.invalid_reason)
+        self.assertIsNone(timing.duration_s)
+
+    def test_negative_stamp_duration_is_invalid(self):
+        timing = resolve_trial_timing(110.5, 100.0, None, None)
+        self.assertIsNotNone(timing.invalid_reason)
+        self.assertIsNone(timing.duration_s)
+
+    def test_clock_disagreeing_beyond_slack_is_invalid(self):
+        timing = resolve_trial_timing(100.0, 110.5, 100.0, 116.0)
+        self.assertIsNotNone(timing.invalid_reason)
+        self.assertIsNone(timing.duration_s)
+
+
+class JudgeTrialTiming(unittest.TestCase):
+    def test_invalid_timing_skips_criteria_and_keeps_measurements(self):
+        timing = {"duration_source": "none"}
+        trial = ok_trial(status="ABORTED", duration_s=None,
+                         final_pose=(2.2, 1.2, 0.5), min_scan_m=0.01,
+                         timing_invalid="stamps disagree", timing=timing)
+        self.assertFalse(trial.valid)
+        self.assertFalse(trial.success)
+        self.assertEqual(["measurement invalid: stamps disagree"],
+                         trial.reasons)
+        self.assertAlmostEqual(1.0, trial.pos_error_m)
+        self.assertAlmostEqual(0.5, trial.yaw_error_rad)
+        self.assertTrue(trial.contact)
+        self.assertEqual(timing, trial.to_dict()["timing"])
+
+    def test_normal_trial_reports_valid(self):
+        trial = ok_trial()
+        self.assertTrue(trial.valid)
+        self.assertTrue(trial.to_dict()["valid"])
+
+    def test_invalid_trial_blocks_run_and_is_reported(self):
+        trials = [ok_trial(), ok_trial(timing_invalid="stamps disagree")]
+        trials[1].index = 2
+        judgement = judge_run(trials, min_successes=1)
+        self.assertFalse(judgement.ok)
+        self.assertEqual(1, judgement.invalid)
+        self.assertEqual(1, judgement.successes)
+        self.assertIn("1 trial(s) measurement-invalid; re-run the verification",
+                      judgement.reasons)
+        payload = build_payload(trials, judgement)
+        self.assertEqual(1, payload["overall"]["invalid"])
+        self.assertFalse(payload["trials"][1]["valid"])
+        lines = format_summary(payload).splitlines()
+        self.assertTrue(any(line.startswith(" 2 G1")
+                            and line.endswith("INVALID") for line in lines))
+        self.assertIn("OVERALL: INVALID", lines)
 
 
 class JudgeRun(unittest.TestCase):
