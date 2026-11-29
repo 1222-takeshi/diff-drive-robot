@@ -7,7 +7,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from eval_mapping import (  # noqa: E402
     SIZE, closure_events, doorway_occupied_counts, evaluated_faces,
-    judge_mapping, judge_misclosures, judge_scenario_mapping,
+    judge_loop_pairs, judge_mapping, judge_misclosures,
+    judge_scenario_mapping,
     load_scenario, nearest_pose, object_target_cells, parse_pgm,
     pose_error, processing_time_summary, rect_cells, reproduction_counts,
     scenario_file, scenario_targets, wall_cells, wall_reproduction,
@@ -75,6 +76,114 @@ class Misclosures(unittest.TestCase):
     def test_unjudgeable_without_samples(self):
         judged = judge_misclosures([500.0], series(10), series(10))
         self.assertFalse(judged[0]["judgeable"])
+
+
+class LoopPairs(unittest.TestCase):
+    """Truth-comparison loop pair judgement (Issue #194).
+
+    The definition is the one fixed for Issue #145's final verdict
+    (docs/sim-cam-loop-verification.md): a pair is a misclosure
+    when the truth poses at its two node times differ by more
+    than 0.5 m or 0.6 rad, and only lap 2 pairs are judged.
+    """
+
+    LAP2_START = 40.0
+
+    def _truth_out_and_back(self):
+        # x goes 0 -> 5 m over t=0..50, then back to 0 at t=100,
+        # so the poses at t and 100-t coincide; yaw stays 0.
+        samples = []
+        for t in range(101):
+            x = 0.1 * t if t <= 50 else 0.1 * (100 - t)
+            samples.append((float(t), x, 0.0, 0.0))
+        return samples
+
+    def test_true_revisit_is_not_a_misclosure(self):
+        truth = self._truth_out_and_back()
+        rows = [(10.0, 1, 0), (90.0, 2, 1)]
+        judged = judge_loop_pairs(rows, truth, self.LAP2_START)
+        self.assertEqual(1, len(judged))
+        self.assertTrue(judged[0]["judgeable"])
+        self.assertAlmostEqual(0.0, judged[0]["distance"])
+        self.assertFalse(judged[0]["misclosure"])
+        self.assertTrue(judged[0]["lap2"])
+
+    def test_far_pair_is_a_misclosure(self):
+        truth = self._truth_out_and_back()
+        # Node 2 at t=50 (x=5.0) matched to node 1 at t=10 (x=1.0).
+        rows = [(10.0, 1, 0), (50.0, 2, 1)]
+        judged = judge_loop_pairs(rows, truth, self.LAP2_START)
+        self.assertTrue(judged[0]["judgeable"])
+        self.assertAlmostEqual(4.0, judged[0]["distance"])
+        self.assertTrue(judged[0]["misclosure"])
+
+    def test_yaw_difference_alone_is_a_misclosure(self):
+        # Same position at both node times, yaw differs by 1.0 rad.
+        truth = [(float(t), 0.0, 0.0, 0.0 if t < 50 else 1.0)
+                 for t in range(101)]
+        rows = [(10.0, 1, 0), (90.0, 2, 1)]
+        judged = judge_loop_pairs(rows, truth, self.LAP2_START)
+        self.assertTrue(judged[0]["judgeable"])
+        self.assertAlmostEqual(0.0, judged[0]["distance"])
+        self.assertAlmostEqual(1.0, judged[0]["yaw_diff"])
+        self.assertTrue(judged[0]["misclosure"])
+
+    def test_unjudgeable_when_partner_node_time_unknown(self):
+        truth = self._truth_out_and_back()
+        rows = [(90.0, 2, 99)]  # node 99 never appears as a ref_id
+        judged = judge_loop_pairs(rows, truth, self.LAP2_START)
+        self.assertFalse(judged[0]["judgeable"])
+        self.assertIsNone(judged[0]["partner_t"])
+
+    def test_unjudgeable_when_truth_is_missing(self):
+        # Truth covers t=0..10 only; the pair's new node is at t=90.
+        rows = [(5.0, 1, 0), (90.0, 2, 1)]
+        judged = judge_loop_pairs(rows, series(10), self.LAP2_START)
+        self.assertFalse(judged[0]["judgeable"])
+        self.assertEqual(5.0, judged[0]["partner_t"])
+
+    def _judge(self, info_rows, truth):
+        return judge_mapping(
+            truth=truth, odom=truth, optimized=truth, correction=[],
+            info_rows=info_rows,
+            stats_list=[{"ProcessingTime": 0.01}] * 3,
+            pixels=grid_pixels(("east", "west", "north", "south")),
+            width=SIZE, height=SIZE,
+            phases={"run_start": 0.0, "lap2_start": self.LAP2_START,
+                    "run_end": 100.0})
+
+    def test_lap1_misclosure_is_recorded_but_not_judged(self):
+        truth = self._truth_out_and_back()
+        rows = [
+            (10.0, 1, 0),
+            (30.0, 2, 1),   # lap 1: x 3.0 vs 1.0 -> misclosure
+            (90.0, 3, 1),   # lap 2: x 1.0 vs 1.0 -> true revisit
+        ]
+        result = self._judge(rows, truth)
+        self.assertTrue(result["checks"]["no_misclosures"])
+        self.assertTrue(result["checks"]["lap2_loop_closures"])
+        self.assertTrue(result["overall_pass"])
+        closures = result["loop_closures"]
+        self.assertEqual(2, closures["total"])
+        self.assertEqual(1, closures["lap2"])
+        self.assertEqual(0, closures["misclosures"])
+        self.assertEqual(1, closures["misclosures_lap1"])
+        self.assertEqual(2, len(closures["events"]))
+
+    def test_lap2_misclosure_fails(self):
+        truth = self._truth_out_and_back()
+        rows = [(10.0, 1, 0), (50.0, 2, 1)]  # lap 2 pair, 4.0 m apart
+        result = self._judge(rows, truth)
+        self.assertFalse(result["checks"]["no_misclosures"])
+        self.assertFalse(result["overall_pass"])
+        self.assertEqual(1, result["loop_closures"]["misclosures"])
+
+    def test_unjudgeable_lap2_pair_does_not_fail(self):
+        truth = self._truth_out_and_back()
+        result = self._judge([(90.0, 2, 99)], truth)
+        self.assertTrue(result["checks"]["no_misclosures"])
+        self.assertEqual(1, result["loop_closures"]["unjudgeable"])
+        self.assertEqual(0, result["loop_closures"]["misclosures"])
 
 
 class Pgm(unittest.TestCase):
