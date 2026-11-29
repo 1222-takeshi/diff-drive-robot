@@ -270,5 +270,129 @@ class TestControllerBlocked(unittest.TestCase):
         self.assertEqual(state, gg.STATE_DRIVE)
 
 
+class TestControllerEstopRecovery(unittest.TestCase):
+    """Issue #212: a latched emergency stop must not deadlock.
+
+    The stop inhibits forward motion only. Rotation in place
+    stays available while latched, and a goal already reached
+    completes (DONE) instead of timing out.
+    """
+
+    def test_rotation_available_while_estopped_in_align(self):
+        controller = make_controller()
+        # Goal behind the robot: ALIGN wants a half turn.
+        controller.set_goal(-1.0, 0.0, 0.0, 0.0)
+        linear, angular, state = controller.update(
+            (0.0, 0.0, 0.0), None, 0.181, 0.1)
+        self.assertEqual(state, gg.STATE_ESTOP)
+        self.assertEqual(linear, 0.0)
+        self.assertNotEqual(angular, 0.0)
+
+    def test_forward_motion_stays_inhibited_while_estopped(self):
+        controller = make_controller()
+        controller.set_goal(1.0, 0.0, 0.0, 0.0)
+        pose = (0.0, 0.0, 0.0)
+        # Far from any obstacle: driving.
+        linear, _, state = controller.update(pose, None, 1.0, 0.1)
+        self.assertEqual(state, gg.STATE_DRIVE)
+        self.assertGreater(linear, 0.0)
+        # The obstacle closes in below the stop distance: the
+        # forward command is inhibited from that update on, and
+        # stays inhibited while the range does not recover.
+        for step in range(5):
+            linear, angular, state = controller.update(
+                pose, None, 0.19, 0.2 + 0.1 * step)
+            self.assertEqual(state, gg.STATE_ESTOP)
+            self.assertEqual(linear, 0.0)
+            self.assertEqual(angular, 0.0)
+
+    def test_done_wins_over_estop(self):
+        # Scenario B trial 25: the goal is the current pose
+        # itself, 0.181 m from a wall. It must complete, not
+        # time out behind the latched stop.
+        controller = make_controller()
+        controller.set_goal(-0.929, -1.555, 0.0, 0.0)
+        result = controller.update(
+            (-0.929, -1.555, 0.0), None, 0.181, 0.1)
+        self.assertEqual(result, (0.0, 0.0, gg.STATE_DONE))
+
+    def test_final_align_rotates_while_estopped_then_done(self):
+        controller = make_controller()
+        controller.set_goal(0.0, 0.0, 0.0, 0.0)
+        # At the goal position, yaw off by 0.5 rad, range latched.
+        linear, angular, state = controller.update(
+            (0.0, 0.0, 0.5), None, 0.181, 0.1)
+        self.assertEqual(state, gg.STATE_ESTOP)
+        self.assertEqual(linear, 0.0)
+        self.assertNotEqual(angular, 0.0)
+        # Once the yaw is aligned, the goal completes.
+        result = controller.update(
+            (0.0, 0.0, 0.0), None, 0.181, 0.2)
+        self.assertEqual(result, (0.0, 0.0, gg.STATE_DONE))
+
+    def test_relatch_on_new_goal_still_recovers(self):
+        # set_goal clears the latch, but at a pose still inside
+        # the stop band the first update re-latches. Rotation
+        # toward the new goal must still be available.
+        controller = make_controller()
+        controller.set_goal(1.0, 0.0, 0.0, 0.0)
+        controller.update((0.0, 0.0, 0.0), None, 0.181, 0.1)
+        controller.set_goal(-1.0, 0.0, 0.0, 1.0)
+        linear, angular, state = controller.update(
+            (0.0, 0.0, 0.0), None, 0.181, 1.1)
+        self.assertEqual(state, gg.STATE_ESTOP)
+        self.assertEqual(linear, 0.0)
+        self.assertNotEqual(angular, 0.0)
+
+    def test_deadlock_recovery_simulation(self):
+        # Closed-loop reproduction of the scenario B deadlock
+        # (trials 16-17): the robot ends a tour leg at
+        # (-0.929, -1.555, yaw 0) facing the west face of P2
+        # (plane x = -0.65) with a front-sonar reading of
+        # 0.181 m, inside the stop band. The next goal requires
+        # turning away; the tour must proceed to DONE.
+        wall_x = -0.65
+        sonar_offset = 0.10  # sonar sits ahead of the centre
+
+        def front_range(x, y, yaw):
+            cos_yaw = math.cos(yaw)
+            if cos_yaw <= 0.05:
+                return None
+            sx = x + sonar_offset * cos_yaw
+            rng = (wall_x - sx) / cos_yaw
+            if rng < 0.0 or rng > 4.0:
+                return None
+            return rng
+
+        controller = make_controller()
+        x, y, yaw = -0.929, -1.555, 0.0
+        goal = (-1.6, -0.4, 0.0)
+        controller.set_goal(goal[0], goal[1], goal[2], 0.0)
+        dt = 0.1
+        state = None
+        min_wall_gap = wall_x - x
+        for step in range(1200):
+            now = step * dt
+            rng = front_range(x, y, yaw)
+            linear, angular, state = controller.update(
+                (x, y, yaw), None, rng, now)
+            if rng is not None and rng < 0.20:
+                # Safety invariant: no forward motion while the
+                # measured range is inside the stop distance.
+                self.assertEqual(linear, 0.0)
+            if step == 0:
+                self.assertEqual(state, gg.STATE_ESTOP)
+                self.assertNotEqual(angular, 0.0)
+            x += linear * math.cos(yaw) * dt
+            y += linear * math.sin(yaw) * dt
+            yaw = gg.wrap_angle(yaw + angular * dt)
+            min_wall_gap = min(min_wall_gap, wall_x - x)
+            if state == gg.STATE_DONE:
+                break
+        self.assertEqual(state, gg.STATE_DONE)
+        # The centre never got closer to the wall than it started.
+        self.assertGreaterEqual(min_wall_gap, wall_x - (-0.929))
+
+
 if __name__ == "__main__":
     unittest.main()

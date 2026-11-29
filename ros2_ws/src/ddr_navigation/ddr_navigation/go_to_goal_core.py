@@ -11,7 +11,12 @@ controller is the whole navigation behavior:
   within the lookahead distance, stop (BLOCKED) and wait for the
   grid to change instead of planning a detour;
 - the ultrasonic ranges act as an always-on emergency stop with
-  hysteresis, independent of the grid.
+  hysteresis, independent of the grid. The stop inhibits forward
+  motion only: rotation in place cannot reduce the clearance to
+  an obstacle the front-facing sonars see, so it stays available
+  while the stop is latched, and a goal already reached still
+  completes. A latched stop therefore cannot deadlock the
+  controller at a goal pose inside the resume band (Issue #212).
 
 The state machine is ALIGN (rotate in place to face the goal) ->
 DRIVE (drive with proportional heading correction) -> FINAL_ALIGN
@@ -217,17 +222,49 @@ class GoToGoalController:
             return (0.0, 0.0, STATE_TIMEOUT)
 
         # Emergency stop overlay: latches below the stop distance
-        # and only releases above the resume distance.
+        # and only releases above the resume distance. The latch
+        # is only ever set by an actual finite range reading,
+        # never by missing data (that side is Issue #177).
         if min_sonar_range is not None:
             if min_sonar_range < params.sonar_stop_distance_m:
                 self._estop = True
             elif min_sonar_range > params.sonar_resume_distance_m:
                 self._estop = False
-        if self._estop:
-            return (0.0, 0.0, STATE_ESTOP)
 
         if pose is None:
-            return (0.0, 0.0, self._state)
+            return (0.0, 0.0,
+                    STATE_ESTOP if self._estop else self._state)
+
+        linear, angular, state = self._step(pose, grid)
+        if self._estop and state != STATE_DONE:
+            # The stop inhibits forward motion only, and the
+            # reported state stays ESTOP while the latch holds
+            # (the internal state keeps advancing underneath, so
+            # the machine is already aligned when the latch
+            # releases). Rotation in place does not move the
+            # robot's centre and cannot reduce the clearance to
+            # an obstacle the front-facing sonars see, so the
+            # state machine's rotation output stays available:
+            # turning swings the sonar cones off the obstacle, the
+            # measured range recovers past the resume distance,
+            # and the latch releases through the hysteresis above.
+            # Without this, a goal pose inside the resume band
+            # (a registered tour waypoint 0.18 m from a wall)
+            # latched the stop with no way out, because a
+            # stationary robot's range never changes (Issue
+            # #212). DONE is exempt from the gate: it outputs zero
+            # velocity either way, so a goal already reached
+            # completes instead of timing out.
+            return (0.0, angular, STATE_ESTOP)
+        return (linear, angular, state)
+
+    def _step(self, pose, grid):
+        """One state-machine step, without the emergency-stop
+        gate. Mutates the internal state and returns
+        (linear, angular, state); update() applies the gate to
+        the result.
+        """
+        params = self.params
         x, y, yaw = pose
         goal_x, goal_y, goal_yaw = self._goal
         distance = math.hypot(goal_x - x, goal_y - y)
