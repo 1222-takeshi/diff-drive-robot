@@ -19,8 +19,16 @@ which lap each loop closure belongs to:
 The control core (angle wrapping, clamping, segment sequencing) does
 not depend on ROS and is unit-tested. Only main() imports rclpy.
 
+The lap waypoints can be swapped with --route for the additional
+scenarios registered in docs/sim-cam-extra-scenarios.md (Issue
+#182): the default route (also scenario A, whose registration
+keeps it) is the square circuit above; scenario B ("house")
+drives the 14-point lap from tools/sim_eval/scenarios/house.yaml,
+with the same segment structure (an opening spin per lap and a
+final alignment).
+
 CLI (in a ROS 2 environment, with the sim stack running):
-    python3 -m tools.sim_eval.drive_mapping phases.json
+    python3 -m tools.sim_eval.drive_mapping [--route NAME] phases.json
 
 Exits 0 when the route completed, 1 on a segment timeout.
 """
@@ -61,19 +69,54 @@ def clamp(value, low, high):
     return max(low, min(high, value))
 
 
-def build_segments():
-    """The route as a segment list: ("spin",) / ("goto", x, y) / ("align", yaw)."""
+def build_segments(lap_waypoints=None):
+    """The route as a segment list: ("spin",) / ("goto", x, y) / ("align", yaw).
+
+    `lap_waypoints` is one lap of the circuit; the default is
+    LAP_WAYPOINTS (the registered square circuit).
+    """
+    waypoints = LAP_WAYPOINTS if lap_waypoints is None else lap_waypoints
     segments = [("spin",)]
-    segments.extend(("goto", x, y) for x, y in LAP_WAYPOINTS)
+    segments.extend(("goto", x, y) for x, y in waypoints)
     segments.append(("spin",))
-    segments.extend(("goto", x, y) for x, y in LAP_WAYPOINTS)
+    segments.extend(("goto", x, y) for x, y in waypoints)
     segments.append(("align", 0.0))
     return segments
 
 
-def lap2_segment_index():
+def lap2_segment_index(lap_waypoints=None):
     """Index of the first segment of lap 2 (its opening spin)."""
-    return 1 + len(LAP_WAYPOINTS)
+    waypoints = LAP_WAYPOINTS if lap_waypoints is None else lap_waypoints
+    return 1 + len(waypoints)
+
+
+def load_lap_waypoints(route):
+    """Lap waypoints for a route name (see the module docstring).
+
+    "default" and "obstacles" (scenario A keeps the default
+    route) return LAP_WAYPOINTS. Any other name is resolved to
+    tools/sim_eval/scenarios/<name>.yaml and its
+    mapping_route.lap_waypoints is returned.
+    """
+    if route in ("default", "obstacles"):
+        return [tuple(point) for point in LAP_WAYPOINTS]
+    import os
+
+    import yaml
+
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "scenarios", route + ".yaml")
+    if not os.path.exists(path):
+        raise ValueError(f"unknown route: {route}")
+    try:
+        with open(path, encoding="utf-8") as f:
+            scenario = yaml.safe_load(f)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path}: invalid YAML: {exc}") from exc
+    route_def = scenario.get("mapping_route") if scenario else None
+    if not isinstance(route_def, dict) or "lap_waypoints" not in route_def:
+        raise ValueError(f"scenario {route} has no lap waypoints")
+    return [tuple(point) for point in route_def["lap_waypoints"]]
 
 
 def goto_command(pose, target):
@@ -108,12 +151,40 @@ def align_command(yaw, target_yaw):
     return clamp(1.5 * err, -MAX_ANGULAR, MAX_ANGULAR), False
 
 
+def _parse_argv(argv):
+    """(phases_path, route) from the CLI, or (None, None) on misuse."""
+    phases_path = None
+    route = "default"
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--route":
+            index += 1
+            if index >= len(argv):
+                return None, None
+            route = argv[index]
+        elif phases_path is None:
+            phases_path = arg
+        else:
+            return None, None
+        index += 1
+    if phases_path is None:
+        return None, None
+    return phases_path, route
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if len(argv) != 1:
-        print("usage: drive_mapping.py <phases.json>", file=sys.stderr)
+    phases_path, route = _parse_argv(argv)
+    if phases_path is None:
+        print("usage: drive_mapping.py [--route NAME] <phases.json>",
+              file=sys.stderr)
         return 2
-    phases_path = argv[0]
+    try:
+        lap_waypoints = load_lap_waypoints(route)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     try:
         import rclpy
@@ -154,9 +225,9 @@ def main(argv=None):
         twist.angular.z = omega
         publisher.publish(twist)
 
-    segments = build_segments()
-    lap2_index = lap2_segment_index()
-    phases = {"segments": []}
+    segments = build_segments(lap_waypoints)
+    lap2_index = lap2_segment_index(lap_waypoints)
+    phases = {"route": route, "segments": []}
     result = 0
 
     try:

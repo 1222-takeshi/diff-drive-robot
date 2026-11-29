@@ -57,6 +57,18 @@ cannot reload a saved grid. The formal session is described in
 docs/sim-cam-arrival-verification.md; run_arrival.sh runs this
 phase inside the container.
 
+With --scenario <name|path> the goal sequence comes from one of
+the additional scenarios registered in
+docs/sim-cam-extra-scenarios.md (Issue #182, fixed 2026-11-29
+before any result was seen): scenario A scores the same G1/G2/G3
+rounds and appends the unscored constraint-check goal C1 after
+them; scenario B scores its 9-leg tour repeated 3 times (27
+trials, at least 24 successes: the registered 8/9 rate at the
+larger trial count). The per-trial ruler (120 s, 0.15 m /
+0.20 rad, wall contact) is the registered one in both cases.
+The constraint-check trial is recorded separately with its own
+establishment rule and never enters the scored verdict.
+
 CLI (in a ROS 2 environment, with DDPlayer, ddr_bringup
 sim.launch.py, ddr_navigation rtabmap_sim.launch.py,
 synthetic_grid_sim.launch.py and go_to_goal_sim.launch.py
@@ -66,7 +78,7 @@ running):
         [--summary arrival_result.txt] \
         [--truth-csv arrival_truth.csv] [--goals G1,G2,G3] \
         [--repeats 3] [--min-successes 8] [--timeout 120] \
-        [--startup-timeout 60]
+        [--startup-timeout 60] [--scenario NAME]
 
 The results are written as JSON plus a plain-text summary; the
 summary is also printed. The exit code is 0 on overall PASS, 1 on
@@ -80,6 +92,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
 import sys
 from dataclasses import dataclass, field
 from typing import Optional
@@ -138,6 +151,83 @@ def goal_sequence(repeats=DEFAULT_REPEATS, names=None):
     """
     selected = [g for g in GOALS if names is None or g.name in names]
     return [goal for _ in range(repeats) for goal in selected]
+
+
+# --- Additional scenarios (docs/sim-cam-extra-scenarios.md) ------
+
+def load_scenario(path):
+    """Load a scenario definition YAML (tools/sim_eval/scenarios/)."""
+    import yaml
+
+    try:
+        with open(path, encoding="utf-8") as f:
+            scenario = yaml.safe_load(f)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path}: invalid YAML: {exc}") from exc
+    if not isinstance(scenario, dict) or "scenario" not in scenario:
+        raise ValueError(f"{path}: not a scenario definition")
+    return scenario
+
+
+def scenario_file(name_or_path):
+    """Resolve a scenario name or path to its YAML file.
+
+    A path that exists is used as-is; otherwise the name is
+    looked up in the scenarios directory next to this file.
+    """
+    if os.path.exists(name_or_path):
+        return name_or_path
+    filename = (name_or_path if name_or_path.endswith(".yaml")
+                else name_or_path + ".yaml")
+    candidate = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "scenarios",
+        filename)
+    if os.path.exists(candidate):
+        return candidate
+    raise ValueError(f"scenario not found: {name_or_path}")
+
+
+@dataclass
+class ArrivalPlan:
+    """The trial plan of one registered additional scenario."""
+
+    goals: list  # scored goals, in trial order
+    constraint_goal: Optional[Goal]  # unscored, run last (or None)
+    min_successes: int
+
+
+def arrival_plan(scenario):
+    """Build the ArrivalPlan of a registered scenario.
+
+    Scenario A lists the registered goal names and rounds (the
+    G1/G2/G3 table above) plus a constraint-check goal; scenario
+    B lists tour legs and a tour count. The required successes
+    keep the registered 8/9 rate at the scenario's trial count
+    (9 trials -> 8, 27 trials -> 24).
+    """
+    arrival = scenario.get("arrival") or {}
+    if "legs" in arrival:
+        legs = [Goal(str(leg["name"]), float(leg["x"]),
+                     float(leg["y"]), float(leg["yaw"]))
+                for leg in arrival["legs"]]
+        goals = [leg for _ in range(int(arrival.get("tours", 1)))
+                 for leg in legs]
+    else:
+        names = arrival.get("goals") or [g.name for g in GOALS]
+        unknown = [n for n in names if n not in GOALS_BY_NAME]
+        if unknown:
+            raise ValueError(
+                f"scenario names unknown goals: {unknown}")
+        goals = goal_sequence(
+            int(arrival.get("repeats", DEFAULT_REPEATS)), names)
+    constraint = None
+    if "constraint_goal" in arrival:
+        c = arrival["constraint_goal"]
+        constraint = Goal(str(c["name"]), float(c["x"]),
+                          float(c["y"]), float(c["yaw"]))
+    total = len(goals)
+    return ArrivalPlan(goals=goals, constraint_goal=constraint,
+                       min_successes=total - total // 9)
 
 
 def wrap_angle(angle):
@@ -406,6 +496,9 @@ class TrialResult:
     index: int = 0
     valid: bool = True
     timing: Optional[dict] = None
+    constraint: bool = False
+    constraint_established: Optional[bool] = None
+    status_history: list = field(default_factory=list)
 
     def to_dict(self):
         return {
@@ -428,6 +521,9 @@ class TrialResult:
             "reasons": list(self.reasons),
             "valid": self.valid,
             "timing": self.timing,
+            "constraint": self.constraint,
+            "constraint_established": self.constraint_established,
+            "status_history": list(self.status_history),
         }
 
 
@@ -438,11 +534,35 @@ def _pose_dict(pose):
     return {"x": x, "y": y, "yaw": yaw}
 
 
+def judge_constraint_trial(status, contact):
+    """Establishment of the unscored constraint-check trial (C1).
+
+    Registered handling (docs/sim-cam-extra-scenarios.md): the
+    check is established when the trial does not reach the goal,
+    its final state is the controller's timeout and nothing is
+    touched -- the map's occupied cells blocked the straight
+    line through the obstacle. Returns (established, reasons);
+    the trial is recorded separately and never enters the
+    scored verdict.
+    """
+    reasons = []
+    if status == STATUS_DONE:
+        reasons.append(
+            "the goal was reached (done): the grid did not block "
+            "the straight path through the obstacle")
+    elif status != STATUS_TIMEOUT:
+        reasons.append(
+            f"final status is {status}, not {STATUS_TIMEOUT}")
+    if contact:
+        reasons.append("wall contact during the constraint trial")
+    return not reasons, reasons
+
+
 def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
                 path_length_m=0.0, start_pose=None,
                 contact_events=(), truth_samples=0, errors=(),
                 timeout_s=GOAL_TIMEOUT_S, timing_invalid=None,
-                timing=None):
+                timing=None, constraint=False, status_history=()):
     """Judge one trial's raw measurements against the criteria.
 
     Only the fixed criteria decide success: the controller must
@@ -456,6 +576,12 @@ def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
     measurement-invalid (valid=False), which is neither a success
     nor a criteria failure, and the criteria are not judged on
     untrustworthy input.
+
+    With `constraint=True` the trial is the unscored
+    constraint-check goal of an additional scenario: it is not
+    judged by the arrival criteria but by
+    judge_constraint_trial, and its `reasons` carry that
+    establishment reading.
     """
     pos_error_m = yaw_error_rad = None
     if final_pose is not None:
@@ -471,7 +597,21 @@ def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
             truth_samples=truth_samples, errors=list(errors),
             success=False,
             reasons=[f"measurement invalid: {timing_invalid}"],
-            valid=False, timing=timing)
+            valid=False, timing=timing, constraint=constraint,
+            constraint_established=False if constraint else None,
+            status_history=list(status_history))
+    if constraint:
+        established, reasons = judge_constraint_trial(status, contact)
+        return TrialResult(
+            goal=goal, status=status, duration_s=duration_s,
+            path_length_m=path_length_m, start_pose=start_pose,
+            final_pose=final_pose, pos_error_m=pos_error_m,
+            yaw_error_rad=yaw_error_rad, min_sonar_m=min_sonar_m,
+            contact=contact, contact_events=list(contact_events),
+            truth_samples=truth_samples, errors=list(errors),
+            success=False, reasons=reasons, timing=timing,
+            constraint=True, constraint_established=established,
+            status_history=list(status_history))
     reasons = []
     if status != STATUS_DONE:
         reasons.append(
@@ -502,7 +642,8 @@ def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
         yaw_error_rad=yaw_error_rad, min_sonar_m=min_sonar_m,
         contact=contact, contact_events=list(contact_events),
         truth_samples=truth_samples, errors=list(errors),
-        success=not reasons, reasons=reasons, timing=timing)
+        success=not reasons, reasons=reasons, timing=timing,
+        status_history=list(status_history))
 
 
 @dataclass
@@ -522,10 +663,15 @@ def judge_run(trials, min_successes=DEFAULT_MIN_SUCCESSES):
     A measurement-invalid trial makes the run not-ok without
     making it a criteria failure: the overall record says the
     arrival phase is to be re-run.
+
+    Constraint-check trials (constraint=True) are unscored: they
+    are excluded from the success, contact and invalid counts
+    and from the trial total.
     """
-    successes = sum(1 for t in trials if t.success)
-    contacts = sum(1 for t in trials if t.contact)
-    invalid = sum(1 for t in trials if not t.valid)
+    scored = [t for t in trials if not t.constraint]
+    successes = sum(1 for t in scored if t.success)
+    contacts = sum(1 for t in scored if t.contact)
+    invalid = sum(1 for t in scored if not t.valid)
     reasons = []
     if invalid:
         reasons.append(
@@ -538,7 +684,7 @@ def judge_run(trials, min_successes=DEFAULT_MIN_SUCCESSES):
     if contacts:
         reasons.append(f"wall contact in {contacts} trial(s)")
     return RunJudgement(ok=not reasons, successes=successes,
-                        trials=len(trials), contacts=contacts,
+                        trials=len(scored), contacts=contacts,
                         min_successes=min_successes, reasons=reasons,
                         invalid=invalid)
 
@@ -546,7 +692,7 @@ def judge_run(trials, min_successes=DEFAULT_MIN_SUCCESSES):
 def build_payload(trials, judgement, setup=None, run_errors=()):
     """Assemble the JSON payload: criteria, setup, trials, overall."""
     reasons = list(judgement.reasons) + list(run_errors)
-    return {
+    payload = {
         "criteria": {
             "goal_timeout_s": GOAL_TIMEOUT_S,
             "pos_tolerance_m": POS_TOLERANCE_M,
@@ -568,6 +714,18 @@ def build_payload(trials, judgement, setup=None, run_errors=()):
             "reasons": reasons,
         },
     }
+    constraint_trials = [t for t in trials if t.constraint]
+    if constraint_trials:
+        trial = constraint_trials[0]
+        payload["constraint"] = {
+            "goal": {"name": trial.goal.name, "x": trial.goal.x,
+                     "y": trial.goal.y, "yaw": trial.goal.yaw},
+            "status": trial.status,
+            "established": trial.constraint_established,
+            "contact": trial.contact,
+            "reasons": list(trial.reasons),
+        }
+    return payload
 
 
 def dump_results(path, trials, judgement, setup=None, run_errors=()):
@@ -584,7 +742,10 @@ def _fmt(value, digits=3):
 
 
 def _summary_row(trial):
-    if not trial.get("valid", True):
+    if trial.get("constraint"):
+        verdict = ("CONSTR-OK" if trial.get("constraint_established")
+                   else "CONSTR-NG")
+    elif not trial.get("valid", True):
         verdict = "INVALID"
     else:
         verdict = "PASS" if trial["success"] else "FAIL"
@@ -616,6 +777,9 @@ def format_summary(payload):
         f"{'path_m':>7} {'pos_err':>8} {'yaw_err':>8} {'sonar_min':>8}  "
         "verdict",
     ]
+    scenario = (payload.get("setup") or {}).get("scenario")
+    if scenario:
+        lines.insert(1, f"scenario: {scenario}")
     lines.extend(_summary_row(t) for t in payload["trials"])
     lines.append("")
     if overall.get("invalid"):
@@ -624,6 +788,16 @@ def format_summary(payload):
         lines.append(f"OVERALL: {'PASS' if overall['ok'] else 'FAIL'}")
     for reason in overall["reasons"]:
         lines.append(f"  - {reason}")
+    if "constraint" in payload:
+        constraint = payload["constraint"]
+        established = constraint["established"]
+        lines.append(
+            f"constraint check {constraint['goal']['name']}: "
+            f"{'ESTABLISHED' if established else 'NOT ESTABLISHED'} "
+            f"(status {constraint['status']}, "
+            f"contact {constraint['contact']})")
+        for reason in constraint["reasons"]:
+            lines.append(f"  - {reason}")
     return "\n".join(lines) + "\n"
 
 
@@ -648,10 +822,17 @@ def _parse_args(argv):
     parser.add_argument("--repeats", type=int, default=DEFAULT_REPEATS,
                         help="rounds over the selected goals "
                              "(default: 3, giving 9 trials)")
-    parser.add_argument("--min-successes", type=int,
-                        default=DEFAULT_MIN_SUCCESSES,
+    parser.add_argument("--min-successes", type=int, default=None,
                         help="successes required for the run to pass "
-                             "(default: 8)")
+                             "(default: 8, or the scenario's "
+                             "registered value with --scenario)")
+    parser.add_argument("--scenario", default=None,
+                        help="registered additional scenario (name "
+                             "in tools/sim_eval/scenarios/ or YAML "
+                             "path); the goal sequence and the "
+                             "required successes come from the "
+                             "scenario definition, and --goals / "
+                             "--repeats are ignored")
     parser.add_argument("--timeout", type=float, default=GOAL_TIMEOUT_S,
                         help="per-goal trial limit in seconds "
                              "(default: 120, the registered criterion)")
@@ -668,12 +849,24 @@ def main(argv=None):
         args = _parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
+    plan = None
+    if args.scenario:
+        try:
+            plan = arrival_plan(
+                load_scenario(scenario_file(args.scenario)))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     names = [n.strip() for n in args.goals.split(",") if n.strip()]
     unknown = [n for n in names if n not in GOALS_BY_NAME]
-    if unknown or not names or args.repeats < 1:
+    if plan is None and (unknown or not names or args.repeats < 1):
         print(f"error: unknown or empty goal selection: {args.goals}",
               file=sys.stderr)
         return 2
+    min_successes = args.min_successes
+    if min_successes is None:
+        min_successes = (plan.min_successes if plan is not None
+                         else DEFAULT_MIN_SUCCESSES)
     summary_path = args.summary
     if summary_path is None:
         summary_path = (args.output[:-5] + ".txt"
@@ -827,10 +1020,11 @@ def main(argv=None):
             msg.pose.orientation.w = math.cos(goal.yaw / 2.0)
             self.goal_pub.publish(msg)
 
-        def run_trial(self, goal, timeout_s):
+        def run_trial(self, goal, timeout_s, constraint=False):
             self.sonar.reset()
             self.truth.reset()
             errors = []
+            history = []
             self._tracking = True
             try:
                 # The trial's time base is the ground-truth
@@ -871,6 +1065,8 @@ def main(argv=None):
                             republished += 1
                         continue
                     status = self.status
+                    if not history or history[-1] != status:
+                        history.append(status)
                     if status in CONTROLLER_ACTIVE_STATES:
                         accepted = True
                     elif status == "done":
@@ -916,7 +1112,8 @@ def main(argv=None):
                     truth_samples=len(self.truth.samples),
                     errors=errors, timeout_s=timeout_s,
                     timing_invalid=timing.invalid_reason,
-                    timing=timing.to_dict())
+                    timing=timing.to_dict(), constraint=constraint,
+                    status_history=history)
             finally:
                 self._tracking = False
 
@@ -939,14 +1136,26 @@ def main(argv=None):
                 f"go_to_goal is mid-goal (status {node.status}); "
                 "refusing to start the trials")
         setup["controller_status_at_start"] = node.status
-        sequence = goal_sequence(args.repeats, names)
+        if plan is not None:
+            setup["scenario"] = args.scenario
+            sequence = [(goal, False) for goal in plan.goals]
+            if plan.constraint_goal is not None:
+                sequence.append((plan.constraint_goal, True))
+        else:
+            sequence = [(goal, False)
+                        for goal in goal_sequence(args.repeats, names)]
         if not run_errors:
-            for index, goal in enumerate(sequence, start=1):
+            for index, (goal, is_constraint) in enumerate(
+                    sequence, start=1):
+                label = (" (constraint check, unscored)"
+                         if is_constraint else "")
                 print(f"trial {index}/{len(sequence)}: {goal.name} "
-                      f"({goal.x}, {goal.y}, yaw {goal.yaw:.3f})",
+                      f"({goal.x}, {goal.y}, yaw {goal.yaw:.3f})"
+                      f"{label}",
                       flush=True)
                 try:
-                    trial = node.run_trial(goal, args.timeout)
+                    trial = node.run_trial(
+                        goal, args.timeout, constraint=is_constraint)
                 except KeyboardInterrupt:
                     run_errors.append(f"trial {index}: interrupted")
                     break
@@ -957,7 +1166,7 @@ def main(argv=None):
                       flush=True)
                 node.spin_for(1.0)
     finally:
-        judgement = judge_run(trials, args.min_successes)
+        judgement = judge_run(trials, min_successes)
         payload = dump_results(args.output, trials, judgement, setup,
                                run_errors)
         dump_truth_csv(truth_csv_path, truth_rows)
