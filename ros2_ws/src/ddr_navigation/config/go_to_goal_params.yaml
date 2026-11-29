@@ -42,6 +42,14 @@
     # set after the MN3/MN5 measurements and at MN7 planning.
     max_linear_speed: 0.20
     max_angular_speed: 1.0
+
+    # FINAL_ALIGN-only angular speed cap [rad/s], carried over
+    # from sim (Issue #218): the stop overshoot past the goal yaw
+    # is the turning speed times the loop's total effective
+    # latency. The real robot's latency (motor response included)
+    # is unmeasured, and the cap errs on the safe side under any
+    # split of it; recheck at MN7 planning.
+    final_align_max_angular_speed: 0.25
     linear_gain: 1.0
     angular_gain: 2.0
 
