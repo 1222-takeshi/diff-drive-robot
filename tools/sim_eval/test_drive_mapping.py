@@ -7,8 +7,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from drive_mapping import (  # noqa: E402
     LAP_WAYPOINTS, _parse_argv, align_command, build_segments, clamp,
-    goto_command, lap2_segment_index, load_lap_waypoints, spin_command,
-    wrap_angle)
+    goto_command, lap2_segment_index, latched_turn, load_lap_waypoints,
+    spin_command, wrap_angle)
 
 
 class WrapAngle(unittest.TestCase):
@@ -41,20 +41,22 @@ class Segments(unittest.TestCase):
 
 class GotoCommand(unittest.TestCase):
     def test_reached_within_tolerance(self):
-        self.assertEqual((0.0, 0.0, True),
+        self.assertEqual((0.0, 0.0, True, None),
                          goto_command((0.01, 0.0, 0.0), (0.0, 0.0)))
 
     def test_drives_forward_when_facing_target(self):
-        v, omega, done = goto_command((0.0, 0.0, 0.0), (1.0, 0.0))
+        v, omega, done, latch = goto_command((0.0, 0.0, 0.0), (1.0, 0.0))
         self.assertFalse(done)
         self.assertEqual(0.15, v)
         self.assertEqual(0.0, omega)
+        self.assertIsNone(latch)
 
     def test_rotates_in_place_when_target_behind(self):
-        v, omega, done = goto_command((0.0, 0.0, 0.0), (-1.0, 0.0))
+        v, omega, done, latch = goto_command((0.0, 0.0, 0.0), (-1.0, 0.0))
         self.assertFalse(done)
         self.assertEqual(0.0, v)
         self.assertEqual(0.5, omega)
+        self.assertEqual(1.0, latch)
 
 
 class SpinCommand(unittest.TestCase):
@@ -69,12 +71,85 @@ class SpinCommand(unittest.TestCase):
 
 class AlignCommand(unittest.TestCase):
     def test_done_within_tolerance(self):
-        self.assertEqual((0.0, True), align_command(0.01, 0.0))
+        self.assertEqual((0.0, True, None), align_command(0.01, 0.0))
 
     def test_turns_toward_target(self):
-        omega, done = align_command(0.0, 1.0)
+        omega, done, latch = align_command(0.0, 1.0)
         self.assertFalse(done)
         self.assertGreater(omega, 0.0)
+
+
+class TurnLatch(unittest.TestCase):
+    """Regression tests for the wrap-discontinuity deadlock (Issue #200).
+
+    With the target almost exactly behind, the wrapped yaw error sits
+    on the +/-pi boundary and odometry noise flips its sign between
+    samples. Without a latched direction the commanded rotation
+    reverses from sample to sample and the robot stalls in place
+    (observed: ~58 s in segment 9 of lap 2 of the scenario A rerun).
+    """
+
+    def test_latched_turn_keeps_the_latched_sign(self):
+        omega, latch = latched_turn(-3.13, None)
+        self.assertEqual(-1.0, latch)
+        self.assertLess(omega, 0.0)
+        # The wrapped error flips sign across the boundary; the
+        # command must not.
+        omega, latch = latched_turn(3.13, latch)
+        self.assertEqual(-1.0, latch)
+        self.assertLess(omega, 0.0)
+
+    def test_goto_keeps_direction_while_reported_yaw_straddles(self):
+        latch = None
+        signs = set()
+        for reported_yaw in (3.13, -3.13, 3.14, -3.12, 3.13):
+            v, omega, done, latch = goto_command(
+                (0.0, 0.0, reported_yaw), (1.2, 0.0), latch)
+            self.assertFalse(done)
+            self.assertEqual(0.0, v)
+            signs.add(1 if omega > 0 else -1)
+        self.assertEqual(1, len(signs))
+
+    def test_goto_opposite_turn_completes_under_wrap_noise(self):
+        # Integrate the true heading under the commanded rotation
+        # while the reported heading straddles the wrap boundary
+        # (an alternating +/-0.04 rad reporting offset around +/-pi,
+        # as the odometry did in the observed stall).
+        true_yaw = math.pi - 0.02
+        latch = None
+        signs = set()
+        steps = 0
+        while steps < 400:
+            offset = 0.04 if steps % 2 == 0 else -0.04
+            reported = wrap_angle(true_yaw + offset)
+            if abs(wrap_angle(0.0 - reported)) <= 0.35:
+                break  # rotate phase over; the drive phase follows
+            v, omega, done, latch = goto_command(
+                (0.0, 0.0, reported), (1.2, 0.0), latch)
+            self.assertFalse(done)
+            self.assertEqual(0.0, v)
+            signs.add(1 if omega > 0 else -1)
+            true_yaw += omega * 0.05
+            steps += 1
+        self.assertLess(steps, 400)
+        self.assertGreater(steps, 10)  # the turn really happened
+        self.assertEqual(1, len(signs))
+
+    def test_align_keeps_direction_while_reported_yaw_straddles(self):
+        latch = None
+        signs = set()
+        for reported_yaw in (-3.13, 3.13, -3.14, 3.12):
+            omega, done, latch = align_command(reported_yaw, 0.0, latch)
+            self.assertFalse(done)
+            signs.add(1 if omega > 0 else -1)
+        self.assertEqual(1, len(signs))
+
+    def test_latch_clears_outside_the_rotate_phase(self):
+        v, omega, done, latch = goto_command(
+            (0.0, 0.0, 0.1), (1.2, 0.0), -1.0)
+        self.assertFalse(done)
+        self.assertGreater(v, 0.0)
+        self.assertIsNone(latch)
 
 
 class RouteSelection(unittest.TestCase):
