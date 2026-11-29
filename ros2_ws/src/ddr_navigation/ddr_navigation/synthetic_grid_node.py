@@ -12,8 +12,13 @@ simulator topics:
   reading is placed with the pose at its measurement time; using
   the newest pose instead lets transport timing decide the
   effective pose age, which smears endpoints along walls while
-  the robot rotates (Issue #157). When the TF buffer does not
-  cover the stamp yet, the newest pose is the fallback.
+  the robot rotates (Issue #157). The stamped lookup waits up
+  to tf_lookup_timeout_sec for the buffer to cover the stamp:
+  the correction that completes the chain is published only
+  after the mapping stack's processing, and a lookup without a
+  wait lost that race structurally and fell back for every
+  reading (Issue #201). When the stamp is still not covered
+  after the wait, the newest pose is the fallback.
 - The robot's map-frame trajectory is carved as free space.
 
 The composed grid is published as nav_msgs/OccupancyGrid on
@@ -94,6 +99,40 @@ def pose_from_transform(transform):
     return (t.x, t.y, yaw_from_quaternion(q.x, q.y, q.z, q.w))
 
 
+class StampedPoseLookup:
+    """Pose lookup policy behind the node's TF access.
+
+    ``lookup`` is a callable (stamp, timeout_sec) -> transform or
+    None; a stamp of None asks for the latest transform. A stamped
+    request is first tried with the configured wait so the TF
+    buffer can catch up with the correction published after the
+    mapping stack's processing; only when that still returns
+    nothing does the lookup fall back to the latest transform,
+    and the caller records the placement as a fallback. Requests
+    without a stamp (trajectory carving has no measurement time)
+    never wait and are never counted as fallbacks.
+    """
+
+    def __init__(self, lookup, stamped_timeout_sec):
+        self._lookup = lookup
+        self._stamped_timeout_sec = stamped_timeout_sec
+
+    def pose(self, stamp):
+        """Return (pose, used_fallback); pose None if unknown."""
+        if stamp is not None:
+            transform = self._lookup(stamp, self._stamped_timeout_sec)
+            if transform is not None:
+                return pose_from_transform(transform), False
+            transform = self._lookup(None, 0.0)
+            if transform is not None:
+                return pose_from_transform(transform), True
+            return None, True
+        transform = self._lookup(None, 0.0)
+        if transform is not None:
+            return pose_from_transform(transform), False
+        return None, False
+
+
 def sensor_pose(robot_pose, offset_x, offset_y, offset_yaw):
     """Map-frame sensor pose from a map-frame robot pose + offset."""
     rx, ry, ryaw = robot_pose
@@ -126,6 +165,7 @@ def main(argv=None):
     try:
         import rclpy
         from nav_msgs.msg import OccupancyGrid
+        from rclpy.duration import Duration
         from rclpy.node import Node
         from rclpy.qos import DurabilityPolicy, QoSProfile, \
             ReliabilityPolicy
@@ -174,7 +214,17 @@ def main(argv=None):
                 self._sonar_record_file.flush()
 
             self._tf_buffer = Buffer()
-            self._tf_listener = TransformListener(self._tf_buffer, self)
+            # spin_thread=True: the stamped lookup below waits
+            # inside subscription callbacks, and on the node's own
+            # single-threaded executor that wait could never
+            # observe new TF data (the waiting callback would
+            # starve the /tf subscription), so the listener spins
+            # the node on a dedicated thread.
+            self._tf_listener = TransformListener(
+                self._tf_buffer, self, spin_thread=True)
+            self._pose_lookup = StampedPoseLookup(
+                self._lookup_transform,
+                self.get_parameter("tf_lookup_timeout_sec").value)
 
             sensor_qos = QoSProfile(depth=10,
                                     reliability=ReliabilityPolicy
@@ -222,6 +272,15 @@ def main(argv=None):
             self.declare_parameter("save_period_sec", 5.0)
             self.declare_parameter("output_dir", "/tmp/synthetic_grid")
             self.declare_parameter("map_name", "synthetic_grid")
+            # Wait budget [s] for the stamped TF lookup that
+            # places sonar readings (see StampedPoseLookup). 0
+            # disables the wait, which is the behaviour before
+            # Issue #201: a stamped lookup the buffer does not
+            # cover yet falls back to the newest pose at once.
+            # Placements whose mapping stack publishes its
+            # correction after a processing cycle set a budget
+            # covering that publication lag in their parameters.
+            self.declare_parameter("tf_lookup_timeout_sec", 0.0)
             self.declare_parameter("sonar_record_enabled", False)
             self.declare_parameter("sonar_record_path", "")
             self.declare_parameter("sonar_topics", DEFAULT_SONAR_TOPICS)
@@ -268,26 +327,35 @@ def main(argv=None):
             """Map -> base_link pose as (x, y, yaw), or None."""
             return self._robot_pose_checked(stamp)[0]
 
+        def _lookup_transform(self, stamp, timeout_sec):
+            """TF map -> base_link at stamp, or None if unavailable.
+
+            A stamp of None asks for the latest transform.
+            timeout_sec is tf2's wait for the buffer to cover the
+            stamp (wall-clock seconds, polled by tf2_ros); 0 does
+            not wait.
+            """
+            when = rclpy.time.Time() if stamp is None else stamp
+            try:
+                return self._tf_buffer.lookup_transform(
+                    "map", "base_link", when,
+                    timeout=Duration(seconds=timeout_sec))
+            except TransformException:
+                return None
+
         def _robot_pose_checked(self, stamp):
             """Return the robot pose and whether stamped lookup fell back.
 
             With a stamp (a reading's header time), the transform
             is interpolated at that time so the reading is placed
-            with the pose at its measurement time. When the buffer
-            does not cover the stamp yet, the latest transform is
-            the fallback. Without a stamp, the latest transform is
+            with the pose at its measurement time; the lookup
+            waits up to tf_lookup_timeout_sec for the buffer to
+            cover the stamp (StampedPoseLookup). When the stamp
+            is still not covered, the latest transform is the
+            fallback. Without a stamp, the latest transform is
             used (trajectory carving has no measurement time).
             """
-            when = rclpy.time.Time() if stamp is None else stamp
-            try:
-                transform = self._tf_buffer.lookup_transform(
-                    "map", "base_link", when)
-            except TransformException:
-                if stamp is None:
-                    return None, False
-                pose, _ = self._robot_pose_checked(None)
-                return pose, True
-            return pose_from_transform(transform), False
+            return self._pose_lookup.pose(stamp)
 
         def _on_cloud(self, msg):
             if msg.header.frame_id != "map" and not self._cloud_warned:
