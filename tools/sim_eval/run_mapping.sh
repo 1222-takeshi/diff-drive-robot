@@ -13,8 +13,9 @@
 # shows: plain (default), obstacles or house -- the additional
 # scenarios of docs/sim-cam-extra-scenarios.md (Issue #182). It
 # picks the drive_mapping route (house drives its registered
-# 14-point lap; obstacles keeps the default route) and is
-# recorded in the run directory for the evaluation.
+# 14-point lap; obstacles drives its registered route -- the
+# square circuit plus a reverse lap, as amended on 2026-11-29)
+# and is recorded in the run directory for the evaluation.
 export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
@@ -25,7 +26,8 @@ cd /tmp/i145
 
 SCENARIO=${SCENARIO:-plain}
 case "$SCENARIO" in
-  plain|obstacles) ROUTE_ARG="" ;;
+  plain) ROUTE_ARG="" ;;
+  obstacles) ROUTE_ARG="--route obstacles" ;;
   house) ROUTE_ARG="--route house" ;;
   *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles or house)"; exit 2 ;;
 esac
@@ -88,7 +90,7 @@ PID_HZ=$!
 sleep 8
 kill $PID_HZ 2>/dev/null
 echo "=== starting drive"
-# $ROUTE_ARG is intentionally unquoted: it is empty or "--route house".
+# $ROUTE_ARG is intentionally unquoted: it is empty or a --route option.
 python3 -m tools.sim_eval.drive_mapping $RUN/phases.json $ROUTE_ARG > $RUN/drive.log 2>&1
 echo "drive exit: $?"
 sleep 8

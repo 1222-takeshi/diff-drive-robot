@@ -6,9 +6,10 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from drive_mapping import (  # noqa: E402
-    LAP_WAYPOINTS, _parse_argv, align_command, build_segments, clamp,
-    goto_command, lap2_segment_index, latched_turn, load_lap_waypoints,
-    spin_command, wrap_angle)
+    LAP_WAYPOINTS, _parse_argv, align_command, build_lap_segments,
+    build_segments, clamp, goto_command, lap2_segment_index,
+    lap_start_segment_index, latched_turn, load_lap_waypoints,
+    load_route_laps, spin_command, wrap_angle)
 
 
 class WrapAngle(unittest.TestCase):
@@ -160,9 +161,45 @@ class RouteSelection(unittest.TestCase):
         self.assertEqual(build_segments(),
                          build_segments(load_lap_waypoints("default")))
 
-    def test_obstacles_route_keeps_the_default(self):
-        # Scenario A's registration keeps the default route.
+    def test_obstacles_lap_keeps_the_default_square_circuit(self):
+        # Scenario A's normal laps keep the default square circuit;
+        # the 2026-11-29 amendment appends a reverse lap (below).
         self.assertEqual(LAP_WAYPOINTS, load_lap_waypoints("obstacles"))
+
+    def test_default_route_laps_are_the_square_circuit_twice(self):
+        laps = load_route_laps("default")
+        self.assertEqual([LAP_WAYPOINTS, LAP_WAYPOINTS], laps)
+        self.assertEqual(build_segments(), build_lap_segments(laps))
+
+    def test_house_route_laps_repeat_the_house_lap(self):
+        waypoints = load_lap_waypoints("house")
+        laps = load_route_laps("house")
+        self.assertEqual([waypoints, waypoints], laps)
+        self.assertEqual(build_segments(waypoints),
+                         build_lap_segments(laps))
+
+    def test_obstacles_route_appends_the_reverse_lap(self):
+        laps = load_route_laps("obstacles")
+        self.assertEqual(3, len(laps))
+        self.assertEqual(LAP_WAYPOINTS, laps[0])
+        self.assertEqual(LAP_WAYPOINTS, laps[1])
+        # The reverse lap is the square circuit mirrored in y: the
+        # same lines traversed in the opposite direction.
+        mirrored = [(x, -y) for x, y in LAP_WAYPOINTS]
+        self.assertEqual(mirrored, laps[2])
+        segments = build_lap_segments(laps)
+        # (spin + lap) per lap, plus the final alignment.
+        self.assertEqual(3 * (1 + len(LAP_WAYPOINTS)) + 1, len(segments))
+        self.assertEqual(("spin",), segments[0])
+        self.assertEqual(("align", 0.0), segments[-1])
+        lap2_index = lap_start_segment_index(laps, 1)
+        lap3_index = lap_start_segment_index(laps, 2)
+        self.assertEqual(lap2_segment_index(), lap2_index)
+        self.assertEqual(("spin",), segments[lap2_index])
+        self.assertEqual(("spin",), segments[lap3_index])
+        reverse_gotos = [tuple(segment[1:]) for segment in
+                         segments[lap3_index + 1:-1]]
+        self.assertEqual(mirrored, reverse_gotos)
 
     def test_house_route_shape(self):
         waypoints = load_lap_waypoints("house")
