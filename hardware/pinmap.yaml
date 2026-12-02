@@ -47,20 +47,24 @@ pinmap:
     notes: Pololu MiniIMU-9 v5 (LSM6DS33 + LIS3MDL), pins soldered
 
   encoder_left:
-    model: LM393
+    model: LM393 photo interrupter module
     signal:
       gpio: 6
       physical_pin: 9
+      type: D0 (digital output)
     power: 3V3
-    status: pending_delivery
+    status: connected
+    verified: 2026-09-18
 
   encoder_right:
-    model: LM393
+    model: LM393 photo interrupter module
     signal:
       gpio: 7
       physical_pin: 10
+      type: D0 (digital output)
     power: 3V3
-    status: pending_delivery
+    status: connected
+    verified: 2026-09-18
 
   lidar:
     model: YDLIDAR X4
@@ -79,6 +83,7 @@ notes:
   - 右モーター(Motor B)の極性は2026-07-25に実機確認済み（B-1B=正転、B-1A=逆転）
   - PWM出力はGP2-GP5のいずれにも適用可能です
   - Pololu MiniIMU-9 v5はI2C0 (GP8/GP9)、LSM6DS33=0x6B, LIS3MDL=0x1E
-  - LM393エンコーダはGP6/GP7（到着待ち）
+  - LM393エンコーダはGP6/GP7に接続済み（D0出力、3.3V駆動。配線は2026-09-18に実機確認済み）
+  - エンコーダディスクのスリット数は未確定（写真では20に見えるが暫定値。手回し計測で確定する）
   - YDLIDAR X4はホスト側USBに直接接続（Picoには接続しない）
   - I2Cラインはモーター配線と並走させないこと（ノイズ対策）

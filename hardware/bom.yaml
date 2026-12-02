@@ -36,7 +36,11 @@ bom:
       no_load_current: unknown
       stall_current: unknown
       gear_ratio: unknown
-    notes: L9110S MOTOR Aに接続。正転方向は実機確認待ち。
+    notes: >
+      L9110S MOTOR Aに接続。正転方向（A-1B=正転、A-1A=逆転）は
+      2026-07-25に実機確認済み（pinmap.yamlが正本）。
+      正式型番は不明でTTモーター系と推定。定格電圧・無負荷電流・
+      拘束電流は未確認（OQ-01〜04）。
 
   - id: mot-002
     category: motor
@@ -49,7 +53,11 @@ bom:
       no_load_current: unknown
       stall_current: unknown
       gear_ratio: unknown
-    notes: L9110S MOTOR Bに接続。鏡向きのため極性が逆の可能性あり。
+    notes: >
+      L9110S MOTOR Bに接続。正転方向（B-1B=正転、B-1A=逆転）は
+      2026-07-25に実機確認済み（pinmap.yamlが正本）。
+      正式型番は不明でTTモーター系と推定。定格電圧・無負荷電流・
+      拘束電流は未確認（OQ-01〜04）。
 
   - id: chassis-001
     category: chassis
@@ -68,9 +76,14 @@ bom:
     quantity: 2
     status: confirmed
     specifications:
-      diameter: unknown
-      width: unknown
-    notes: 車輪径は実測待ち
+      diameter: 67.183
+      width: 24.567
+    notes: >
+      単位はmm。2026-11-29実測の代表値（ノギス計測の平均値）。
+      車輪径は左67.37・右67.00、タイヤ幅は左24.70・右24.43で、
+      代表値は本人のROS 2パラメータ（wheel_diameter 0.067183m、
+      wheel_width 0.024567m）を採用した。
+      記録は docs/measurement-record-20261129.md。
 
   - id: caster-001
     category: caster
@@ -84,30 +97,51 @@ bom:
     category: encoder
     name: Encoder Disc
     quantity: 2
-    status: owned_no_sensor
+    status: owned
     specifications:
       slit_count: unknown
     notes: >
-      ディスクは車体に付属。読み取りセンサー（フォトインタラプタ等）は未所持。
-      TODO: スリット数を実測する。センサー選定はM3で実施。
+      ディスクは車体に付属し、車輪軸に装着済み（2026-09-18に写真で
+      確認、Issue #50）。スリット数は未確定で、写真では20に見えるが
+      暫定値。目視カウントと手回し1回転のedge数計測で確定する
+      （推測で埋めない）。読み取りセンサーは enc-002。
+
+  - id: enc-002
+    category: encoder
+    name: Encoder Sensor Module (LM393 Photo Interrupter)
+    quantity: 2
+    status: owned
+    specifications:
+      comparator: LM393-based module
+      output: D0 (digital)
+      supply_voltage: 3.3V
+      connection: GP6 (left) / GP7 (right)
+    notes: >
+      フォトインタラプタ式の速度検出モジュール。左右とも装着・
+      接続済みで、VCC 3.3V・D0出力をPico GP6/GP7へ接続している
+      ことを2026-09-18に実機確認済み（Issue #50）。
+      単一channelのため回転方向の判別はできない。
 
   - id: pwr-001
     category: power
     name: AA NiMH Battery Pack (4-cell)
     quantity: 1
-    status: planned
+    status: owned
     specifications:
       cells: 4
       chemistry: NiMH
       nominal_voltage: 4.8V
       capacity: unknown
-    notes: モーター電源第一候補。容量は使用する電池に依存。
+    notes: >
+      モーター電源第一候補。電池4本と充電器は手持ちあり
+      （2026-11-29確認、Issue #126）。電源構成としての最終確定は
+      OQ-10（モーター定格の確定後）。容量は使用する電池に依存。
 
   - id: lidar-001
     category: lidar
     name: YDLIDAR X4
     quantity: 1
-    status: planned
+    status: owned
     specifications:
       type: 2D LiDAR
       fov: 360
@@ -116,7 +150,7 @@ bom:
       angular_resolution: 0.5
       scan_frequency: 5-12
       interface: USB
-    notes: M4 SLAM/Nav2用。USB接続（シリアル変換不要）。
+    notes: M4 SLAM/Nav2用。USB接続（シリアル変換不要）。所持済みで、ROS 2で /scan 約8.2Hzを実機確認済み。
 
   - id: imu-001
     category: imu
