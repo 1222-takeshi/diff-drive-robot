@@ -30,3 +30,14 @@ VelocityCommand parse_velocity_command(const char *line) {
     cmd.valid = true;
     return cmd;
 }
+
+DiagCommand parse_diag_command(const char *line) {
+    if (line == nullptr) return DiagCommand::kNone;
+
+    if (strcmp(line, "DIAG ON") == 0) return DiagCommand::kOn;
+    if (strcmp(line, "DIAG OFF") == 0) return DiagCommand::kOff;
+    if (strcmp(line, "DIAG ZERO") == 0) return DiagCommand::kZero;
+    if (strcmp(line, "DIAG READ") == 0) return DiagCommand::kRead;
+
+    return DiagCommand::kNone;
+}
