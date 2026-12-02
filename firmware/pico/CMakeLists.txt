@@ -22,6 +22,7 @@ add_executable(ddr_firmware
     src/protocol.cpp
     src/imu.cpp
     src/encoder.cpp
+    src/encoder_diag.cpp
     src/pid.cpp
 )
 
@@ -48,4 +49,7 @@ if(BUILD_TESTS)
     add_executable(test_direction_gate tests/test_direction_gate.cpp src/direction_gate.cpp)
     target_include_directories(test_direction_gate PRIVATE src)
     add_test(NAME direction_gate_tests COMMAND test_direction_gate)
+    add_executable(test_encoder_diag tests/test_encoder_diag.cpp src/encoder_diag.cpp src/protocol.cpp)
+    target_include_directories(test_encoder_diag PRIVATE src)
+    add_test(NAME encoder_diag_tests COMMAND test_encoder_diag)
 endif()

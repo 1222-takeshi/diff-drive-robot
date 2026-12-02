@@ -11,11 +11,13 @@
 #include "protocol.h"
 #include "imu.h"
 #include "encoder.h"
+#include "encoder_diag.h"
 #include "pid.h"
 
 static DriveSystem drive;
 static IMU imu;
 static EncoderPair encoders;
+static EncoderDiag encoder_diag;
 static PidController pid_left;
 static PidController pid_right;
 static DirectionGate gate_left(DIRECTION_STOP_MS);
@@ -45,7 +47,57 @@ static float vel_to_target_rpm(int16_t vel) {
     return static_cast<float>(vel) / 255.0f * TARGET_RPM_MAX;
 }
 
+static void handle_diag_command(DiagCommand diag) {
+    switch (diag) {
+        case DiagCommand::kOn:
+            encoder_diag.enter();
+            target_left = 0;
+            target_right = 0;
+            ramped_rpm_l = 0.0f;
+            ramped_rpm_r = 0.0f;
+            drive.stop();
+            // Same bookkeeping as the watchdog stop: the gates keep
+            // their last direction, so a reversal after the
+            // diagnostic still waits out the remaining dwell.
+            gate_left.notify_stopped(to_ms_since_boot(get_absolute_time()));
+            gate_right.notify_stopped(to_ms_since_boot(get_absolute_time()));
+            pid_left.reset();
+            pid_right.reset();
+            printf("DIAG ON\n");
+            break;
+        case DiagCommand::kOff:
+            if (!encoder_diag.active()) return;
+            encoder_diag.exit();
+            printf("DIAG OFF\n");
+            break;
+        case DiagCommand::kZero:
+            if (!encoder_diag.active()) return;
+            encoder_diag.zero();
+            printf("DIAG ZERO\n");
+            break;
+        case DiagCommand::kRead:
+            if (!encoder_diag.active()) return;
+            printf("DIAG COUNT %ld %ld\n",
+                   static_cast<long>(encoder_diag.left_total()),
+                   static_cast<long>(encoder_diag.right_total()));
+            break;
+        case DiagCommand::kNone:
+            break;
+    }
+}
+
 static void handle_command(const char *line) {
+    DiagCommand diag = parse_diag_command(line);
+    if (diag != DiagCommand::kNone) {
+        handle_diag_command(diag);
+        return;
+    }
+
+    // While the diagnostic is active the drive stays disabled: VEL
+    // lines are ignored and do not refresh the command watchdog, so
+    // after DIAG OFF a fresh VEL command is required to move again.
+    if (encoder_diag.active()) return;
+
     VelocityCommand cmd = parse_velocity_command(line);
     if (!cmd.valid) return;
 
@@ -77,6 +129,20 @@ static float ramp_toward(float current, float target, float max_step) {
 static void pid_control(float dt_sec, uint32_t now_ms) {
     int32_t pulses_l = encoders.read_left_and_reset();
     int32_t pulses_r = encoders.read_right_and_reset();
+
+    if (encoder_diag.active()) {
+        // Encoder diagnostic (issue #225): the motor output stays
+        // disabled and the pulses go to the cumulative counters
+        // instead of the RPM calculation, so a wheel turned by hand
+        // with the motor power off can be counted. No ENC line is
+        // emitted in this mode.
+        encoder_diag.add(pulses_l, pulses_r);
+        drive.set_velocity(gate_left.apply(0, now_ms),
+                           gate_right.apply(0, now_ms));
+        pid_left.reset();
+        pid_right.reset();
+        return;
+    }
 
     float measured_rpm_l = encoder_to_rpm(pulses_l, dt_sec);
     float measured_rpm_r = encoder_to_rpm(pulses_r, dt_sec);
