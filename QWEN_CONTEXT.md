@@ -72,7 +72,7 @@ AliExpress「Avoidance Tracking Motor Smart Car Set」をベースに、Raspberr
 - M0: HW文書化 + スモークテスト（現在）
 - M1: Pico SDK モーター制御 + USBシリアルプロトコル
 - M2: ROS 2 ワークスペース + base driver + URDF + teleop
-- M3: エンコーダ + 車輪速度制御 + オドメトリ + BNO055
+- M3: エンコーダ + 車輪速度制御 + オドメトリ + IMU融合（Pololu MiniIMU-9 v5。BNO055 は旧候補で現行ではない）
 - M4: YDLIDAR X4 + SLAM Toolbox + Nav2
 
 ## コーディングルール
