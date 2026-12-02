@@ -21,8 +21,15 @@
 
 #define ENCODER_LEFT_PIN 6
 #define ENCODER_RIGHT_PIN 7
+// ENCODER_SLITS is provisional: the actual slit count is not confirmed yet
+// (a photo suggests 20, but that is tentative). Do not change it by
+// guesswork; update it only after the encoder diagnostic measurement
+// (motor power off, count rising edges over one hand-turned revolution,
+// at least 3 times per side).
 #define ENCODER_SLITS 24
-#define WHEEL_DIAMETER_MM 65.0f
+// Representative wheel diameter from the 2026-11-29 caliper measurements
+// (left 67.37 mm, right 67.00 mm; see docs/measurement-record-20261129.md).
+#define WHEEL_DIAMETER_MM 67.183f
 
 #define PID_KP 0.3f
 #define PID_KI 0.1f
