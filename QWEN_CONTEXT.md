@@ -4,7 +4,7 @@ AIエージェント（Qwen）向けプロジェクトコンテキスト。
 
 ## プロジェクト目的
 
-AliExpress「Avoidance Tracking Motor Smart Car Set」をベースに、Raspberry Pi Pico + ROS 2 で差動二輪移動ロボットを開発する。最終目標は Nav2 自律走行。
+AliExpress「Avoidance Tracking Motor Smart Car Set」をベースに、Raspberry Pi Pico + ROS 2 で差動二輪移動ロボットを開発する。開発の段階付けは docs/roadmap.md の実機フェーズ P0〜P5 を正本とする。
 
 ## 現在のHW構成
 
@@ -14,7 +14,8 @@ AliExpress「Avoidance Tracking Motor Smart Car Set」をベースに、Raspberr
 | L9110S | デュアルDCモータードライバ | 確定 |
 | DCギヤモーター × 2 | 左右駆動 | 確定（型番不明） |
 | 車体・車輪・キャスター | シャーシ | 確定 |
-| エンコーダディスク | 速度検出 | 所持（センサー未所持） |
+| エンコーダディスク＋LM393系センサー × 2 | 速度検出 | 所持・接続済み（3.3V、D0、左 GP6／右 GP7、2026-09-18 確認） |
+| Pololu MiniIMU-9 v5 | IMU（LSM6DS33＋LIS3MDL） | 接続済み（SDA GP8／SCL GP9、I2C0） |
 
 ## 確定配線
 
@@ -28,7 +29,7 @@ AliExpress「Avoidance Tracking Motor Smart Car Set」をベースに、Raspberr
 
 - MOTOR A = 左モーター
 - MOTOR B = 右モーター
-- 左右モーターは鏡向きのため前進時極性が逆になる可能性あり（実機確認待ち）
+- モーターの正転・逆転方向は 2026-07-25 に実機確認済み（左: 正転 GP3／逆転 GP2、右: 正転 GP5／逆転 GP4）
 
 ## 電源構成
 
@@ -46,7 +47,7 @@ AliExpress「Avoidance Tracking Motor Smart Car Set」をベースに、Raspberr
 
 ## 安全要件
 
-- PWM上限: 25%
+- PWM上限: 75%（Issue #17 で 25% から変更。ただし Pico 書き込み済み Firmware の版数は未確認のため、MN1 セッションのフェーズ0で確認する）
 - 指令タイムアウト: 300ms
 - 初期テストは車輪を浮かせて実施
 - 初回は片方モーターのみ接続
@@ -60,12 +61,11 @@ AliExpress「Avoidance Tracking Motor Smart Car Set」をベースに、Raspberr
 - モーター正式型番
 - モーター定格電圧
 - モーター無負荷電流 / 拘束電流
-- 車輪径
-- 左右車輪間距離
-- エンコーダディスクのスリット数
-- 左右モーターの正転方向
+- エンコーダディスクのスリット数（未確定。Encoder diagnostic による実測は Issue #225）
 - L9110Sで十分な電流を供給できるか
 - 最終的な電源構成
+
+なお、車輪径と左右車輪間距離は 2026-11-29 実測済み、左右モーターの正転方向は 2026-07-25 確認済みのため、未確認事項には含めない。
 
 ## 開発フェーズ
 
@@ -73,7 +73,7 @@ AliExpress「Avoidance Tracking Motor Smart Car Set」をベースに、Raspberr
 - M1: Pico SDK モーター制御 + USBシリアルプロトコル
 - M2: ROS 2 ワークスペース + base driver + URDF + teleop
 - M3: エンコーダ + 車輪速度制御 + オドメトリ + IMU融合（Pololu MiniIMU-9 v5。BNO055 は旧候補で現行ではない）
-- M4: YDLIDAR X4 + SLAM Toolbox + Nav2
+- M4: Global localization（実機フェーズ P4 に相当。Camera・LiDAR 等から手段を選択する。詳細は docs/roadmap.md の P0〜P5 を参照）
 
 ## コーディングルール
 

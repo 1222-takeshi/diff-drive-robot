@@ -40,4 +40,6 @@
 - [ ] 超音波（緊急停止）
 
 （2026-11-28 に YDLIDAR X4 + SLAM Toolbox + Nav2 から本線を変更した。
-経緯と段階の全体像は docs/roadmap.md を参照）
+2026-12-02 の再整理で実機フェーズは docs/roadmap.md の P0〜P5 に寄せ、
+本マイルストーンの項目は P4（Global localization）で活用する位置づけとした。
+直近は Encoder＋IMU の段階（P0〜P2）を先行させる。全体像は docs/roadmap.md を参照）
