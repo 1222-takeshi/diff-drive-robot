@@ -1,0 +1,713 @@
+"""Batch session runner for the registered scenarios (Issue #264).
+
+Stage-2 design (docs/psim-lsim-stage2-design.md, designs 2, 3 and
+6): the runner is the Mac-side orchestrator that takes one
+execution directive (one YAML file per session, format_version 1)
+and runs the registered flow end to end, from outside the existing
+run scripts (run_mapping.sh / run_arrival.sh), whose internals and
+preflights it does not change:
+
+    validate -> acquire occupancy -> player -> deploy -> mapping
+    -> mapping_eval -> arrival -> cleanup -> archive -> release
+
+The steps are the components built for the stage-2 split:
+player_control (#261) builds, launches and stops the DDPlayer,
+deploy_target (#262) puts the directive's target.commit into the
+shared container (rus-ros-jazzy; never created, restarted or
+stopped by anything here), sim_occupancy (#263) is the occupancy
+record, and the run scripts produce the stage-1 records (RUN_DIR,
+phase_results.json, run_manifest.json, result JSONs) exactly as
+in manual operation. The directive's player.* / target.commit
+values are supplied to the run scripts through the environment,
+so the manifest the scripts write carries the directive's values
+(design 3).
+
+Connection points left for the follow-up split items:
+
+- mapping_eval (G, #265): mapping_eval_hook(run_id) -> bool.
+  While no hook is connected the phase is recorded as
+  "not_connected" and the flow proceeds (until G lands, checking
+  the mapping verdict before arrival stays the operator's manual
+  step, as today). A connected hook returning False closes the
+  gate: arrival is skipped; cleanup and archive still run.
+- archive (I, #267): archive_hook(run_id). While no hook is
+  connected the phase is recorded as "not_connected" and the
+  records stay in the container's /tmp/<run_id>.
+- retry (H, #266): no hook; H builds on this report and on the
+  result JSONs, whose state vocabulary the runner never
+  reinterprets.
+
+Failure handling (design 6): a failure in the player or deploy
+step is an infrastructure-side failure -- the session is not
+started and nothing is recorded as a run; the report carries
+failure_class "infrastructure". The mapping / arrival exit codes
+are recorded in the report but never reinterpreted: the result
+JSONs stay authoritative for the measurement verdicts. Cleanup
+(stopping what the session left in the container, stopping a
+player this runner launched, releasing the occupancy) runs once
+the occupancy is acquired, whatever happened before it; a cleanup
+failure is reported separately from the run's own outcome.
+
+Exit codes: 0 the selected phases completed; 1 refused (the
+container is occupied); 2 the directive is invalid (unknown
+format_version, scenario mismatch, a commit that does not
+exist, ...); 3 infrastructure failure (player / deploy, or
+cleanup); 4 aborted (a run phase returned non-zero and the
+sequence stopped).
+
+Exercising the runner against the real player and container is
+Issue #268 (riding on this runner's first real run); the unit
+tests cover the sequencing, validation and failure branches with
+fake components. Nothing here changes the run scripts or the
+evaluation tools.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from tools.sim_eval import deploy_target, player_control, sim_occupancy
+
+FORMAT_VERSION = 1
+SCENARIOS = player_control.SCENARIOS
+PHASES = ("player", "deploy", "mapping", "mapping_eval", "arrival",
+          "cleanup", "archive")
+SESSION_PHASES = ("player", "deploy", "mapping", "mapping_eval",
+                  "arrival")
+DEFAULT_CONTAINER = deploy_target.DEFAULT_CONTAINER
+DEFAULT_HOLDER = "diff-drive-robot runner"
+DEFAULT_PLAYER_REPO = player_control.DEFAULT_REPO
+DEFAULT_ARCHIVE_ROOT = Path.home() / "workspace" / "ddr-wt"
+DEFAULT_EXPECTED_MINUTES = 60.0
+CONTAINER_REPO_DIR = deploy_target.CONTAINER_REPO_DIR
+
+EXIT_OK = 0
+EXIT_REFUSED = 1
+EXIT_INVALID = 2
+EXIT_INFRA = 3
+EXIT_ABORTED = 4
+
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_ISSUE_REF_RE = re.compile(r"#(\d+)")
+
+
+def now_iso():
+    """Current wall-clock time, ISO 8601 with timezone."""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def default_target_repo():
+    """The checkout this module belongs to (two levels up)."""
+    return Path(__file__).resolve().parents[2]
+
+
+class DirectiveError(ValueError):
+    """The execution directive is invalid; the session never starts."""
+
+
+@dataclass
+class Directive:
+    """A validated execution directive (design 3, format_version 1)."""
+
+    format_version: int
+    scenario: str
+    target_ref: str        # target.commit as written in the directive
+    target_commit: str     # resolved full hash in the target repo
+    player_commit: str     # resolved full hash in the player repo
+    player_scenario: str
+    phases: tuple = PHASES
+    run_id: str = None
+    memo: str = None
+
+
+# --- Directive loading and validation -------------------------------
+
+
+def load_directive(path):
+    """Read an execution directive YAML file into a dict."""
+    import yaml
+
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as e:
+        raise DirectiveError(f"cannot read directive {path}: {e}")
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise DirectiveError(f"{path}: invalid YAML: {e}")
+    if not isinstance(data, dict):
+        raise DirectiveError(f"{path}: not an execution directive "
+                             "(expected a mapping)")
+    return data
+
+
+def _require(mapping, key, where):
+    value = mapping.get(key)
+    if value is None:
+        raise DirectiveError(f"{where}.{key}: required")
+    return value
+
+
+def _validate_phases(raw):
+    if raw is None:
+        return PHASES
+    if not isinstance(raw, list) or not raw:
+        raise DirectiveError("phases: must be a non-empty list")
+    unknown = [p for p in raw if p not in PHASES]
+    if unknown:
+        raise DirectiveError(
+            f"phases: unknown phase(s) {unknown}; vocabulary is "
+            f"{list(PHASES)}")
+    return tuple(p for p in PHASES if p in raw)
+
+
+def _validate_run_id(raw):
+    if not isinstance(raw, str) or not _RUN_ID_RE.match(raw) \
+            or ".." in raw:
+        raise DirectiveError(
+            f"run_id: invalid run identifier {raw!r} (letters, digits, "
+            "'.', '_' and '-', not starting with a separator)")
+    return raw
+
+
+def generate_run_id(scenario, memo, exists, today=None):
+    """The default run_id (design 3): the existing naming practice.
+
+    <prefix>-run-<YYYYMMDD>, where the prefix is i<issue number>
+    when the memo names an issue (#145 style), else the scenario
+    name. A name that is already used gets a numeric suffix (-2,
+    -3, ...). `exists(run_id)` reports names already taken.
+    """
+    today = today or datetime.now().astimezone()
+    prefix = scenario
+    if memo:
+        match = _ISSUE_REF_RE.search(str(memo))
+        if match:
+            prefix = f"i{match.group(1)}"
+    base = f"{prefix}-run-{today.strftime('%Y%m%d')}"
+    candidate = base
+    suffix = 2
+    while exists(candidate):
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+def validate_directive(raw, components):
+    """Validate a raw directive against both repositories.
+
+    `components` supplies resolve_commit(repo, ref) and
+    run_id_exists(run_id). Returns a Directive with resolved
+    commits and the final run_id.
+    """
+    version = raw.get("format_version")
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise DirectiveError(
+            f"format_version: required, an integer (known: "
+            f"{FORMAT_VERSION}); got {version!r}")
+    if version != FORMAT_VERSION:
+        raise DirectiveError(
+            f"format_version: unknown version {version} (known: "
+            f"{FORMAT_VERSION}); refusing to reinterpret it")
+    scenario = _require(raw, "scenario", "directive")
+    if scenario not in SCENARIOS:
+        raise DirectiveError(
+            f"scenario: {scenario!r} is not one of {list(SCENARIOS)}")
+    target = raw.get("target")
+    if not isinstance(target, dict):
+        raise DirectiveError("target: required mapping with commit")
+    target_ref = _require(target, "commit", "target")
+    player = raw.get("player")
+    if not isinstance(player, dict):
+        raise DirectiveError("player: required mapping with commit "
+                             "and scenario")
+    player_ref = _require(player, "commit", "player")
+    player_scenario = _require(player, "scenario", "player")
+    if player_scenario != scenario:
+        raise DirectiveError(
+            f"player.scenario ({player_scenario!r}) must equal "
+            f"scenario ({scenario!r}): the registered flow builds "
+            "the player for the run's scenario")
+    target_commit = components.resolve_commit(
+        components.target_repo, str(target_ref))
+    if target_commit is None:
+        raise DirectiveError(
+            f"target.commit: {target_ref!r} does not exist in "
+            f"{components.target_repo}")
+    player_commit = components.resolve_commit(
+        components.player_repo, str(player_ref))
+    if player_commit is None:
+        raise DirectiveError(
+            f"player.commit: {player_ref!r} does not exist in "
+            f"{components.player_repo}")
+    head = components.resolve_commit(components.player_repo, "HEAD")
+    if head != player_commit:
+        raise DirectiveError(
+            f"player.commit: {player_ref!r} resolves to "
+            f"{player_commit}, but the player repo HEAD is {head}; "
+            "the player is built from the checkout, so check out "
+            "the requested commit first (the runner does not move "
+            "the checkout)")
+    phases = _validate_phases(raw.get("phases"))
+    memo = raw.get("memo")
+    run_id = raw.get("run_id")
+    if run_id is not None:
+        run_id = _validate_run_id(run_id)
+    else:
+        run_id = generate_run_id(
+            scenario, memo,
+            lambda candidate: components.run_id_exists(candidate))
+    return Directive(format_version=version, scenario=scenario,
+                     target_ref=str(target_ref),
+                     target_commit=target_commit,
+                     player_commit=player_commit,
+                     player_scenario=player_scenario, phases=phases,
+                     run_id=run_id, memo=memo)
+
+
+# --- Components -------------------------------------------------------
+
+
+class InfraError(RuntimeError):
+    """An infrastructure-side failure in a runner component."""
+
+
+@dataclass
+class RealComponents:
+    """The real components: the stage-2 tools and docker exec.
+
+    Every method is a thin wrapper; the sequencing logic in
+    run_session is what the unit tests exercise, through fakes
+    with the same method set.
+    """
+
+    target_repo: Path = field(default_factory=default_target_repo)
+    player_repo: Path = field(
+        default_factory=lambda: Path(DEFAULT_PLAYER_REPO).expanduser())
+    container: str = DEFAULT_CONTAINER
+    docker_bin: str = "docker"
+    occupancy_file: str = str(sim_occupancy.DEFAULT_FILE)
+    archive_root: Path = DEFAULT_ARCHIVE_ROOT
+    settle_sec: float = player_control.DEFAULT_SETTLE_SEC
+    sleep: object = time.sleep
+
+    # -- git ------------------------------------------------------
+    def resolve_commit(self, repo, ref):
+        """Full hash of ref in repo, or None when it does not exist."""
+        result = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--verify",
+             f"{ref}^{{commit}}"],
+            capture_output=True, text=True)
+        if result.returncode != 0:
+            return None
+        return result.stdout.strip() or None
+
+    def run_id_exists(self, run_id):
+        return (Path(self.archive_root) / run_id).exists()
+
+    # -- occupancy --------------------------------------------------
+    def occupancy_acquire(self, scenario, run_id, expected_minutes):
+        started = sim_occupancy.now_iso()
+        expected_end = sim_occupancy.expected_end_at(
+            started, expected_minutes)
+        return sim_occupancy.acquire(
+            self.occupancy_file, DEFAULT_HOLDER, scenario, run_id,
+            expected_end, started_at=started)
+
+    def occupancy_release(self, run_id):
+        return sim_occupancy.release(self.occupancy_file,
+                                     run_id=run_id)
+
+    # -- player -----------------------------------------------------
+    def player_launch(self, scenario):
+        """Build (unless skippable), launch and settle the player."""
+        try:
+            record, built = player_control.build_player(
+                self.player_repo, scenario)
+        except RuntimeError as e:
+            raise InfraError(f"player build failed: {e}")
+        player_control.stop_player(self.player_repo)
+        try:
+            pid = player_control.launch_player(self.player_repo)
+        except RuntimeError as e:
+            raise InfraError(f"player launch failed: {e}")
+        if not player_control.wait_settled(
+                pid, settle_sec=self.settle_sec):
+            raise InfraError(
+                f"player (pid {pid}) exited during the settle wait")
+        return {"build_record": record, "built": built, "pid": pid,
+                "info": player_control.player_info(self.player_repo)}
+
+    def player_stop(self):
+        return player_control.stop_player(self.player_repo)
+
+    # -- deploy -----------------------------------------------------
+    def deploy(self, commit):
+        return deploy_target.deploy(
+            commit, Path(self.target_repo), container=self.container,
+            docker_bin=self.docker_bin)
+
+    # -- container-side run scripts ---------------------------------
+    def _docker_exec(self, argv, env=None):
+        command = [self.docker_bin, "exec"]
+        for key, value in (env or {}).items():
+            command += ["-e", f"{key}={value}"]
+        command += [self.container] + argv
+        result = subprocess.run(command, capture_output=True,
+                                text=True)
+        return result.returncode, result.stdout, result.stderr
+
+    def _run_script(self, script, env):
+        argv = ["bash", f"{CONTAINER_REPO_DIR}/tools/sim_eval/{script}"]
+        returncode, _out, _err = self._docker_exec(argv, env=env)
+        return returncode
+
+    def run_mapping(self, run_id, scenario, manifest_env):
+        env = {"RUN_DIR": f"/tmp/{run_id}", "SCENARIO": scenario,
+               "KEEP_STACK": "1"}
+        env.update(manifest_env)
+        return self._run_script("run_mapping.sh", env)
+
+    def run_arrival(self, run_id, scenario):
+        env = {"RUN_DIR": f"/tmp/{run_id}", "SCENARIO": scenario}
+        return self._run_script("run_arrival.sh", env)
+
+    # -- cleanup ------------------------------------------------------
+    # The kill patterns are the run scripts' own (cleanup_nodes in
+    # run_mapping.sh, the arrival teardown in run_arrival.sh),
+    # reused verbatim: full command lines, never a bare "ros2
+    # launch", which would match unrelated processes.
+    KILL_PATTERNS = (
+        "lib/ddr_base_driver/base_driver_node",
+        "lib/rtabmap_slam/rtabmap",
+        "lib/ddr_navigation/synthetic_grid_node",
+        "lib/ddr_navigation/go_to_goal_node",
+        "tools.sim_eval.record",
+        "tools.sim_eval.drive_mapping",
+        "tools.sim_eval.verify_arrival",
+        "ros2 launch ddr_bringup sim.launch.py",
+        "ros2 launch ddr_navigation",
+    )
+    CHECK_PATTERN = ("base_driver_node|rtabmap_slam/rtabmap|"
+                     "synthetic_grid_node|go_to_goal_node|"
+                     "tools.sim_eval.drive_mapping|"
+                     "tools.sim_eval.verify_arrival")
+
+    def cleanup_container(self):
+        """Stop what a session leaves behind; verify nothing remains.
+
+        Returns {"ok": bool, "remaining": [process lines],
+        "detail": str}. pkill's own exit code is not an outcome
+        (1 only means nothing matched); the pgrep check afterwards
+        is the verdict, mirroring the run scripts' preflights.
+        """
+        for pattern in self.KILL_PATTERNS:
+            self._docker_exec(["pkill", "-9", "-f", pattern])
+        self.sleep(2)
+        returncode, stdout, stderr = self._docker_exec(
+            ["pgrep", "-af", self.CHECK_PATTERN])
+        if returncode == 0:
+            remaining = [line for line in stdout.splitlines()
+                         if line.strip()]
+            return {"ok": not remaining, "remaining": remaining,
+                    "detail": "leftover sim processes remain"}
+        if returncode == 1:
+            return {"ok": True, "remaining": [],
+                    "detail": "no sim processes remain"}
+        return {"ok": False, "remaining": [],
+                "detail": f"pgrep check failed (exit {returncode}): "
+                          f"{stderr.strip()}"}
+
+
+# --- Session sequencing -----------------------------------------------
+
+
+def _phase_entry(phase, status, exit_code=None, detail=None):
+    return {"phase": phase, "status": status,
+            "exit_code": exit_code, "detail": detail}
+
+
+def _manifest_env(directive, player_result):
+    """The values the run scripts' manifest writing reads (design 3)."""
+    env = {"DDR_TARGET_COMMIT": directive.target_commit}
+    info = (player_result or {}).get("info") or {}
+    supplied = {"PLAYER_COMMIT": info.get("commit"),
+                "PLAYER_SCENARIO": info.get("scenario"),
+                "PLAYER_UNITY_VERSION": info.get("unity_version"),
+                "PLAYER_BUILT_AT": info.get("built_at")}
+    env.update({k: v for k, v in supplied.items() if v is not None})
+    return env
+
+
+def run_session(raw_directive, components, mapping_eval_hook=None,
+                archive_hook=None,
+                expected_minutes=DEFAULT_EXPECTED_MINUTES,
+                log=None):
+    """Run one session; return (exit_code, report).
+
+    mapping_eval_hook(run_id) -> bool and archive_hook(run_id)
+    are the connection points for G (#265) and I (#267); both
+    default to None (not connected). `log` receives progress
+    lines (default: stderr).
+    """
+    log = log or (lambda line: print(line, file=sys.stderr))
+    report = {"tool": "tools.sim_eval.run_session",
+              "started_at": now_iso(), "result": None,
+              "failure_class": None, "phases": [], "cleanup": None}
+    try:
+        directive = validate_directive(raw_directive, components)
+    except DirectiveError as e:
+        report["result"] = "invalid"
+        report["detail"] = str(e)
+        report["finished_at"] = now_iso()
+        return EXIT_INVALID, report
+    report["run_id"] = directive.run_id
+    report["scenario"] = directive.scenario
+    report["target_commit"] = directive.target_commit
+    report["player_commit"] = directive.player_commit
+    report["phases_selected"] = list(directive.phases)
+    phases = directive.phases
+    log(f"run_session: run_id={directive.run_id} "
+        f"scenario={directive.scenario} "
+        f"target={directive.target_commit[:8]} "
+        f"player={directive.player_commit[:8]}")
+
+    acquired = False
+    if any(p in phases for p in SESSION_PHASES):
+        try:
+            document = components.occupancy_acquire(
+                directive.scenario, directive.run_id,
+                expected_minutes)
+        except sim_occupancy.OccupiedError as e:
+            report["result"] = "refused"
+            report["detail"] = ("container already occupied; "
+                                "not starting")
+            report["occupancy"] = sim_occupancy.describe(e.document)
+            report["finished_at"] = now_iso()
+            return EXIT_REFUSED, report
+        except Exception as e:
+            # A broken occupancy record (unknown version, unreadable
+            # file) is never read as "free": refuse with an error.
+            report["result"] = "error"
+            report["detail"] = f"occupancy record: {e}"
+            report["finished_at"] = now_iso()
+            return EXIT_INVALID, report
+        acquired = True
+        report["occupancy"] = document
+
+    exit_code = EXIT_OK
+    sequence_ok = True
+    player_started = False
+    player_result = None
+    try:
+        if "player" in phases:
+            try:
+                player_result = components.player_launch(
+                    directive.scenario)
+                player_started = True
+                report["phases"].append(_phase_entry(
+                    "player", "ok",
+                    detail={"built": player_result.get("built"),
+                            "pid": player_result.get("pid")}))
+            except Exception as e:
+                report["phases"].append(_phase_entry(
+                    "player", "failed", detail=str(e)))
+                report["result"] = "infra_failure"
+                report["failure_class"] = "infrastructure"
+                exit_code = EXIT_INFRA
+                sequence_ok = False
+        if sequence_ok and "deploy" in phases:
+            try:
+                record = components.deploy(directive.target_commit)
+                report["phases"].append(_phase_entry(
+                    "deploy", "ok",
+                    detail={"deployed_commit":
+                            record.get("target_commit")}))
+            except Exception as e:
+                report["phases"].append(_phase_entry(
+                    "deploy", "failed", detail=str(e)))
+                report["result"] = "infra_failure"
+                report["failure_class"] = "infrastructure"
+                exit_code = EXIT_INFRA
+                sequence_ok = False
+        if sequence_ok and "mapping" in phases:
+            try:
+                rc = components.run_mapping(
+                    directive.run_id, directive.scenario,
+                    _manifest_env(directive, player_result))
+            except Exception as e:
+                report["phases"].append(_phase_entry(
+                    "mapping", "failed", detail=str(e)))
+                rc = None
+            else:
+                report["phases"].append(_phase_entry(
+                    "mapping", "ok" if rc == 0 else "failed",
+                    exit_code=rc))
+            if rc != 0:
+                # The stack the arrival phase attaches to is not
+                # there; the sequence stops. The mapping outcome
+                # itself is judged from the run's records, not here.
+                report["result"] = "aborted"
+                exit_code = EXIT_ABORTED
+                sequence_ok = False
+        if sequence_ok and "mapping_eval" in phases:
+            if mapping_eval_hook is None:
+                report["phases"].append(_phase_entry(
+                    "mapping_eval", "not_connected",
+                    detail="no hook connected (Issue #265); the "
+                           "mapping verdict is not gating arrival"))
+            else:
+                try:
+                    verdict = mapping_eval_hook(directive.run_id)
+                except Exception as e:
+                    # A gate that cannot answer does not open.
+                    report["phases"].append(_phase_entry(
+                        "mapping_eval", "failed", detail=str(e)))
+                    verdict = False
+                else:
+                    report["phases"].append(_phase_entry(
+                        "mapping_eval", "ok",
+                        detail={"verdict": "pass" if verdict
+                                else "fail"}))
+                if not verdict:
+                    sequence_ok = False
+                    if "arrival" in phases:
+                        report["phases"].append(_phase_entry(
+                            "arrival", "skipped",
+                            detail="mapping_eval gate: mapping did "
+                                   "not pass"))
+        if sequence_ok and "arrival" in phases:
+            try:
+                rc = components.run_arrival(directive.run_id,
+                                            directive.scenario)
+                report["phases"].append(_phase_entry(
+                    "arrival", "ok" if rc == 0 else "failed",
+                    exit_code=rc))
+            except Exception as e:
+                report["phases"].append(_phase_entry(
+                    "arrival", "failed", detail=str(e)))
+        if report["result"] is None:
+            report["result"] = "completed"
+    finally:
+        # Cleanup and release always run once the occupancy is
+        # acquired (design 2): the next session's preflight must
+        # find a clean process table whatever happened above.
+        cleanup = {"container": None, "player_stopped": None}
+        if acquired:
+            try:
+                cleanup["container"] = components.cleanup_container()
+            except Exception as e:
+                cleanup["container"] = {
+                    "ok": False, "remaining": [], "detail": str(e)}
+            if player_started:
+                try:
+                    cleanup["player_stopped"] = components.player_stop()
+                except Exception as e:
+                    cleanup["player_stopped"] = False
+                    cleanup["player_error"] = str(e)
+            if "archive" in phases:
+                if archive_hook is None:
+                    report["phases"].append(_phase_entry(
+                        "archive", "not_connected",
+                        detail="no hook connected (Issue #267); "
+                               "records stay in the container's "
+                               f"/tmp/{directive.run_id}"))
+                else:
+                    try:
+                        archive_hook(directive.run_id)
+                        report["phases"].append(_phase_entry(
+                            "archive", "ok"))
+                    except Exception as e:
+                        report["phases"].append(_phase_entry(
+                            "archive", "failed", detail=str(e)))
+            report["cleanup"] = cleanup
+            container_cleanup = cleanup.get("container") or {}
+            if container_cleanup.get("ok") is False:
+                # Reported separately from the run's own outcome
+                # (design 6); the exit code still flags it.
+                report["cleanup_failed"] = True
+                if exit_code == EXIT_OK:
+                    exit_code = EXIT_INFRA
+            try:
+                components.occupancy_release(directive.run_id)
+            except Exception as e:
+                report["release_error"] = str(e)
+    report["finished_at"] = now_iso()
+    return exit_code, report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Run one registered sim session from an "
+                    "execution directive (stage-2 design 2/3).")
+    parser.add_argument("directive",
+                        help="execution directive YAML "
+                             "(format_version 1)")
+    parser.add_argument("--container", default=DEFAULT_CONTAINER,
+                        help=f"container name (default "
+                             f"{DEFAULT_CONTAINER})")
+    parser.add_argument("--target-repo", default=None,
+                        help="host checkout of diff-drive-robot "
+                             "(default: the checkout this tool is in)")
+    parser.add_argument("--player-repo", default=DEFAULT_PLAYER_REPO,
+                        help="robots-unity-sim clone "
+                             f"(default {DEFAULT_PLAYER_REPO})")
+    parser.add_argument("--occupancy-file",
+                        default=str(sim_occupancy.DEFAULT_FILE),
+                        help="occupancy record file (default "
+                             f"{sim_occupancy.DEFAULT_FILE})")
+    parser.add_argument("--archive-root", default=str(
+                            DEFAULT_ARCHIVE_ROOT),
+                        help="run archive root, for run_id "
+                             f"collision checks (default "
+                             f"{DEFAULT_ARCHIVE_ROOT})")
+    parser.add_argument("--expected-minutes", type=float,
+                        default=DEFAULT_EXPECTED_MINUTES,
+                        help="expected session duration recorded in "
+                             "the occupancy (an estimate the holder "
+                             "extends as needed, not a limit; "
+                             f"default {DEFAULT_EXPECTED_MINUTES})")
+    parser.add_argument("--settle-sec", type=float,
+                        default=player_control.DEFAULT_SETTLE_SEC,
+                        help="player settle wait after launch "
+                             f"(default "
+                             f"{player_control.DEFAULT_SETTLE_SEC})")
+    parser.add_argument("--docker-bin", default="docker",
+                        help="docker command (default docker)")
+    parser.add_argument("--report", default=None,
+                        help="also write the session report JSON "
+                             "to this path")
+    args = parser.parse_args(argv)
+    components = RealComponents(
+        target_repo=Path(args.target_repo) if args.target_repo
+        else default_target_repo(),
+        player_repo=Path(args.player_repo).expanduser(),
+        container=args.container, docker_bin=args.docker_bin,
+        occupancy_file=args.occupancy_file,
+        archive_root=Path(args.archive_root).expanduser(),
+        settle_sec=args.settle_sec)
+    try:
+        raw = load_directive(args.directive)
+    except DirectiveError as e:
+        report = {"tool": "tools.sim_eval.run_session",
+                  "result": "invalid", "detail": str(e)}
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return EXIT_INVALID
+    exit_code, report = run_session(
+        raw, components, expected_minutes=args.expected_minutes)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if args.report:
+        Path(args.report).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

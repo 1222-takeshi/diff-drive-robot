@@ -583,6 +583,82 @@ sim-base side's F-4).
 Exit codes: 0 on success, 1 when the current occupancy state
 refuses the operation, 2 on usage or file errors.
 
+## run_session.py — the batch session runner (Issue #264)
+
+The stage-2 session runner (designs 2, 3 and 6 in
+`docs/psim-lsim-stage2-design.md`): it takes one execution
+directive (one YAML file per session, `format_version` 1) and runs
+the registered flow from outside the run scripts, whose internals
+it does not change:
+
+```
+validate → acquire occupancy → player → deploy → mapping
+→ mapping_eval → arrival → cleanup → archive → release
+```
+
+The steps are the stage-2 components: `player_control.py` builds
+and launches the player, `deploy_target.py` deploys the
+directive's `target.commit` into the container, the run scripts
+execute inside the container over docker exec with `RUN_DIR`,
+`SCENARIO` and `KEEP_STACK=1`, and `sim_occupancy.py` holds the
+exclusion. The directive's `player.*` / `target.commit` values are
+passed to the run scripts through the environment, so the
+`run_manifest.json` the scripts write carries the directive's
+values. The directive's `player.commit` must resolve to the player
+repo's current HEAD (the player is built from the checkout; the
+runner does not move it). A directive without `run_id` gets one by
+the existing naming practice (`i<issue>-run-<YYYYMMDD>` when the
+memo names an issue, else `<scenario>-run-<YYYYMMDD>`, with a
+numeric suffix on collision with the archive root).
+
+Two phases are connection points for now: `mapping_eval` (the
+eval_mapping gate, Issue #265) and `archive` (the record copy and
+summary generation, Issue #267) are recorded as `not_connected`
+while no hook is connected; a connected mapping_eval hook that
+returns false closes the gate and arrival is skipped.
+
+Failures follow design 6: a player or deploy failure is an
+infrastructure-side failure (the session is not started, nothing
+is recorded as a run, the report carries
+`failure_class: "infrastructure"`); the mapping / arrival exit
+codes are recorded in the report but never reinterpreted — the
+result JSONs stay authoritative. Cleanup (the run scripts' own
+kill patterns plus a preflight-style check, stopping a player this
+runner launched, releasing the occupancy) always runs once the
+occupancy is acquired, and a cleanup failure is reported
+separately from the run's outcome. The session report is printed
+as JSON (and optionally written with `--report`).
+
+Exit codes: 0 the selected phases completed; 1 refused (the
+container is occupied); 2 the directive is invalid; 3
+infrastructure failure (player / deploy, or cleanup); 4 aborted
+(a run phase returned non-zero and the sequence stopped).
+Exercising the runner against the real player and container is
+Issue #268; the unit tests cover the sequencing, validation and
+failure branches with fake components.
+
+```
+python3 -m tools.sim_eval.run_session <directive.yaml> \
+    [--container rus-ros-jazzy] [--target-repo <checkout>] \
+    [--player-repo ~/workspace/robots-unity-sim] \
+    [--occupancy-file ~/workspace/ddr-wt/sim-occupancy.json] \
+    [--expected-minutes 60] [--report session-report.json]
+```
+
+An example directive (format_version 1):
+
+```yaml
+format_version: 1
+run_id: i145-run-20261206
+scenario: plain
+target:
+  commit: main
+player:
+  commit: main
+  scenario: plain
+memo: "mapping #145 and arrival #146"
+```
+
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
