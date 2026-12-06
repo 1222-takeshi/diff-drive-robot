@@ -271,6 +271,27 @@ JSON, and recording never changes a script's own exit behaviour.
 Runs from before this record existed simply have no
 `phase_results.json`.
 
+Both run scripts also (re)write `run_manifest.json` in the run
+directory, via `write_run_manifest.py` (Issue #250): the run's
+identity metadata in one file -- run id (the run directory name),
+scenario, the phases in order, the diff-drive-robot commit under
+test, the player's build conditions, the execution environment,
+wall-clock start/finish, and the `phase_results` records embedded
+verbatim as the index of phase outputs. `scenario.txt` stays
+written alongside during the migration period, and `phases.json`
+is not replaced (the drive phase's entry references it as
+`detail_file`; it holds simulation-time segment marks, a different
+kind of information). Fields the container the scripts run in
+cannot see stay null rather than guessed: the player's commit,
+Unity version and build time, and the execution host's name. The
+operator can supply them when starting a run (`PLAYER_COMMIT`,
+`PLAYER_UNITY_VERSION`, `PLAYER_BUILT_AT`, `DDR_RUN_HOST`, or the
+matching `--player-*` / `--host` options); the player's scenario
+defaults to the run's scenario, which the registered flow requires
+to match. Manifest writing is best effort and never changes a
+script's exit behaviour. Runs from before this manifest existed
+simply have no `run_manifest.json`.
+
 ## Arrival verification — Sim Cam arrival (Issue #146)
 
 `verify_arrival.py` runs the pre-registered arrival trials
