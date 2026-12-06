@@ -611,14 +611,22 @@ the existing naming practice (`i<issue>-run-<YYYYMMDD>` when the
 memo names an issue, else `<scenario>-run-<YYYYMMDD>`, with a
 numeric suffix on collision with the archive root).
 
-One phase is still a connection point: `mapping_eval` (the
-eval_mapping gate, Issue #265) is recorded as `not_connected`
-while no hook is connected; a connected hook that returns false
-closes the gate and arrival is skipped. The `archive` phase is
-connected: the command-line runner archives through
-`archive_run.py` (next section), and the archive record (the
-destination and the summary's entry count) is carried as the
-phase's detail in the session report.
+The `mapping_eval` phase is connected (Issue #265): the CLI
+passes a hook that runs `eval_mapping.py` inside the container
+on the run's own records (the synthetic grid PGM included,
+snapshotted into the run directory by `run_mapping.sh`), with
+`--out` at the fixed name `mapping_result.json`. The gate reads
+the verdict from that result JSON (`overall_pass` is
+authoritative, not the exit code); a fail — or a judgement that
+cannot be established — closes the gate and arrival is skipped.
+The phase exit code is recorded in `phase_results.json` and the
+manifest refreshed, mirroring the run scripts. The judgement
+stays an offline one: re-running `eval_mapping.py` against the
+same records afterwards gives the same verdict.
+The `archive` phase is connected: the command-line runner
+archives through `archive_run.py` (next section), and the
+archive record (the destination and the summary's entry count)
+is carried as the phase's detail in the session report.
 
 Failures follow design 6: a player or deploy failure is an
 infrastructure-side failure (the session is not started, nothing
