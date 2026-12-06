@@ -396,6 +396,26 @@ With a single run directory and no `--out`, the summary is written
 to `<run_dir>/result_summary.json`. Several run directories can be
 combined into one summary with `--out` or `--stdout`.
 
+## snapshot_grid.py — the saved grid into the run directory (Issue #258)
+
+`run_mapping.sh` calls this module after the drive phase to copy
+the synthetic grid node's saved map files (`synthetic_grid.pgm`
+and `synthetic_grid.yaml`) from the node's output directory
+(default `/tmp/synthetic_grid`) into the run directory, next to the
+sonar placement snapshot. eval_mapping judges a run against the
+saved PGM; with the copy in place, the evaluation's inputs are
+complete inside the run directory instead of depending on the
+output directory, which the next run overwrites. Only files that
+exist are copied, and the snapshot is best effort like the other
+run-record processing: a missing file is not an error, and a copy
+failure is reported with exit code 2 so the run script can warn
+without failing the run. Passing the copied PGM to eval_mapping's
+`--grid` works exactly as passing the original.
+
+```
+python3 -m tools.sim_eval.snapshot_grid <run_dir> [--grid-dir /tmp/synthetic_grid] [--map-name synthetic_grid]
+```
+
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`

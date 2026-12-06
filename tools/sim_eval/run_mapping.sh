@@ -112,6 +112,13 @@ GRID_OUT=/tmp/synthetic_grid
 if [ -f "$GRID_OUT/synthetic_grid_sonar.csv" ]; then
   cp "$GRID_OUT/synthetic_grid_sonar.csv" "$RUN/sonar_stamps.csv"
 fi
+# Snapshot the saved synthetic grid (PGM + YAML) into the run
+# directory, so eval_mapping's inputs are complete inside $RUN
+# instead of only in the grid node's output directory, which the
+# next run overwrites (Issue #258). Best effort -- a snapshot
+# failure must never fail the run.
+python3 -m tools.sim_eval.snapshot_grid $RUN --grid-dir "$GRID_OUT" \
+  || echo "warning: synthetic grid snapshot failed"
 if [ "${KEEP_STACK:-0}" = "1" ]; then
   echo "KEEP_STACK=1: leaving the sim stack running for the arrival phase (run_arrival.sh)"
 else
