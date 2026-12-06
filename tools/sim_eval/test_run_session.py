@@ -39,6 +39,9 @@ class FakeComponents:
         self.fail_at = None        # component method name to raise in
         self.mapping_rc = 0
         self.arrival_rc = 0
+        self.mapping_eval_verdict = True
+        self.mapping_eval_error = None
+        self.mapping_eval_scenario = None
         self.cleanup_result = {"ok": True, "remaining": [],
                                "detail": "no sim processes remain"}
         self.mapping_env = None
@@ -100,6 +103,14 @@ class FakeComponents:
         self.calls.append("arrival")
         self._maybe_fail("arrival")
         return self.arrival_rc
+
+    # -- mapping evaluation -------------------------------------------
+    def run_mapping_eval(self, run_id, scenario):
+        self.calls.append("mapping_eval")
+        self.mapping_eval_scenario = scenario
+        if self.mapping_eval_error is not None:
+            raise self.mapping_eval_error
+        return self.mapping_eval_verdict
 
     # -- cleanup ---------------------------------------------------------
     def cleanup_container(self):
@@ -296,6 +307,50 @@ class RunSession(unittest.TestCase):
         self.assertEqual(rs.EXIT_OK, exit_code)
         self.assertIn("arrival", self.components.calls)
 
+    def test_connected_hook_runs_between_mapping_and_arrival(self):
+        exit_code, report = run(
+            make_directive(), self.components,
+            mapping_eval_hook=rs.make_mapping_eval_hook(
+                self.components, "plain"))
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        self.assertEqual(
+            ["acquire", "player", "deploy", "mapping", "mapping_eval",
+             "arrival", "cleanup", "player_stop", "release"],
+            self.components.calls)
+        self.assertEqual("plain",
+                         self.components.mapping_eval_scenario)
+        entry = [p for p in report["phases"]
+                 if p["phase"] == "mapping_eval"][0]
+        self.assertEqual("ok", entry["status"])
+        self.assertEqual({"verdict": "pass"}, entry["detail"])
+
+    def test_connected_hook_fail_closes_gate(self):
+        self.components.mapping_eval_verdict = False
+        exit_code, report = run(
+            make_directive(), self.components,
+            mapping_eval_hook=rs.make_mapping_eval_hook(
+                self.components, "plain"))
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        self.assertNotIn("arrival", self.components.calls)
+        statuses = {p["phase"]: p["status"] for p in report["phases"]}
+        self.assertEqual("skipped", statuses["arrival"])
+        self.assertIn("cleanup", self.components.calls)
+        self.assertIn("release", self.components.calls)
+
+    def test_connected_hook_error_closes_gate(self):
+        self.components.mapping_eval_error = RuntimeError(
+            "eval_mapping exited 2: missing input")
+        exit_code, report = run(
+            make_directive(), self.components,
+            mapping_eval_hook=rs.make_mapping_eval_hook(
+                self.components, "plain"))
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        self.assertNotIn("arrival", self.components.calls)
+        entry = [p for p in report["phases"]
+                 if p["phase"] == "mapping_eval"][0]
+        self.assertEqual("failed", entry["status"])
+        self.assertIn("exited 2", entry["detail"])
+
     def test_arrival_nonzero_is_recorded_not_reinterpreted(self):
         self.components.arrival_rc = 1
         exit_code, report = run(make_directive(), self.components)
@@ -335,6 +390,107 @@ class RunSession(unittest.TestCase):
         self.assertEqual(rs.EXIT_OK, exit_code)
         self.assertEqual(["acquire", "mapping", "cleanup", "release"],
                          self.components.calls)
+
+
+class FakeDockerComponents(rs.RealComponents):
+    """RealComponents with a scripted docker exec.
+
+    eval_rc is eval_mapping's exit code; result_body is what
+    reading mapping_result.json returns (None makes the read
+    fail). Every command is recorded in .commands.
+    """
+
+    def __init__(self, eval_rc=0, result_body=None):
+        super().__init__(target_repo=Path("/fake/target"),
+                         player_repo=Path("/fake/player"),
+                         container="fake-container")
+        self.eval_rc = eval_rc
+        self.result_body = result_body
+        self.commands = []
+
+    def _docker_exec(self, argv, env=None):
+        self.commands.append(list(argv))
+        joined = " ".join(argv)
+        if "&& python3 -m tools.sim_eval.eval_mapping" in joined:
+            return self.eval_rc, "", "eval error text"
+        if argv[0] == "cat":
+            if self.result_body is None:
+                return 1, "", "no such file"
+            return 0, self.result_body, ""
+        return 0, "", ""
+
+    def commands_matching(self, needle):
+        return [c for c in self.commands if needle in " ".join(c)]
+
+
+class RealMappingEval(unittest.TestCase):
+    RUN_ID = "i145-run-20261206"
+
+    def test_pass_verdict_and_fixed_out_name(self):
+        components = FakeDockerComponents(
+            result_body='{"overall_pass": true}')
+        self.assertTrue(
+            components.run_mapping_eval(self.RUN_ID, "plain"))
+        eval_commands = components.commands_matching(
+            "&& python3 -m tools.sim_eval.eval_mapping")
+        self.assertEqual(1, len(eval_commands))
+        command = " ".join(eval_commands[0])
+        self.assertIn("--out /tmp/i145-run-20261206/"
+                      "mapping_result.json", command)
+        self.assertIn("--grid /tmp/i145-run-20261206/"
+                      "synthetic_grid.pgm", command)
+        self.assertNotIn("--scenario", command)
+        # The phase exit code and the manifest refresh follow,
+        # mirroring the run scripts.
+        record = components.commands_matching(
+            "&& python3 -m tools.sim_eval.record_phase_result")
+        self.assertEqual(1, len(record))
+        self.assertIn("--phase mapping_eval", " ".join(record[0]))
+        self.assertIn("--exit-code 0", " ".join(record[0]))
+        self.assertIn("--result-file mapping_result.json",
+                      " ".join(record[0]))
+        manifest = components.commands_matching(
+            "&& python3 -m tools.sim_eval.write_run_manifest")
+        self.assertEqual(1, len(manifest))
+        self.assertIn("--phase mapping_eval",
+                      " ".join(manifest[0]))
+
+    def test_scenario_flag_for_additional_scenarios(self):
+        components = FakeDockerComponents(
+            result_body='{"overall_pass": true}')
+        self.assertTrue(
+            components.run_mapping_eval(self.RUN_ID, "obstacles"))
+        command = " ".join(components.commands_matching(
+            "&& python3 -m tools.sim_eval.eval_mapping")[0])
+        self.assertIn("--scenario obstacles", command)
+
+    def test_fail_verdict_returns_false(self):
+        components = FakeDockerComponents(
+            eval_rc=1, result_body='{"overall_pass": false}')
+        self.assertFalse(
+            components.run_mapping_eval(self.RUN_ID, "plain"))
+
+    def test_result_json_is_authoritative_over_exit_code(self):
+        components = FakeDockerComponents(
+            eval_rc=1, result_body='{"overall_pass": true}')
+        self.assertTrue(
+            components.run_mapping_eval(self.RUN_ID, "plain"))
+
+    def test_eval_error_raises(self):
+        components = FakeDockerComponents(eval_rc=2)
+        with self.assertRaises(RuntimeError):
+            components.run_mapping_eval(self.RUN_ID, "plain")
+
+    def test_missing_result_raises(self):
+        components = FakeDockerComponents(eval_rc=0,
+                                          result_body=None)
+        with self.assertRaises(RuntimeError):
+            components.run_mapping_eval(self.RUN_ID, "plain")
+
+    def test_unreadable_result_raises(self):
+        components = FakeDockerComponents(result_body="not json")
+        with self.assertRaises(RuntimeError):
+            components.run_mapping_eval(self.RUN_ID, "plain")
 
 
 if __name__ == "__main__":
