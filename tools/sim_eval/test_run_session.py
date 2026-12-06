@@ -137,7 +137,7 @@ class ValidateDirective(unittest.TestCase):
 
     def test_unknown_format_version_refused(self):
         with self.assertRaises(rs.DirectiveError):
-            rs.validate_directive(make_directive(format_version=2),
+            rs.validate_directive(make_directive(format_version=3),
                                   self.components)
 
     def test_missing_format_version_refused(self):
@@ -192,6 +192,68 @@ class ValidateDirective(unittest.TestCase):
         with self.assertRaises(rs.DirectiveError):
             rs.validate_directive(make_directive(run_id="../escape"),
                                   self.components)
+
+
+def make_retry_directive(**overrides):
+    directive = make_directive(
+        format_version=2, run_id="i187-run-20261206-retry1",
+        retry={"of_run_id": "i187-run-20261206", "reason": "invalid",
+               "attempt": 1})
+    directive.update(overrides)
+    return directive
+
+
+class ValidateRetryDirective(unittest.TestCase):
+    """format_version 2 and the retry block (Issue #266)."""
+
+    def setUp(self):
+        self.components = FakeComponents()
+
+    def test_v2_without_retry_is_an_ordinary_session(self):
+        directive = rs.validate_directive(
+            make_directive(format_version=2), self.components)
+        self.assertIsNone(directive.retry)
+
+    def test_v2_retry_block_is_normalized(self):
+        directive = rs.validate_directive(make_retry_directive(),
+                                          self.components)
+        self.assertEqual(
+            {"of_run_id": "i187-run-20261206",
+             "root_run_id": "i187-run-20261206",
+             "reason": "invalid", "attempt": 1}, directive.retry)
+
+    def test_retry_block_in_v1_is_refused_not_dropped(self):
+        raw = make_retry_directive(format_version=1)
+        with self.assertRaises(rs.DirectiveError):
+            rs.validate_directive(raw, self.components)
+
+    def test_retry_reason_must_be_error_or_invalid(self):
+        raw = make_retry_directive()
+        raw["retry"] = {"of_run_id": "i187-run-20261206",
+                        "reason": "fail"}
+        with self.assertRaises(rs.DirectiveError):
+            rs.validate_directive(raw, self.components)
+
+    def test_retry_attempt_must_be_positive(self):
+        raw = make_retry_directive()
+        raw["retry"] = {"of_run_id": "i187-run-20261206",
+                        "reason": "error", "attempt": 0}
+        with self.assertRaises(rs.DirectiveError):
+            rs.validate_directive(raw, self.components)
+
+    def test_retry_session_reports_lineage_and_manifest_env(self):
+        exit_code, report = run(make_retry_directive(),
+                                self.components)
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        self.assertEqual("i187-run-20261206",
+                         report["retry"]["of_run_id"])
+        env = self.components.mapping_env
+        self.assertEqual("i187-run-20261206",
+                         env["DDR_RETRY_OF_RUN_ID"])
+        self.assertEqual("i187-run-20261206",
+                         env["DDR_RETRY_ROOT_RUN_ID"])
+        self.assertEqual("invalid", env["DDR_RETRY_REASON"])
+        self.assertEqual("1", env["DDR_RETRY_ATTEMPT"])
 
 
 class GenerateRunId(unittest.TestCase):

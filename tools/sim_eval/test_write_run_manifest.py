@@ -159,6 +159,61 @@ class WriteManifest(unittest.TestCase):
                 read_phase_results(run_dir)
 
 
+class RetryLineage(unittest.TestCase):
+    """The manifest retry block (Issue #266, design 6)."""
+
+    RETRY = {"of_run_id": "i187-run-20261206",
+             "root_run_id": "i187-run-20261206",
+             "reason": "invalid", "attempt": 1}
+
+    def test_no_retry_block_for_an_original_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                manifest = build_manifest(run_dir)
+            self.assertNotIn("retry", manifest)
+
+    def test_retry_block_from_explicit_argument(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                manifest = build_manifest(run_dir, retry=self.RETRY)
+            self.assertEqual(self.RETRY, manifest["retry"])
+
+    def test_retry_block_from_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            env = {"DDR_RETRY_OF_RUN_ID": "i187-run-20261206",
+                   "DDR_RETRY_REASON": "error",
+                   "DDR_RETRY_ATTEMPT": "2"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                manifest = build_manifest(run_dir)
+            self.assertEqual(
+                {"of_run_id": "i187-run-20261206",
+                 "root_run_id": "i187-run-20261206",
+                 "reason": "error", "attempt": 2}, manifest["retry"])
+
+    def test_retry_block_preserved_on_refresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            write_manifest(run_dir, phases=["drive"], retry=self.RETRY)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                manifest = write_manifest(run_dir, phases=["arrival"])
+            self.assertEqual(self.RETRY, manifest["retry"])
+
+    def test_retry_block_via_main_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            code = main([str(run_dir), "--phase", "drive",
+                         "--retry-of", "i187-run-20261206",
+                         "--retry-reason", "invalid",
+                         "--retry-attempt", "1"])
+            self.assertEqual(0, code)
+            manifest = json.loads(
+                (run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(self.RETRY, manifest["retry"])
+
+
 class DetectTargetCommit(unittest.TestCase):
     def test_non_repository_is_none(self):
         with tempfile.TemporaryDirectory() as directory:

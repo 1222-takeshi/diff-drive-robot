@@ -2,10 +2,10 @@
 
 Stage-2 design (docs/psim-lsim-stage2-design.md, designs 2, 3 and
 6): the runner is the Mac-side orchestrator that takes one
-execution directive (one YAML file per session, format_version 1)
-and runs the registered flow end to end, from outside the existing
-run scripts (run_mapping.sh / run_arrival.sh), whose internals and
-preflights it does not change:
+execution directive (one YAML file per session, format_version 1
+or 2) and runs the registered flow end to end, from outside the
+existing run scripts (run_mapping.sh / run_arrival.sh), whose
+internals and preflights it does not change:
 
     validate -> acquire occupancy -> player -> deploy -> mapping
     -> mapping_eval -> arrival -> cleanup -> archive -> release
@@ -43,7 +43,15 @@ Connection points left for the follow-up split items:
   recorded as the phase's detail.
 - retry (H, #266): no hook; H builds on this report and on the
   result JSONs, whose state vocabulary the runner never
-  reinterprets.
+  reinterprets. A retry session is an ordinary session whose
+  directive is format_version 2 and carries a ``retry`` block
+  (of_run_id / root_run_id / reason / attempt); the runner
+  records the block in its report and supplies it to the run
+  scripts' manifest writing through the environment
+  (DDR_RETRY_*), so the new run's run_manifest.json carries the
+  lineage (design 6). A ``retry`` block in a format_version 1
+  directive is refused: the field belongs to version 2, and
+  silently dropping lineage would lose the record.
 
 Failure handling (design 6): a failure in the player or deploy
 step is an infrastructure-side failure -- the session is not
@@ -84,7 +92,9 @@ from pathlib import Path
 from tools.sim_eval import (archive_run, deploy_target,
                             player_control, sim_occupancy)
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+KNOWN_FORMAT_VERSIONS = (1, 2)
+RETRY_REASONS = ("error", "invalid")
 SCENARIOS = player_control.SCENARIOS
 PHASES = ("player", "deploy", "mapping", "mapping_eval", "arrival",
           "cleanup", "archive")
@@ -123,7 +133,13 @@ class DirectiveError(ValueError):
 
 @dataclass
 class Directive:
-    """A validated execution directive (design 3, format_version 1)."""
+    """A validated execution directive (design 3).
+
+    format_version 1 is the original form; format_version 2 adds
+    the optional ``retry`` block (design 6, Issue #266), held here
+    normalized as {of_run_id, root_run_id, reason, attempt} or
+    None for an ordinary (non-retry) session.
+    """
 
     format_version: int
     scenario: str
@@ -134,6 +150,7 @@ class Directive:
     phases: tuple = PHASES
     run_id: str = None
     memo: str = None
+    retry: dict = None
 
 
 # --- Directive loading and validation -------------------------------
@@ -186,6 +203,51 @@ def _validate_run_id(raw):
     return raw
 
 
+def _validate_retry(raw, version):
+    """Validate the retry block (format_version 2, design 6).
+
+    Returns the normalized block {of_run_id, root_run_id, reason,
+    attempt}, or None when the directive is not a retry. The block
+    exists only in format_version 2: in a version 1 directive it
+    is refused rather than silently dropped, because the block is
+    the lineage record of the new run.
+    """
+    block = raw.get("retry")
+    if block is None:
+        return None
+    if version < 2:
+        raise DirectiveError(
+            "retry: the retry block belongs to format_version 2; "
+            "refusing to drop the lineage by reading this as "
+            "version 1")
+    if not isinstance(block, dict):
+        raise DirectiveError("retry: required mapping with "
+                             "of_run_id and reason")
+    of_run_id = block.get("of_run_id")
+    if of_run_id is None:
+        raise DirectiveError("retry.of_run_id: required")
+    of_run_id = _validate_run_id(of_run_id)
+    reason = block.get("reason")
+    if reason not in RETRY_REASONS:
+        raise DirectiveError(
+            f"retry.reason: {reason!r} is not one of "
+            f"{list(RETRY_REASONS)} (only an error or invalid run "
+            "is retried; design 6)")
+    attempt = block.get("attempt", 1)
+    if isinstance(attempt, bool) or not isinstance(attempt, int) \
+            or attempt < 1:
+        raise DirectiveError(
+            f"retry.attempt: a positive integer (1 for the first "
+            f"retry); got {attempt!r}")
+    root_run_id = block.get("root_run_id")
+    if root_run_id is not None:
+        root_run_id = _validate_run_id(root_run_id)
+    else:
+        root_run_id = of_run_id
+    return {"of_run_id": of_run_id, "root_run_id": root_run_id,
+            "reason": reason, "attempt": attempt}
+
+
 def generate_run_id(scenario, memo, exists, today=None):
     """The default run_id (design 3): the existing naming practice.
 
@@ -220,11 +282,12 @@ def validate_directive(raw, components):
     if isinstance(version, bool) or not isinstance(version, int):
         raise DirectiveError(
             f"format_version: required, an integer (known: "
-            f"{FORMAT_VERSION}); got {version!r}")
-    if version != FORMAT_VERSION:
+            f"{list(KNOWN_FORMAT_VERSIONS)}); got {version!r}")
+    if version not in KNOWN_FORMAT_VERSIONS:
         raise DirectiveError(
             f"format_version: unknown version {version} (known: "
-            f"{FORMAT_VERSION}); refusing to reinterpret it")
+            f"{list(KNOWN_FORMAT_VERSIONS)}); refusing to "
+            "reinterpret it")
     scenario = _require(raw, "scenario", "directive")
     if scenario not in SCENARIOS:
         raise DirectiveError(
@@ -266,6 +329,7 @@ def validate_directive(raw, components):
             "the checkout)")
     phases = _validate_phases(raw.get("phases"))
     memo = raw.get("memo")
+    retry = _validate_retry(raw, version)
     run_id = raw.get("run_id")
     if run_id is not None:
         run_id = _validate_run_id(run_id)
@@ -278,7 +342,7 @@ def validate_directive(raw, components):
                      target_commit=target_commit,
                      player_commit=player_commit,
                      player_scenario=player_scenario, phases=phases,
-                     run_id=run_id, memo=memo)
+                     run_id=run_id, memo=memo, retry=retry)
 
 
 # --- Components -------------------------------------------------------
@@ -537,6 +601,15 @@ def _manifest_env(directive, player_result):
                 "PLAYER_UNITY_VERSION": info.get("unity_version"),
                 "PLAYER_BUILT_AT": info.get("built_at")}
     env.update({k: v for k, v in supplied.items() if v is not None})
+    if directive.retry:
+        # The lineage of a retry run (design 6): the manifest the
+        # run scripts write carries it as the retry block.
+        env.update({
+            "DDR_RETRY_OF_RUN_ID": directive.retry["of_run_id"],
+            "DDR_RETRY_ROOT_RUN_ID": directive.retry["root_run_id"],
+            "DDR_RETRY_REASON": directive.retry["reason"],
+            "DDR_RETRY_ATTEMPT": str(directive.retry["attempt"]),
+        })
     return env
 
 
@@ -566,6 +639,8 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
     report["scenario"] = directive.scenario
     report["target_commit"] = directive.target_commit
     report["player_commit"] = directive.player_commit
+    if directive.retry:
+        report["retry"] = directive.retry
     report["phases_selected"] = list(directive.phases)
     phases = directive.phases
     log(f"run_session: run_id={directive.run_id} "
@@ -756,7 +831,7 @@ def main(argv=None):
                     "execution directive (stage-2 design 2/3).")
     parser.add_argument("directive",
                         help="execution directive YAML "
-                             "(format_version 1)")
+                             "(format_version 1 or 2)")
     parser.add_argument("--container", default=DEFAULT_CONTAINER,
                         help=f"container name (default "
                              f"{DEFAULT_CONTAINER})")
