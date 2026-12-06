@@ -75,6 +75,16 @@ def main():
     # スタンド側の設計値の整合チェック
     assert mod.SUPPORT_H == mod.BASE_Z + mod.WHEEL_CLEARANCE
     assert mod.WHEEL_CLEARANCE == 10.0
+    # 置くだけ構造の要所: 板端面とストップバーの隙間 (前 8 / 後 10)
+    plate_x_max = mod.PLATE_X_CENTER + mod.BASE_LENGTH / 2.0
+    plate_x_min = mod.PLATE_X_CENTER - mod.BASE_LENGTH / 2.0
+    assert (mod.STOP_X_FRONT - mod.STOP_T / 2.0) - plate_x_max == 8.0
+    assert plate_x_min - (mod.STOP_X_REAR + mod.STOP_T / 2.0) == 10.0
+    # ストップバーが板の Z 範囲を覆うこと
+    assert mod.STOP_Z < mod.SUPPORT_H
+    assert mod.STOP_Z + mod.STOP_H > mod.SUPPORT_H + mod.BASE_T
+    # サイドレールが車輪下端より低いこと
+    assert mod.FRAME_H < mod.WHEEL_CLEARANCE
     if not ok:
         sys.exit(1)
     print("measured-value correspondence: OK")

@@ -383,6 +383,31 @@ class RunSession(unittest.TestCase):
         statuses = {p["phase"]: p["status"] for p in report["phases"]}
         self.assertEqual("ok", statuses["archive"])
 
+    def test_archive_hook_result_becomes_the_phase_detail(self):
+        record = {"destination": "/archive/i145-run-20261206",
+                  "summary_entries": 2}
+        exit_code, report = run(
+            make_directive(), self.components,
+            archive_hook=lambda run_id: record)
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        entry = [p for p in report["phases"]
+                 if p["phase"] == "archive"][0]
+        self.assertEqual("ok", entry["status"])
+        self.assertEqual(record, entry["detail"])
+
+    def test_archive_failure_is_not_the_run_outcome(self):
+        def failing_hook(run_id):
+            raise RuntimeError("already archived")
+        exit_code, report = run(
+            make_directive(), self.components,
+            archive_hook=failing_hook)
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        self.assertEqual("completed", report["result"])
+        entry = [p for p in report["phases"]
+                 if p["phase"] == "archive"][0]
+        self.assertEqual("failed", entry["status"])
+        self.assertEqual("already archived", entry["detail"])
+
     def test_phase_subset_skips_unselected(self):
         exit_code, report = run(
             make_directive(phases=["mapping", "cleanup"]),
