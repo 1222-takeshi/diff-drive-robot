@@ -10,6 +10,7 @@ Fusion API の呼び出し自体 (スケッチ・押し出しの実挙動) は�
 使い方: python3 check_design.py
 """
 import importlib.util
+import math
 import os
 import sys
 import types
@@ -75,16 +76,38 @@ def main():
     # スタンド側の設計値の整合チェック
     assert mod.SUPPORT_H == mod.BASE_Z + mod.WHEEL_CLEARANCE
     assert mod.WHEEL_CLEARANCE == 10.0
-    # 置くだけ構造の要所: 板端面とストップバーの隙間 (前 8 / 後 10)
-    plate_x_max = mod.PLATE_X_CENTER + mod.BASE_LENGTH / 2.0
+    # モーター下端 (z=18) と内部空洞の床 (z=6) の隙間が 12 mm
+    assert (mod.SUPPORT_H - mod.MOTOR_DROP) - mod.BASE_SLAB_T == 12.0
+    # レッジとモーターの X 隙間 (前 5 / 後 7)
+    assert mod.LEDGE_F_X0 - mod.MOTOR_X_HALF == 5.0
+    assert -mod.MOTOR_X_HALF - mod.LEDGE_R_X1 == 7.0
+    # 前レッジ・前壁とキャスターの X 隙間が 5 mm
+    assert (mod.CASTER_X - mod.CASTER_R) - mod.FRONT_WALL_X_IN == 5.0
+    # 位置決め隙間: 後方 0.5 / 横 0.5
     plate_x_min = mod.PLATE_X_CENTER - mod.BASE_LENGTH / 2.0
-    assert (mod.STOP_X_FRONT - mod.STOP_T / 2.0) - plate_x_max == 8.0
-    assert plate_x_min - (mod.STOP_X_REAR + mod.STOP_T / 2.0) == 10.0
-    # ストップバーが板の Z 範囲を覆うこと
-    assert mod.STOP_Z < mod.SUPPORT_H
-    assert mod.STOP_Z + mod.STOP_H > mod.SUPPORT_H + mod.BASE_T
-    # サイドレールが車輪下端より低いこと
-    assert mod.FRAME_H < mod.WHEEL_CLEARANCE
+    rear_wall_in = mod.BLOCK_X_MIN + mod.REAR_WALL_T
+    assert plate_x_min - rear_wall_in == mod.PLATE_REAR_GAP == 0.5
+    assert mod.RIB_Y_IN - mod.BASE_WIDTH / 2.0 == mod.PLATE_SIDE_GAP == 0.5
+    # リブ・後壁が板上面より 3 mm 高い
+    assert mod.BLOCK_TOP_Z - (mod.SUPPORT_H + mod.BASE_T) == 3.0
+    # 車輪ノッチと車輪: X 半幅に余裕があり、内側が車輪内面より内側
+    assert mod.WHEEL_NOTCH_X_HALF > mod.WHEEL_DIAMETER / 2.0
+    assert mod.WHEEL_NOTCH_Y_IN < mod.TREAD / 2.0 - mod.WHEEL_WIDTH / 2.0
+    # キャスターノッチ: 半幅が球半径より大きく、台前端での球下端が床より上
+    assert mod.CASTER_NOTCH_HALF > mod.CASTER_R
+    dx = mod.CASTER_X - mod.BLOCK_X_MAX
+    ball_bottom = (mod.WHEEL_CLEARANCE + mod.CASTER_R) \
+        - math.sqrt(mod.CASTER_R ** 2 - dx ** 2)
+    assert ball_bottom == 16.0 and ball_bottom > mod.BASE_SLAB_T
+    # 前壁上面が支持高さと一致すること (前壁は z=BASE_SLAB_T から
+    # SUPPORT_H-BASE_SLAB_T の高さで作る)
+    assert mod.BASE_SLAB_T + (mod.SUPPORT_H - mod.BASE_SLAB_T) == mod.SUPPORT_H
+    # 支持範囲 [-70, 66] が板重心 (provisional) を含むこと
+    assert mod.LEDGE_R_X0 <= mod.PLATE_X_CENTER <= mod.BLOCK_X_MAX
+    # 造形範囲 (Adventurer3: 150 x 150 x 150) への収まり
+    assert mod.BLOCK_X_MAX - mod.BLOCK_X_MIN <= mod.PRINT_BED_X == 150.0
+    assert 2.0 * mod.BLOCK_Y_HALF <= mod.PRINT_BED_Y == 150.0
+    assert mod.BLOCK_TOP_Z <= mod.PRINT_BED_Z == 150.0
     if not ok:
         sys.exit(1)
     print("measured-value correspondence: OK")

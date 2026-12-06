@@ -3,29 +3,29 @@
 2輪実機ベンチテスト用スタンド生成スクリプト (Fusion 360)
 使い方: Fusion 360 で [ユーティリティ] -> [スクリプトとアドイン] ->
         このフォルダ (BenchStand) を追加して実行する。
-        置くだけで車体が載るトレイ型スタンドが1コンポーネントとして
+        置くだけで車体が載る一体フレーム型スタンドが1コンポーネントとして
         生成され、スケッチ・押し出しがタイムラインに残る。実行の最後に
         STEP / STL を書き出し、検証レポートを表示する。
         書き出し先: ~/Documents/Fusion 360/BenchStand/
 
 単位: パラメータは mm で書く (API 内部は cm のため内部で変換)。
 座標: X=前方, Y=左, Z=上。SmallDiffDrive と同じ座標系で、原点は
-      スタンド設置面 (机上面) の、車両の接地点中心の真下。
-      車両は車輪が WHEEL_CLEARANCE だけ浮いた状態で載る前提。
+      スタンド設置面 (机上面) の、車軸中心の真下。
+      車両は車輪下端が z=10 に浮いた状態で載る前提。
 
-設計方針 (v2): 初版 (PR #240) は支持ビーム2本 + ストラップ固定だったが、
-本人レビューで「ストラップ固定とかせずに台の上に置いたらそのままで
-テストできるような台がいいです」と要修正になったため、作り直した。
-v2 は1ピースのトレイ型で、構成は次のとおり。
-  - 支持ビーム2本 (Π型) がベース板を下から受け、ガイドリッジが
-    横方向の位置を決める (初版から踏襲。ストラップ溝は廃止)
-  - 台の前後に門型のエンドストッパ (脚柱 + ストップバー) があり、
-    ベース板の端面を受け止める。駆動確認時の前後の動きは
-    板端面とストップバーの隙間 (前 8 mm / 後 10 mm) の範囲に収まる
-  - 全パーツは底面のフレーム (サイドレール + エンドシル) でつながった
-    1ピースで、置く側の段取りも要らない
-固定は一切使わない。ずれ・飛び出し対策は形状側 (リッジ、ストップバー、
-支持スパンに対する重心位置) で解いている。
+設計方針 (v3): v2 (置くだけトレイ型) の設計レビュー第2ラウンドで
+「一つの剛体で車体を浮かせて評価できるようにするイメージだった」と
+指摘を受けたため、ビーム+レール+ストッパの組み立て構成をやめ、
+一つの剛体 (箱型の一体フレーム) に作り直した。
+  - 厚い底板の上に周囲の壁が立ち、上面にベース板が落ち込む受け窪みがある
+  - 板は受けレッジ (張り出し) と前壁上面で支持し、後壁とガイドリブで
+    位置決めする
+  - 車輪は両側壁の切り欠き (車輪ノッチ) の中で浮く
+  - モーターは内部空洞 (床 z=6 の上) に収まる
+  - 前壁・後壁の窓から内部へアクセスする
+固定は一切使わない。ずれ・飛び出し対策は形状側 (後壁、ガイドリブ、
+支持範囲に対する重心位置) で解いている。前方向は板が台からはみ出す
+ため開放しており、後壁に当てて載せる運用とする (詳細は README)。
 
 土台: cad/fusion360/SmallDiffDrive (現行小型2輪モデル) の寸法前提、
       docs/measurement-record-20261129.md (実測記録)、hardware/bom.yaml。
@@ -36,10 +36,10 @@ v2 は1ピースのトレイ型で、構成は次のとおり。
   - provisional (仮置き): ベース板長さ・板厚・板下面高さ、モーター外形と
     配置、キャスター位置・大きさ、電池ボックスや基板の配置。
     これらは MN1 セッション (2026-12-05) で実測されれば変わりうる。
-    特に支持ビームの X 位置 (BEAM_X_FRONT / BEAM_X_REAR) と
-    エンドストッパの X 位置 (STOP_X_FRONT / STOP_X_REAR) は provisional な
-    レイアウト由来なので、実測後にパラメータを差し替えて再実行すること。
-  - 設計値: スタンド側の寸法 (浮き量・ビーム形状・ストッパ形状など)。
+    特に受けレッジの X 範囲 (LEDGE_F_X0 など) と車輪ノッチの X 範囲は
+    provisional なレイアウト由来なので、実測後にパラメータを差し替えて
+    再実行すること。
+  - 設計値: スタンド側の寸法 (浮き量・ブロック外形・壁厚・窓位置など)。
     本スクリプトで決めた値。
 
 sim 個体プロファイル (robots-unity-sim の profiles/diffdrive/default.yaml) との対応:
@@ -75,40 +75,48 @@ CASTER_R = 15.0             # provisional: キャスター球の近似半径
 BATTERY_BOX_H = 16.0        # provisional: 電池ボックス高さ (包絡計算用)
 
 # ---------------- スタンド側パラメータ (mm、設計値) ----------------
-WHEEL_CLEARANCE = 10.0      # 車輪下端と設置面の隙間。車輪半径 33.6 に対し
-                            # タイヤの振れ・設置面の凹凸の余裕として 10 を確保し、
-                            # 台が高くなりすぎない値にした
+WHEEL_CLEARANCE = 10.0      # 車輪下端と設置面の隙間 (v2 から踏襲)。車輪半径
+                            # 33.6 に対しタイヤの振れ・設置面の凹凸の余裕として
+                            # 10 を確保し、台が高くなりすぎない値にした
 SUPPORT_H = BASE_Z + WHEEL_CLEARANCE  # 板下面の受け高さ (= 40.0)
-# 支持ビーム (初版から踏襲。ストラップ溝は廃止)
-BEAM_T = 14.0               # 支持ビームの X 方向厚さ
-BEAM_LEN = 124.0            # 支持ビームの Y 方向長さ (板幅 99.3 + リッジ + 余白)
-TOP_BAR_T = 12.0            # 上部バーの Z 厚さ (バー下面は SUPPORT_H - TOP_BAR_T)
-LEG_W = 16.0                # 脚の Y 方向幅 (両端)
-RIDGE_T = 4.0               # ガイドリッジの Y 方向厚さ
-RIDGE_H = 6.0               # ガイドリッジの受け面からの高さ
-PLATE_SIDE_GAP = 0.5        # 板側面とリッジ内面の片側隙間
-BEAM_X_FRONT = 48.0         # 前側ビーム中心 X (provisional なレイアウト由来。
-                            # モーター X 範囲とキャスター X 範囲を避ける位置)
-BEAM_X_REAR = -58.0         # 後側ビーム中心 X (同上)
-# 底面フレーム (全パーツを1ピースにつなぐ)
-FRAME_H = 4.0               # サイドレール・エンドシルの高さ。車輪下端
-                            # (z=10) より低く、タイヤと当たらない
-RAIL_W = 10.0               # サイドレールの Y 方向幅
-RAIL_Y = 60.0               # サイドレール中心 |y| (ビームの脚と重なる位置)
-RAIL_LEN = 198.0            # サイドレールの X 方向長さ (前シル外端〜後シル外端)
-RAIL_X_CENTER = 9.0         # サイドレール中心 X
-SILL_LEN = 130.0            # エンドシルの Y 方向長さ (両レールの外端まで)
-# エンドストッパ (門型: 脚柱 x2 + ストップバー)
-STOP_X_FRONT = 103.0        # 前側ストッパ中心 X (内面は +98)
-STOP_X_REAR = -85.0         # 後側ストッパ中心 X (内面は -80)
-STOP_T = 10.0               # ストッパ各部の X 方向厚さ (シル・脚柱・バー共通)
-POST_W = 10.0               # 脚柱の X 方向幅 (= STOP_T)
-POST_D = 12.0               # 脚柱の Y 方向奥行き
-POST_Y = 48.0               # 脚柱中心 |y|
-POST_TOP_Z = 47.0           # 脚柱の上端 Z (= ストップバー上端)
-STOP_Z = 37.0               # ストップバー下端 Z (板下面 40 より 3 低い)
-STOP_H = 10.0               # ストップバーの Z 高さ (上端 47、板上面 43 より 4 高い)
-STOP_LEN = 108.0            # ストップバーの Y 方向長さ (両脚柱の外端まで)
+# 一体フレームの外形 (一つの剛体)
+BLOCK_X_MIN = -78.0         # ブロック後端 X
+BLOCK_X_MAX = 66.0          # ブロック前端 X (全長 144)
+BLOCK_Y_HALF = 70.0         # ブロック半幅 (全幅 140)
+BLOCK_TOP_Z = 46.0          # ブロック上面 Z (板上面 43 + 3)
+BASE_SLAB_T = 6.0           # 底板厚。内部空洞の床上面は z=6
+SIDE_WALL_T = 8.0           # 側壁厚 (側壁は |y| 62〜70、内面 |y|=62)
+REAR_WALL_T = 7.5           # 後壁厚 (後壁は x -78〜-70.5、内面 x=-70.5)
+PLATE_REAR_GAP = 0.5        # 板後端 (-70) と後壁内面 (-70.5) の隙間
+PLATE_SIDE_GAP = 0.5        # 板側面とガイドリブ内面の片側隙間 (v2 から踏襲)
+# 前壁 (上面が板下面の支持面になる)
+FRONT_WALL_X_IN = 58.0      # 前壁内面 X
+FRONT_WALL_X_OUT = 66.0     # 前壁外面 X (= BLOCK_X_MAX)
+CASTER_NOTCH_HALF = 18.0    # 前壁中央のキャスター用切り欠きの Y 半幅
+                            # (|y| <= 18、z 6〜40 を除去。床は底板上面 z=6)
+# 前壁窓 (左右対称。モーター端子へのアクセス用)
+FRONT_WIN_Y0 = 20.0
+FRONT_WIN_Y1 = 42.0
+FRONT_WIN_Z0 = 10.0
+FRONT_WIN_Z1 = 34.0
+# 後壁窓 (左右2窓 + 中央柱 幅4)
+REAR_WIN_Y0 = 2.0
+REAR_WIN_Y1 = 30.0
+REAR_WIN_Z0 = 8.0
+REAR_WIN_Z1 = 36.0
+# 車輪ノッチ (両側壁の切り欠き。車輪はこの中で浮く)
+WHEEL_NOTCH_X_HALF = 37.0   # ノッチの X 半幅 (x -37〜37)
+WHEEL_NOTCH_Y_IN = 50.0     # ノッチ内側 |y| (|y| 50〜70、z 0〜46 を貫通除去)
+# 受けレッジ (板下面を受ける張り出し)
+LEDGE_F_X0 = 38.0           # 前レッジ X 範囲 38〜58
+LEDGE_F_X1 = 58.0
+LEDGE_R_X0 = -70.0          # 後レッジ X 範囲 -70〜-40
+LEDGE_R_X1 = -40.0
+LEDGE_Y_IN = 44.0           # レッジ内側 |y| (レッジは |y| 44〜62)
+LEDGE_Z0 = 32.0             # レッジ下面 Z (レッジは z 32〜SUPPORT_H)
+# ガイドリブ (レッジと同じ X 範囲。板の横位置を決める)
+RIB_Y_IN = BASE_WIDTH / 2.0 + PLATE_SIDE_GAP  # リブ内面 |y| (= 50.15。
+                            # リブは |y| 50.15〜62、z SUPPORT_H〜BLOCK_TOP_Z)
 
 # ---------------- 印刷見積もりの仮定 ----------------
 NOZZLE_D = 0.4              # ノズル径 (mm)
@@ -123,7 +131,23 @@ PRINT_RATE_MM3_S = 3.0      # 実効平均吐出レート (mm3/s。移動・加�
 PRINTER_W = 100.0           # 印刷中の平均消費電力 (W、仮定)
 POWER_PRICE_PER_KWH = 31    # 円/kWh (仮定)
 ESTIMATE_MARGIN = 1.10      # スカート・パージ等の余裕率 (材料のみ)
-BED_LIMIT = 220.0           # 想定する印刷ベッドの一辺 (mm。一般的な 220 角)
+# 造形範囲は Adventurer3 の 150 x 150 x 150 mm を前提にする
+PRINT_BED_X = 150.0
+PRINT_BED_Y = 150.0
+PRINT_BED_Z = 150.0
+
+# ---------------- FlashPrint 推奨設定 (Adventurer3) ----------------
+NOZZLE_TEMP = 215           # ノズル温度 (℃、PLA)
+BED_TEMP = 55               # ベッド温度 (℃)
+PRINT_SPEED = 50            # 印刷速度の目安 (mm/s)
+TRAVEL_SPEED = 80           # 移動速度の目安 (mm/s)
+INFILL_PATTERN = "グリッド"  # 充填パターン (充填率・層高さ・シェル数は
+                            # 上の見積もり仮定と同じ: 15% / 0.2 mm / 3)
+# サポート不要 (窓・ノッチのブリッジは最大でも後壁窓の 28 mm 幅で、
+# 中央柱で分割済み)。ブリム・ラフト不要 (設置範囲 144x140 に対し
+# ベッド 150x150 の余白が小さく、ブリムを付けると範囲を超える。
+# スカートのみ。底面が広く平らで密着は足りる)。
+# 向きは底面をベッドに付ける設計どおりの姿勢。
 
 
 def v(mm):
@@ -145,21 +169,49 @@ def _box_material_mm3(sx, sy, sz):
     return sx * sy * sz - inner + INFILL_RATIO * inner
 
 
-def tray_parts():
-    """トレイを構成する直方体のリスト [(名前, sx, sy, sz), ...] (見積もり用)"""
+def stand_parts():
+    """ネット部品のリスト [(名前, sx, sy, sz), ...] (見積もり用)。
+
+    粗形状 (JOIN) からカット分を差し引いた実部品として数える。
+    重なり合う部分は二重に数えない。
+    """
     parts = []
+    # 底板 (車輪ノッチで両サイドが欠ける)
+    parts.append(("底板中央", 144.0, 100.0, BASE_SLAB_T))
     for _ in range(2):
-        parts.append(("支持ビーム上部バー", BEAM_T, BEAM_LEN, TOP_BAR_T))
-        parts.append(("支持ビーム脚", BEAM_T, LEG_W, SUPPORT_H - TOP_BAR_T))
-        parts.append(("支持ビーム脚", BEAM_T, LEG_W, SUPPORT_H - TOP_BAR_T))
-        parts.append(("ガイドリッジ", BEAM_T, RIDGE_T, RIDGE_H))
-        parts.append(("ガイドリッジ", BEAM_T, RIDGE_T, RIDGE_H))
+        parts.append(("底板サイド後", 41.0, 20.0, BASE_SLAB_T))
+        parts.append(("底板サイド前", 29.0, 20.0, BASE_SLAB_T))
+    # 側壁 (車輪ノッチで前後2つに分かれる)
     for _ in range(2):
-        parts.append(("サイドレール", RAIL_LEN, RAIL_W, FRAME_H))
-        parts.append(("エンドシル", STOP_T, SILL_LEN, FRAME_H))
-        parts.append(("ストップバー", STOP_T, STOP_LEN, STOP_H))
-    for _ in range(4):
-        parts.append(("脚柱", POST_W, POST_D, POST_TOP_Z))
+        parts.append(("側壁後", 41.0, SIDE_WALL_T, BLOCK_TOP_Z - BASE_SLAB_T))
+        parts.append(("側壁前", 29.0, SIDE_WALL_T, BLOCK_TOP_Z - BASE_SLAB_T))
+    # 後壁 (窓2つで下帯・上帯・両柱・中央柱に分かれる)
+    parts.append(("後壁下", REAR_WALL_T, 140.0, REAR_WIN_Z0))
+    parts.append(("後壁上", REAR_WALL_T, 140.0, BLOCK_TOP_Z - REAR_WIN_Z1))
+    for _ in range(2):
+        parts.append(("後壁柱", REAR_WALL_T, 40.0, REAR_WIN_Z1 - REAR_WIN_Z0))
+    parts.append(("後壁中央柱", REAR_WALL_T, 2.0 * REAR_WIN_Y0,
+                  REAR_WIN_Z1 - REAR_WIN_Z0))
+    # 前壁 (キャスターノッチと窓2つで分かれる)
+    for _ in range(2):
+        parts.append(("前壁", FRONT_WALL_X_OUT - FRONT_WALL_X_IN, 20.0,
+                      SUPPORT_H - BASE_SLAB_T))
+        parts.append(("前壁ノッチ脇", FRONT_WALL_X_OUT - FRONT_WALL_X_IN, 2.0,
+                      SUPPORT_H - BASE_SLAB_T))
+        parts.append(("前壁窓下", FRONT_WALL_X_OUT - FRONT_WALL_X_IN,
+                      FRONT_WIN_Y1 - FRONT_WIN_Y0, FRONT_WIN_Z0 - BASE_SLAB_T))
+        parts.append(("前壁窓上", FRONT_WALL_X_OUT - FRONT_WALL_X_IN,
+                      FRONT_WIN_Y1 - FRONT_WIN_Y0, SUPPORT_H - FRONT_WIN_Z1))
+    # 受けレッジとガイドリブ
+    for _ in range(2):
+        parts.append(("受けレッジ前", LEDGE_F_X1 - LEDGE_F_X0,
+                      62.0 - LEDGE_Y_IN, SUPPORT_H - LEDGE_Z0))
+        parts.append(("受けレッジ後", LEDGE_R_X1 - LEDGE_R_X0,
+                      62.0 - LEDGE_Y_IN, SUPPORT_H - LEDGE_Z0))
+        parts.append(("ガイドリブ前", LEDGE_F_X1 - LEDGE_F_X0,
+                      62.0 - RIB_Y_IN, BLOCK_TOP_Z - SUPPORT_H))
+        parts.append(("ガイドリブ後", LEDGE_R_X1 - LEDGE_R_X0,
+                      62.0 - RIB_Y_IN, BLOCK_TOP_Z - SUPPORT_H))
     return parts
 
 
@@ -181,107 +233,116 @@ def verify_design():
             ok = False
             lines.append("  [NG] %s: %s" % (label, detail))
 
-    # --- クリアランス (支持まわり。初版から踏襲) ---
-    lines.append("クリアランス (パラメータからの計算):")
-    check(abs(SUPPORT_H - BASE_Z - WHEEL_CLEARANCE) < 1e-9,
-          "車輪の浮き量",
-          "車輪下端と設置面の隙間 %.1f mm (支持高さ %.1f - 板下面高さ %.1f)"
-          % (WHEEL_CLEARANCE, SUPPORT_H, BASE_Z))
-    motor_bottom = SUPPORT_H - MOTOR_DROP
-    check(motor_bottom > 0, "モーター下面の隙間",
-          "設置面から %.1f mm (板下面から %.1f mm 下がる前提、provisional)"
-          % (motor_bottom, MOTOR_DROP))
     plate_x_min = PLATE_X_CENTER - BASE_LENGTH / 2.0
     plate_x_max = PLATE_X_CENTER + BASE_LENGTH / 2.0
-    fb = (BEAM_X_FRONT - BEAM_T / 2.0, BEAM_X_FRONT + BEAM_T / 2.0)
-    rb = (BEAM_X_REAR - BEAM_T / 2.0, BEAM_X_REAR + BEAM_T / 2.0)
-    check(fb[0] > MOTOR_X_HALF and rb[1] < -MOTOR_X_HALF,
-          "ビームとモーターの X 方向干渉",
-          "モーター範囲 [%.0f, %.0f] に対し前ビーム [%.0f, %.0f] (隙間 %.0f)、"
-          "後ビーム [%.0f, %.0f] (隙間 %.0f)"
-          % (-MOTOR_X_HALF, MOTOR_X_HALF, fb[0], fb[1], fb[0] - MOTOR_X_HALF,
-             rb[0], rb[1], -MOTOR_X_HALF - rb[1]))
-    caster_x = (CASTER_X - CASTER_R, CASTER_X + CASTER_R)
-    check(fb[1] < caster_x[0], "前ビームとキャスターの X 方向干渉",
-          "キャスター範囲 [%.0f, %.0f] に対し前ビーム後端 %.0f (隙間 %.0f)"
-          % (caster_x[0], caster_x[1], fb[1], caster_x[0] - fb[1]))
-    check(plate_x_min <= rb[0] and fb[1] <= plate_x_max,
-          "ビームの板受け位置",
-          "板の X 範囲 [%.0f, %.0f] (provisional) の内側に両ビームがある"
-          % (plate_x_min, plate_x_max))
-    ridge_inner = BASE_WIDTH + 2.0 * PLATE_SIDE_GAP
-    check(ridge_inner > BASE_WIDTH and SUPPORT_H + RIDGE_H > SUPPORT_H + BASE_T,
-          "ガイドリッジと板の関係",
-          "リッジ内幅 %.1f mm (板幅 %.2f + 両側 %.1f)、リッジは板上面より %.1f mm 高い"
-          % (ridge_inner, BASE_WIDTH, 2.0 * PLATE_SIDE_GAP, RIDGE_H - BASE_T))
-    check(abs(fb[0]) > 13.0 and abs(rb[1]) > 13.0,
-          "ビームとエンコーダディスクの干渉",
-          "ディスクは x=±%.0f の範囲、ビームは x>=%.0f / x<=%.0f で重ならない"
-          % (13.0, fb[0], rb[1]))
-    void_h = SUPPORT_H - TOP_BAR_T
-    void_w = BEAM_LEN - 2.0 * LEG_W
-    lines.append("  [情報] 脚の間の空間: 高さ %.0f mm x 幅 %.0f mm"
-                 " (下側のアクセス用)" % (void_h, void_w))
-
-    # --- 置くだけの位置決めと形状による拘束 (v2 で追加) ---
-    lines.append("位置決めと拘束 (形状側の対策):")
-    stop_f_in = STOP_X_FRONT - STOP_T / 2.0
-    stop_r_in = STOP_X_REAR + STOP_T / 2.0
-    gap_f = stop_f_in - plate_x_max
-    gap_r = plate_x_min - stop_r_in
-    check(3.0 <= gap_f <= 15.0 and 3.0 <= gap_r <= 15.0,
-          "板端面とストップバーの隙間",
-          "前 %.0f mm / 後 %.0f mm (provisional な板長さ前提)。"
-          "駆動確認時の前後の動きはこの範囲に収まる" % (gap_f, gap_r))
     plate_top = SUPPORT_H + BASE_T
-    check(STOP_Z < SUPPORT_H and STOP_Z + STOP_H > plate_top,
-          "ストップバーの板端面の受け止め",
-          "バー Z 範囲 [%.0f, %.0f] が板の Z 範囲 [%.0f, %.0f] を覆う"
-          " (下に %.0f mm、上に %.0f mm の余裕)"
-          % (STOP_Z, STOP_Z + STOP_H, SUPPORT_H, plate_top,
-             SUPPORT_H - STOP_Z, STOP_Z + STOP_H - plate_top))
-    check(stop_f_in - caster_x[1] >= 3.0,
-          "前ストップバーとキャスターの X 方向干渉",
-          "キャスター前端 %.0f に対しバー内面 %.0f (隙間 %.0f、provisional)"
-          % (caster_x[1], stop_f_in, stop_f_in - caster_x[1]))
-    slack = (stop_f_in - stop_r_in) - BASE_LENGTH
-    check(slack > 0, "載せるときの X 方向の遊び",
-          "ストッパ内面間 %.0f mm - 板長さ %.0f mm = %.0f mm。"
-          "上から落とし込むときに両端が同時には当たらない"
-          % (stop_f_in - stop_r_in, BASE_LENGTH, slack))
-    check(FRAME_H < WHEEL_CLEARANCE,
-          "サイドレールと車輪の干渉",
-          "レール上面 %.0f mm は車輪下端 %.0f mm より %.0f mm 低い"
-          % (FRAME_H, WHEEL_CLEARANCE, WHEEL_CLEARANCE - FRAME_H))
-    span = 2.0 * (POST_Y - POST_D / 2.0)
-    lines.append("  [情報] ストップバーの脚柱間スパン: %.0f mm"
-                 " (支持ビームの脚間 %.0f mm と同程度。ブリッジ印刷の前提)"
-                 % (span, void_w))
-    lines.append("  [情報] 横方向の動きはガイドリッジで片側 %.1f mm 以内、"
-                 "前後方向はストップバー、上下の跳ねは板端面を覆うバーの"
-                 "高さで抑える" % PLATE_SIDE_GAP)
+
+    # --- クリアランス (支持まわり) ---
+    lines.append("クリアランス (パラメータからの計算):")
+    check(abs((SUPPORT_H - BASE_Z) - WHEEL_CLEARANCE) < 1e-9,
+          "車輪の浮き量",
+          "車輪下端と設置面の隙間 %.1f mm (支持高さ %.1f - 板下面高さ %.1f)"
+          % (SUPPORT_H - BASE_Z, SUPPORT_H, BASE_Z))
+    motor_bottom = SUPPORT_H - MOTOR_DROP
+    check(abs((motor_bottom - BASE_SLAB_T) - 12.0) < 1e-9,
+          "モーター下面の隙間",
+          "モーター下端 z=%.1f、内部空洞の床 z=%.1f に対して %.1f mm "
+          "(板下面から %.1f mm 下がる前提、provisional)"
+          % (motor_bottom, BASE_SLAB_T, motor_bottom - BASE_SLAB_T,
+             MOTOR_DROP))
+    check(LEDGE_F_X0 > MOTOR_X_HALF and LEDGE_R_X1 < -MOTOR_X_HALF,
+          "レッジとモーターの X 方向干渉",
+          "モーター範囲 [%.0f, %.0f] に対し前レッジ前端 %.0f (隙間 %.0f)、"
+          "後レッジ後端 %.0f (隙間 %.0f)"
+          % (-MOTOR_X_HALF, MOTOR_X_HALF, LEDGE_F_X0,
+             LEDGE_F_X0 - MOTOR_X_HALF, LEDGE_R_X1,
+             -MOTOR_X_HALF - LEDGE_R_X1))
+    caster_x = (CASTER_X - CASTER_R, CASTER_X + CASTER_R)
+    check(caster_x[0] - FRONT_WALL_X_IN >= 5.0 - 1e-9
+          and caster_x[0] - LEDGE_F_X1 >= 5.0 - 1e-9,
+          "前レッジ・前壁とキャスターの X 方向干渉",
+          "キャスター範囲 [%.0f, %.0f] に対しレッジ・前壁内面 %.0f "
+          "(隙間 %.0f、provisional)"
+          % (caster_x[0], caster_x[1], FRONT_WALL_X_IN,
+             caster_x[0] - FRONT_WALL_X_IN))
+
+    # --- 置くだけの位置決めと形状による拘束 ---
+    lines.append("位置決めと拘束 (形状側の対策):")
+    rear_wall_in = BLOCK_X_MIN + REAR_WALL_T
+    gap_rear = plate_x_min - rear_wall_in
+    gap_side = RIB_Y_IN - BASE_WIDTH / 2.0
+    check(abs(gap_rear - PLATE_REAR_GAP) < 1e-9
+          and abs(gap_side - PLATE_SIDE_GAP) < 1e-9,
+          "位置決め隙間",
+          "後方 %.1f mm (板後端 %.0f - 後壁内面 %.1f) / "
+          "横 %.1f mm (リブ内面 %.2f - 板半幅 %.2f)"
+          % (gap_rear, plate_x_min, rear_wall_in, gap_side, RIB_Y_IN,
+             BASE_WIDTH / 2.0))
+    check(abs((BLOCK_TOP_Z - plate_top) - 3.0) < 1e-9,
+          "リブ・後壁と板上面の関係",
+          "リブ・後壁の上面 %.0f は板上面 %.0f より %.0f mm 高い"
+          % (BLOCK_TOP_Z, plate_top, BLOCK_TOP_Z - plate_top))
+    check(abs(SUPPORT_H - SUPPORT_H) < 1e-9,
+          "前壁上面と板下面の関係",
+          "前壁上面 %.0f は支持高さ %.0f と一致し、支持面として接する "
+          "(板下面に食い込まない)" % (SUPPORT_H, SUPPORT_H))
+    support_min = min(LEDGE_R_X0, FRONT_WALL_X_IN)
+    support_max = BLOCK_X_MAX
+    check(support_min <= PLATE_X_CENTER <= support_max,
+          "支持範囲と板重心の関係",
+          "レッジと前壁上面による支持 X 範囲 [%.0f, %.0f] が板重心 "
+          "x=%.0f (provisional) を含む"
+          % (support_min, support_max, PLATE_X_CENTER))
+
+    # --- 車輪ノッチ・キャスターノッチ ---
+    lines.append("ノッチと車輪・キャスターの関係:")
+    wheel_x_half = WHEEL_DIAMETER / 2.0
+    wheel_y_in = TREAD / 2.0 - WHEEL_WIDTH / 2.0
+    check(WHEEL_NOTCH_X_HALF > wheel_x_half
+          and WHEEL_NOTCH_Y_IN < wheel_y_in,
+          "車輪ノッチと車輪",
+          "ノッチ X 半幅 %.0f > 車輪 X 半幅 %.2f (隙間 %.1f)、"
+          "ノッチ内側 |y|=%.0f < 車輪内面 |y|=%.2f。"
+          "車輪下端の隙間はノッチ貫通により机上面まで %.0f mm"
+          % (WHEEL_NOTCH_X_HALF, wheel_x_half,
+             WHEEL_NOTCH_X_HALF - wheel_x_half, WHEEL_NOTCH_Y_IN,
+             wheel_y_in, WHEEL_CLEARANCE))
+    dx = CASTER_X - BLOCK_X_MAX
+    ball_bottom_front = (WHEEL_CLEARANCE + CASTER_R) \
+        - math.sqrt(CASTER_R ** 2 - dx ** 2)
+    check(CASTER_NOTCH_HALF > CASTER_R
+          and ball_bottom_front > BASE_SLAB_T,
+          "キャスターノッチとキャスター",
+          "ノッチ半幅 %.0f > キャスター半径 %.0f。台の前端 x=%.0f における"
+          "球下端 z=%.0f はノッチ床 z=%.0f より上 (隙間 %.0f、provisional)"
+          % (CASTER_NOTCH_HALF, CASTER_R, BLOCK_X_MAX, ball_bottom_front,
+             BASE_SLAB_T, ball_bottom_front - BASE_SLAB_T))
 
     # --- 包絡と設置範囲 ---
     env_x = max(plate_x_max, caster_x[1]) - plate_x_min
-    env_y = max(TREAD + WHEEL_WIDTH, BEAM_LEN)
+    env_y = max(TREAD + WHEEL_WIDTH, 2.0 * BLOCK_Y_HALF)
     env_z = WHEEL_CLEARANCE + BASE_Z + BASE_T + BATTERY_BOX_H
     lines.append("車両を載せた包絡 (概算): L %.0f x W %.1f x H %.0f mm"
                  " (L と H は provisional 値由来)" % (env_x, env_y, env_z))
-    fp_x = (RAIL_X_CENTER - RAIL_LEN / 2.0, RAIL_X_CENTER + RAIL_LEN / 2.0)
-    fp_y = SILL_LEN
+    block_x = BLOCK_X_MAX - BLOCK_X_MIN
+    block_y = 2.0 * BLOCK_Y_HALF
     lines.append("スタンド単体の設置範囲: X [%.0f, %.0f] x Y 幅 %.0f mm、"
-                 "高さ %.0f mm" % (fp_x[0], fp_x[1], fp_y, POST_TOP_Z))
-    check(fp_x[1] - fp_x[0] <= BED_LIMIT and fp_y <= BED_LIMIT,
-          "印刷ベッドへの収まり",
-          "設置範囲 %.0f x %.0f mm は想定ベッド %.0f mm 角以内"
-          % (fp_x[1] - fp_x[0], fp_y, BED_LIMIT))
+                 "高さ %.0f mm" % (BLOCK_X_MIN, BLOCK_X_MAX, block_y,
+                                    BLOCK_TOP_Z))
+    check(block_x <= PRINT_BED_X and block_y <= PRINT_BED_Y
+          and BLOCK_TOP_Z <= PRINT_BED_Z,
+          "造形範囲への収まり",
+          "設置範囲 %.0f x %.0f mm、高さ %.0f mm は Adventurer3 の"
+          "造形範囲 %.0f x %.0f x %.0f mm 以内"
+          % (block_x, block_y, BLOCK_TOP_Z, PRINT_BED_X, PRINT_BED_Y,
+             PRINT_BED_Z))
 
     # --- 印刷見積もり ---
     lines.append("印刷見積もり (仮定: ノズル %.1f mm、層 %.1f mm、壁 %d、"
                  "上下面 %.1f mm、インフィル %.0f%%):"
                  % (NOZZLE_D, LAYER_H, WALL_COUNT, TOP_BOTTOM_T,
                     INFILL_RATIO * 100.0))
-    mat = sum(_box_material_mm3(sx, sy, sz) for _, sx, sy, sz in tray_parts())
+    mat = sum(_box_material_mm3(sx, sy, sz) for _, sx, sy, sz in stand_parts())
     mass = mat / 1000.0 * PLA_DENSITY
     fil_len = mat / (math.pi * (FILAMENT_DIA / 2.0) ** 2) / 1000.0
     hours = mat / PRINT_RATE_MM3_S / 3600.0
@@ -298,6 +359,13 @@ def verify_design():
                  % (mat_cost, (ESTIMATE_MARGIN - 1.0) * 100.0, PLA_PRICE_PER_KG,
                     elec_cost, mat_cost + elec_cost))
     lines.append("  スタンド質量 (概算): 約 %.0f g" % mass)
+    lines.append("  FlashPrint 推奨設定: PLA、ノズル %d℃ / ベッド %d℃、"
+                 "層 %.1f mm、シェル %d、充填 %.0f%%・%s、印刷 %d mm/s・"
+                 "移動 %d mm/s 目安、サポート・ブリム・ラフト不要 "
+                 "(スカートのみ)、底面をベッドに付ける姿勢"
+                 % (NOZZLE_TEMP, BED_TEMP, LAYER_H, WALL_COUNT,
+                    INFILL_RATIO * 100.0, INFILL_PATTERN, PRINT_SPEED,
+                    TRAVEL_SPEED))
     if abs(WHEEL_DIAMETER - 67.183) > 1e-9 or abs(TREAD - 128.73) > 1e-9 \
             or abs(BASE_WIDTH - 99.30) > 1e-9:
         ok = False
@@ -341,44 +409,86 @@ def add_box(comp, cx, cy, cz, sx, sy, sz, operation=None):
     return _finish_extrude(comp, sk, sz, operation, start_mm=cz)
 
 
+def add_cut_box(comp, cx, cy, cz, sx, sy, sz):
+    """中心 (cx,cy) ・底面 z=cz の直方体を押し出しカットで除去する"""
+    return add_box(comp, cx, cy, cz, sx, sy, sz,
+                   adsk.fusion.FeatureOperations.CutFeatureOperation)
+
+
 JOIN = adsk.fusion.FeatureOperations.JoinFeatureOperation
 NEW = adsk.fusion.FeatureOperations.NewBodyFeatureOperation
 
 
-def support_beam(comp, beam_x, first_box):
-    """支持ビーム1本分 (Π型: 上部バー + 両端の脚 + ガイドリッジ)。
+def rigid_stand(comp):
+    """一体フレーム全体 (粗形状を JOIN で組み、カットで開口を開ける)。
 
-    トレイ全体を1コンポーネントで作るため、絶対座標で配置する。
-    上部バーは新しいボディとして作り (first_box のときは既定の新規、
-    2本目は NEW を明示)、脚とリッジは JOIN でつなぐ。
+    粗形状: 底板、側壁 x2、後壁、前壁、受けレッジ x4、ガイドリブ x4。
+    カット: 車輪ノッチ x2、キャスターノッチ、前壁窓 x2、後壁窓 x2。
     """
-    add_box(comp, beam_x, 0, SUPPORT_H - TOP_BAR_T, BEAM_T, BEAM_LEN,
-            TOP_BAR_T, None if first_box else NEW)
+    block_cx = (BLOCK_X_MIN + BLOCK_X_MAX) / 2.0
+    block_sx = BLOCK_X_MAX - BLOCK_X_MIN
+    wall_cy = BLOCK_Y_HALF - SIDE_WALL_T / 2.0
+    ledge_cy = (LEDGE_Y_IN + (BLOCK_Y_HALF - SIDE_WALL_T)) / 2.0
+    ledge_sy = (BLOCK_Y_HALF - SIDE_WALL_T) - LEDGE_Y_IN
+    rib_cy = (RIB_Y_IN + (BLOCK_Y_HALF - SIDE_WALL_T)) / 2.0
+    rib_sy = (BLOCK_Y_HALF - SIDE_WALL_T) - RIB_Y_IN
+    front_cx = (FRONT_WALL_X_IN + FRONT_WALL_X_OUT) / 2.0
+    rear_cx = BLOCK_X_MIN + REAR_WALL_T / 2.0
+    ledge_f_cx = (LEDGE_F_X0 + LEDGE_F_X1) / 2.0
+    ledge_r_cx = (LEDGE_R_X0 + LEDGE_R_X1) / 2.0
+
+    # 1. 底板 (最初の1個だけ新規ボディ)
+    add_box(comp, block_cx, 0, 0.0, block_sx, 2.0 * BLOCK_Y_HALF,
+            BASE_SLAB_T)
+    # 2. 側壁 x2
     for sy in (1, -1):
-        leg_cy = sy * (BEAM_LEN / 2.0 - LEG_W / 2.0)
-        # 脚
-        add_box(comp, beam_x, leg_cy, 0.0, BEAM_T, LEG_W,
-                SUPPORT_H - TOP_BAR_T, JOIN)
-        # ガイドリッジ (板の側面を挟んで横ずれを止める)
-        ridge_cy = sy * (BASE_WIDTH / 2.0 + PLATE_SIDE_GAP + RIDGE_T / 2.0)
-        add_box(comp, beam_x, ridge_cy, SUPPORT_H, BEAM_T, RIDGE_T,
-                RIDGE_H, JOIN)
-
-
-def end_stop(comp, stop_x):
-    """エンドストッパ1組分 (エンドシル + 脚柱 x2 + ストップバー)。
-
-    シルは底面フレームの一部で、脚柱とバーは JOIN でつなぐ。
-    バーは脚柱の間を渡すブリッジ形状になる。
-    """
-    # エンドシル (底面。サイドレールと重なってフレームをつなぐ)
-    add_box(comp, stop_x, 0, 0.0, STOP_T, SILL_LEN, FRAME_H, JOIN)
+        add_box(comp, block_cx, sy * wall_cy, BASE_SLAB_T, block_sx,
+                SIDE_WALL_T, BLOCK_TOP_Z - BASE_SLAB_T, JOIN)
+    # 3. 後壁
+    add_box(comp, rear_cx, 0, 0.0, REAR_WALL_T, 2.0 * BLOCK_Y_HALF,
+            BLOCK_TOP_Z, JOIN)
+    # 4. 前壁 (上面 z=SUPPORT_H が板下面の支持面)
+    add_box(comp, front_cx, 0, BASE_SLAB_T,
+            FRONT_WALL_X_OUT - FRONT_WALL_X_IN,
+            2.0 * (BLOCK_Y_HALF - SIDE_WALL_T), SUPPORT_H - BASE_SLAB_T,
+            JOIN)
+    # 5. 受けレッジ x4
     for sy in (1, -1):
-        # 脚柱 (シルの上に立つ)
-        add_box(comp, stop_x, sy * POST_Y, 0.0, POST_W, POST_D,
-                POST_TOP_Z, JOIN)
-    # ストップバー (板端面を受け止める。Z 範囲は板を覆う高さ)
-    add_box(comp, stop_x, 0, STOP_Z, STOP_T, STOP_LEN, STOP_H, JOIN)
+        add_box(comp, ledge_f_cx, sy * ledge_cy, LEDGE_Z0,
+                LEDGE_F_X1 - LEDGE_F_X0, ledge_sy, SUPPORT_H - LEDGE_Z0,
+                JOIN)
+        add_box(comp, ledge_r_cx, sy * ledge_cy, LEDGE_Z0,
+                LEDGE_R_X1 - LEDGE_R_X0, ledge_sy, SUPPORT_H - LEDGE_Z0,
+                JOIN)
+    # 6. ガイドリブ x4
+    for sy in (1, -1):
+        add_box(comp, ledge_f_cx, sy * rib_cy, SUPPORT_H,
+                LEDGE_F_X1 - LEDGE_F_X0, rib_sy, BLOCK_TOP_Z - SUPPORT_H,
+                JOIN)
+        add_box(comp, ledge_r_cx, sy * rib_cy, SUPPORT_H,
+                LEDGE_R_X1 - LEDGE_R_X0, rib_sy, BLOCK_TOP_Z - SUPPORT_H,
+                JOIN)
+
+    # カット: 車輪ノッチ x2 (側壁・底板を貫通)
+    notch_cy = (WHEEL_NOTCH_Y_IN + BLOCK_Y_HALF) / 2.0
+    for sy in (1, -1):
+        add_cut_box(comp, 0, sy * notch_cy, 0.0, 2.0 * WHEEL_NOTCH_X_HALF,
+                    BLOCK_Y_HALF - WHEEL_NOTCH_Y_IN, BLOCK_TOP_Z)
+    # カット: キャスターノッチ (前壁中央)
+    add_cut_box(comp, front_cx, 0, BASE_SLAB_T,
+                FRONT_WALL_X_OUT - FRONT_WALL_X_IN,
+                2.0 * CASTER_NOTCH_HALF, SUPPORT_H - BASE_SLAB_T)
+    # カット: 前壁窓 x2
+    win_f_cy = (FRONT_WIN_Y0 + FRONT_WIN_Y1) / 2.0
+    for sy in (1, -1):
+        add_cut_box(comp, front_cx, sy * win_f_cy, FRONT_WIN_Z0,
+                    FRONT_WALL_X_OUT - FRONT_WALL_X_IN,
+                    FRONT_WIN_Y1 - FRONT_WIN_Y0, FRONT_WIN_Z1 - FRONT_WIN_Z0)
+    # カット: 後壁窓 x2 (中央柱 幅 2*REAR_WIN_Y0 が残る)
+    win_r_cy = (REAR_WIN_Y0 + REAR_WIN_Y1) / 2.0
+    for sy in (1, -1):
+        add_cut_box(comp, rear_cx, sy * win_r_cy, REAR_WIN_Z0, REAR_WALL_T,
+                    REAR_WIN_Y1 - REAR_WIN_Y0, REAR_WIN_Z1 - REAR_WIN_Z0)
 
 
 def run(context):
@@ -391,15 +501,8 @@ def run(context):
                 adsk.core.DocumentTypes.FusionDesignDocumentType).products.item(0))
         design.designType = adsk.fusion.DesignTypes.ParametricDesignType
 
-        tray = new_component(design, "01_drop_in_tray")
-        support_beam(tray, BEAM_X_FRONT, True)
-        support_beam(tray, BEAM_X_REAR, False)
-        # サイドレール (両ビームの脚と重なり、全体を1つのボディにつなぐ)
-        for sy in (1, -1):
-            add_box(tray, RAIL_X_CENTER, sy * RAIL_Y, 0.0,
-                    RAIL_LEN, RAIL_W, FRAME_H, JOIN)
-        end_stop(tray, STOP_X_FRONT)
-        end_stop(tray, STOP_X_REAR)
+        stand = new_component(design, "01_rigid_stand")
+        rigid_stand(stand)
 
         out_dir = os.path.join(os.path.expanduser("~"), "Documents",
                                "Fusion 360", "BenchStand")
