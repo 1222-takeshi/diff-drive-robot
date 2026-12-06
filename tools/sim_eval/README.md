@@ -416,6 +416,40 @@ without failing the run. Passing the copied PGM to eval_mapping's
 python3 -m tools.sim_eval.snapshot_grid <run_dir> [--grid-dir /tmp/synthetic_grid] [--map-name synthetic_grid]
 ```
 
+## deploy_target.py — the target revision into the container (Issue #262)
+
+Stage-2 process (b) (docs/psim-lsim-stage2-design.md): deploys the
+revision named by the execution directive's `target.commit` into
+the shared container rus-ros-jazzy, as one sequence the stage-2
+runner (Issue #264) can call. It resolves the commit in the host
+checkout (a commit that does not exist fails before the container is
+touched), confirms the container is running (it is never created,
+started, restarted or stopped), exports the commit's tree and swaps
+it in as the container-side repository copy /tmp/i145, replaces
+/ddr_ws/src with the deployed ros2_ws/src, and builds /ddr_ws with
+colcon. When the workspace is missing (the container was recreated),
+it prepares it again first: /ddr_ws is created and the missing ROS
+packages are reinstalled with apt (ros-jazzy-navigation2,
+ros-jazzy-nav2-bringup, ros-jazzy-rtabmap-slam,
+ros-jazzy-slam-toolbox); if they are still missing afterwards, the
+deploy stops there. Only /tmp/i145 and /ddr_ws are touched.
+
+The deployment is recorded as JSON on stdout, optionally in a
+--record file, and in the container at /tmp/deploy_record.json
+(requested and resolved commit, container, time, per-step outcome),
+so the deployed revision can be checked against the run manifest's
+`target.commit`. Every failure is an infrastructure-side failure
+(design 6): no session is started, and the tool exits 2 with a
+record whose `failure_class` is "infrastructure". `--dry-run`
+resolves the commit and prints the plan without touching the
+container. Exercising the deploy against the real container is left
+to the next measured run; the unit tests cover the command sequence
+and the failure branches with a fake runner.
+
+```
+python3 -m tools.sim_eval.deploy_target <commit> [--container rus-ros-jazzy] [--repo <checkout>] [--record deploy.json] [--dry-run]
+```
+
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
