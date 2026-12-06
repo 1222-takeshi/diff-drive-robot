@@ -76,14 +76,26 @@ def _remove(path):
     shutil.rmtree(path, ignore_errors=True)
 
 
-def generate_summary(run_dir):
+def generate_summary(run_dir, recorded_path=None):
     """Write result_summary.json into run_dir; return the entry count.
 
     Uses the converter's builder in process (the converter itself is
-    unchanged). The summary's run block records the archived path,
-    which is the copy the summary belongs to.
+    unchanged). The summary is generated on the staging copy before
+    the rename, so the entries' run blocks would record the staging
+    path, which no longer exists once the archive is in place (and,
+    for a run without a manifest, a staging-derived run_id).
+    `recorded_path` names the final archive destination the summary
+    belongs to: the run blocks record its path, and their run_id is
+    its name.
     """
     summary = convert_result_summary.build_summary([str(run_dir)])
+    if recorded_path is not None:
+        recorded_path = Path(recorded_path)
+        for entry in summary["entries"]:
+            run_block = entry.get("run")
+            if isinstance(run_block, dict):
+                run_block["path"] = str(recorded_path)
+                run_block["run_id"] = recorded_path.name
     out = Path(run_dir) / convert_result_summary.SUMMARY_NAME
     out.write_text(json.dumps(summary, indent=2, ensure_ascii=False)
                    + "\n", encoding="utf-8")
@@ -125,7 +137,7 @@ def archive_run(run_id, container=DEFAULT_CONTAINER,
             raise ArchiveError(
                 f"nothing copied from {container}:{source}; "
                 "the run directory is missing or empty")
-        entries = generate_summary(staging)
+        entries = generate_summary(staging, recorded_path=dest)
         files = sum(1 for path in staging.rglob("*") if path.is_file())
         staging.rename(dest)
     except ArchiveError:

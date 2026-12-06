@@ -72,12 +72,29 @@ class ArchiveRun(unittest.TestCase):
             entry = summary["entries"][0]
             self.assertEqual("arrival", entry["evaluation"]["kind"])
             self.assertEqual("pass", entry["verdict"]["status"])
+            # The summary is generated on the staging copy, but its
+            # run block must record the final archive destination.
+            self.assertEqual(str(dest), entry["run"]["path"])
             # The staging directory is renamed into place, not left.
             self.assertEqual([dest], list(root.iterdir()))
             argv = runner.calls[0]
             self.assertEqual(["docker", "cp"], argv[:2])
             self.assertEqual(
                 f"rus-ros-jazzy:/tmp/{RUN_ID}/.", argv[2])
+
+    def test_summary_never_mentions_the_staging_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = make_root(directory)
+            runner = FakeRunner(files={"arrival_result.json": ARRIVAL})
+            archive_run.archive_run(
+                RUN_ID, archive_root=root, runner=runner)
+            dest = root / RUN_ID
+            text = (dest / "result_summary.json").read_text(
+                encoding="utf-8")
+            self.assertNotIn("archive-partial", text)
+            summary = json.loads(text)
+            for entry in summary["entries"]:
+                self.assertEqual(str(dest), entry["run"]["path"])
 
     def test_refuses_existing_destination(self):
         with tempfile.TemporaryDirectory() as directory:
