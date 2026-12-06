@@ -339,6 +339,32 @@ lag, and the position RMS for both.
 python3 -m tools.sim_eval.replay_odom_yaw <run_dir>
 ```
 
+## convert_result_summary.py — run results to the summary format (Issue #251)
+
+Converts the result files a run directory already holds
+(`arrival_result.json`, the eval_mapping `--out` file such as
+`eval_result.json` / `mapping_result.json`, the eval_odom `--out`
+file such as `odom_result.json`) into the common result summary
+format version 1 (`format: result-summary`; the format's master
+document is robots-unity-sim `docs/sim2real/result_summary_format.md`,
+confirmed 2026-12-06). The judgement tools are not changed: the
+converter is the read side that maps each result onto the common
+status vocabulary (`pass` / `fail` / `invalid` / `unjudged` /
+`error`, with verify_arrival's invalid taking precedence — case A)
+and marks which same-kind file is canonical for cross-run
+aggregation (manifest `phase_results`, then the fixed name, then
+the name established by past runs). A phase with no result file
+produces no entry. The design and the decisions behind the mapping
+are in `docs/psim-lsim-1p1a-design.md`.
+
+```
+python3 -m tools.sim_eval.convert_result_summary <run_dir> [--out result_summary.json] [--stdout]
+```
+
+With a single run directory and no `--out`, the summary is written
+to `<run_dir>/result_summary.json`. Several run directories can be
+combined into one summary with `--out` or `--stdout`.
+
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
