@@ -416,6 +416,34 @@ without failing the run. Passing the copied PGM to eval_mapping's
 python3 -m tools.sim_eval.snapshot_grid <run_dir> [--grid-dir /tmp/synthetic_grid] [--map-name synthetic_grid]
 ```
 
+
+## player_control.py — DDPlayer build and launch (Issue #261)
+
+The component the stage-2 session runner uses for the player phase
+(docs/psim-lsim-stage2-design.md, design 4). The player's scenario
+is fixed at build time by `DD_SCENARIO`, so plain / obstacles /
+house are separate builds, and the build always runs the scene
+generation (`DiffDriveProjectSetup.BuildScene`) before the player
+build (`BuildMacPlayer`), which does not regenerate an existing
+scene. A build is skipped when the previous build record shows the
+same robots-unity-sim commit and scenario and the app still exists;
+`--force` overrides. Each build writes its conditions (commit,
+scenario, Unity version, built_at) to `unity/Builds/
+ddplayer-build.json` in the robots-unity-sim clone (the Builds
+directory is git-ignored there); the `info` subcommand prints them
+in the shape `write_run_manifest.py` takes for the manifest's
+`player.*` fields. `launch` builds if needed, (re)launches the
+player, and waits for the connection to settle: a fixed wait
+(default 20 s) during which the player process must stay alive,
+checked once a second. `stop` terminates the launched player (pid
+file next to the build record).
+
+```
+python3 -m tools.sim_eval.player_control [--repo ~/workspace/robots-unity-sim] build --scenario plain [--force]
+python3 -m tools.sim_eval.player_control [--repo ~/workspace/robots-unity-sim] launch --scenario plain [--settle-sec 20]
+python3 -m tools.sim_eval.player_control stop
+python3 -m tools.sim_eval.player_control info
+```
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
