@@ -444,6 +444,113 @@ python3 -m tools.sim_eval.player_control [--repo ~/workspace/robots-unity-sim] l
 python3 -m tools.sim_eval.player_control stop
 python3 -m tools.sim_eval.player_control info
 ```
+
+## sim_occupancy.py — the container occupancy record (Issue #263)
+
+The shared container `rus-ros-jazzy` runs only one sim session at a
+time, across tracks. Exclusion starts with a light "declare and
+check" mechanism (stage-2 design 5 in
+`docs/psim-lsim-stage2-design.md`): whoever starts a session -- the
+batch runner (Issue #264), or an operator about to run the run
+scripts by hand -- declares the occupancy first and releases it
+after cleanup and archiving. The record is a single file on the Mac
+host:
+
+```
+~/workspace/ddr-wt/sim-occupancy.json
+```
+
+The host is where the runner and the player run and where the
+container's Docker runs, so both tracks check the same file as a
+Mac-side step. Container-side scripts never read it; the runner
+checks occupancy before starting anything inside the container, and
+manual runs check it before starting, as an operating rule.
+
+### The format (version 1)
+
+This section and design 5 are the canonical description of the
+format. The file is one JSON object:
+
+```json
+{
+  "format_version": 1,
+  "holder": "diff-drive-robot runner",
+  "scenario": "plain",
+  "run_id": "i145-run-20261206",
+  "started_at": "2026-12-06T13:00:00+09:00",
+  "expected_end_at": "2026-12-06T13:40:00+09:00",
+  "state": "occupied",
+  "released_at": null,
+  "note": null,
+  "history": []
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `format_version` | Format version (integer). This document fixes 1 |
+| `holder` | Who occupies (track and executing body, e.g. `diff-drive-robot runner`) |
+| `scenario` | The scenario the session runs |
+| `run_id` | The run being executed (null before it is known) |
+| `started_at` | Occupancy start, ISO 8601 with timezone |
+| `expected_end_at` | Expected end, same form |
+| `state` | `occupied` / `released` |
+| `released_at` | Release time (null while occupied) |
+| `note` | Operator remark recorded with a release (null normally) |
+| `history` | Past records, oldest first (see below) |
+
+`holder` through `state` are the skeleton agreed with the sim-base
+side (their F-1) and are the common part of the format;
+`released_at`, `note` and `history` are additions on this side.
+Changes to the format follow the same change-notification operation
+as the execution instruction format (design, undecided item (i)):
+the change is made in the design/format documents first, then the
+other side is notified so its F-1 record can follow. A file whose
+`format_version` is unknown, or that does not parse, is an error --
+never read as "free".
+
+Released records are kept, not deleted: `release` flips `state` to
+`released` and stamps `released_at`, and the next `acquire` moves
+that released record into `history` before writing its own, so the
+file doubles as the recent occupancy log.
+
+### Operations
+
+```
+python3 -m tools.sim_eval.sim_occupancy [--file PATH] acquire \
+    --holder "diff-drive-robot runner" --scenario plain \
+    [--run-id <run_id>] (--expected-end <ISO 8601> | --expected-minutes <n>)
+python3 -m tools.sim_eval.sim_occupancy [--file PATH] status
+python3 -m tools.sim_eval.sim_occupancy [--file PATH] update \
+    (--expected-end <ISO 8601> | --expected-minutes <n>)
+python3 -m tools.sim_eval.sim_occupancy [--file PATH] release \
+    [--run-id <run_id>] [--note <remark>]
+```
+
+- `acquire` fails (exit 1, current record printed) while an
+  occupancy is in force, so a new session never starts over an
+  existing one.
+- `status` prints the record plus the derived `occupied` and
+  `stale` flags as JSON.
+- `update` moves `expected_end_at`; the holder is expected to run
+  it as soon as an overrun is foreseen.
+- `release` with `--run-id` refuses to release another run's
+  occupancy. `--note` records why a release outside the normal flow
+  was made.
+
+An occupancy past its `expected_end_at` is a stale candidate, not a
+free slot: `status` reports `stale: true`, but `acquire` still
+refuses -- the session may still be running, so nothing takes over
+automatically. A new session starts over a stale occupancy only
+after checking with the holder; the release that follows the check
+records the confirmation in `note`. How long an occupancy may last
+is a measurement criterion, not a constant of this tool: no limit
+value lives here (fixed by pre-registration before use, with the
+sim-base side's F-4).
+
+Exit codes: 0 on success, 1 when the current occupancy state
+refuses the operation, 2 on usage or file errors.
+
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
