@@ -25,14 +25,22 @@ so the manifest the scripts write carries the directive's values
 Connection points left for the follow-up split items:
 
 - mapping_eval (G, #265): mapping_eval_hook(run_id) -> bool.
-  While no hook is connected the phase is recorded as
-  "not_connected" and the flow proceeds (until G lands, checking
-  the mapping verdict before arrival stays the operator's manual
-  step, as today). A connected hook returning False closes the
-  gate: arrival is skipped; cleanup and archive still run.
-- archive (I, #267): archive_hook(run_id). While no hook is
-  connected the phase is recorded as "not_connected" and the
-  records stay in the container's /tmp/<run_id>.
+  main() connects the real hook (make_mapping_eval_hook):
+  RealComponents.run_mapping_eval judges the mapping run from
+  RUN_DIR's own records and returns the result JSON's
+  overall_pass. While no hook is connected (run_session called
+  without one) the phase is recorded as "not_connected" and the
+  flow proceeds. A connected hook returning False closes the
+  gate: arrival is skipped; cleanup and archive still run. A
+  hook that raises (the judgement could not be established)
+  closes the gate too.
+- archive (I, #267): archive_hook(run_id). main() connects
+  archive_run.archive_run: the records are copied to the archive
+  root and the result summary is generated in the archived copy.
+  While no hook is connected (programmatic use) the phase is
+  recorded as "not_connected" and the records stay in the
+  container's /tmp/<run_id>. A connected hook's return value is
+  recorded as the phase's detail.
 - retry (H, #266): no hook; H builds on this report and on the
   result JSONs, whose state vocabulary the runner never
   reinterprets. A retry session is an ordinary session whose
@@ -73,6 +81,7 @@ evaluation tools.
 import argparse
 import json
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -80,7 +89,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from tools.sim_eval import deploy_target, player_control, sim_occupancy
+from tools.sim_eval import (archive_run, deploy_target,
+                            player_control, sim_occupancy)
 
 FORMAT_VERSION = 2
 KNOWN_FORMAT_VERSIONS = (1, 2)
@@ -417,6 +427,20 @@ class RealComponents:
             commit, Path(self.target_repo), container=self.container,
             docker_bin=self.docker_bin)
 
+    # -- archive ------------------------------------------------------
+    def archive(self, run_id):
+        """Archive the run's records and generate the summary.
+
+        The archive phase (Issue #267), delegated to archive_run
+        with this component set's container, docker binary and
+        archive root. Raises archive_run.ArchiveError on failure,
+        which the runner records as the archive phase's own outcome,
+        separate from the run's verdict.
+        """
+        return archive_run.archive_run(
+            run_id, container=self.container,
+            archive_root=self.archive_root, docker_bin=self.docker_bin)
+
     # -- container-side run scripts ---------------------------------
     def _docker_exec(self, argv, env=None):
         command = [self.docker_bin, "exec"]
@@ -441,6 +465,77 @@ class RealComponents:
     def run_arrival(self, run_id, scenario):
         env = {"RUN_DIR": f"/tmp/{run_id}", "SCENARIO": scenario}
         return self._run_script("run_arrival.sh", env)
+
+    # -- mapping evaluation (G, #265) ------------------------------
+    def _container_python(self, argv):
+        """Run a python -m command in the container repo dir.
+
+        The run scripts cd to CONTAINER_REPO_DIR before their
+        python -m calls; the runner's own container-side tool
+        calls do the same, so module resolution matches.
+        """
+        command = "cd {} && {}".format(
+            CONTAINER_REPO_DIR, shlex.join(argv))
+        return self._docker_exec(["bash", "-c", command])
+
+    def run_mapping_eval(self, run_id, scenario):
+        """Judge the mapping run of /tmp/<run_id> (design 7).
+
+        eval_mapping runs on the run's own records only -- the
+        synthetic grid PGM included, snapshotted into RUN_DIR by
+        run_mapping.sh (Issue #258) -- and writes its result to
+        the fixed name mapping_result.json (the Issue #252
+        convention). The phase exit code is recorded in
+        phase_results.json and the manifest refreshed, mirroring
+        the run scripts; the recording is best effort and never
+        changes the verdict. Returns True only when the result
+        JSON's overall_pass is true: the result JSON is
+        authoritative, not the exit code. Raises RuntimeError
+        when the judgement cannot be established (eval exit
+        code 2, or no readable result JSON) -- a gate that
+        cannot answer does not open. The judgement itself is
+        unchanged, and stays re-runnable offline against the
+        same records.
+        """
+        run_dir = f"/tmp/{run_id}"
+        argv = ["python3", "-m", "tools.sim_eval.eval_mapping",
+                "--truth", f"{run_dir}/truth.csv",
+                "--odom", f"{run_dir}/odom.csv",
+                "--map-pose", f"{run_dir}/map_pose.csv",
+                "--info", f"{run_dir}/info",
+                "--grid", f"{run_dir}/synthetic_grid.pgm",
+                "--phases", f"{run_dir}/phases.json"]
+        if scenario != "plain":
+            argv += ["--scenario", scenario]
+        argv += ["--out", f"{run_dir}/mapping_result.json"]
+        returncode, _out, err = self._container_python(argv)
+        self._container_python(
+            ["python3", "-m", "tools.sim_eval.record_phase_result",
+             f"{run_dir}/phase_results.json",
+             "--phase", "mapping_eval",
+             "--tool", "tools.sim_eval.eval_mapping",
+             "--command", " ".join(argv),
+             "--exit-code", str(returncode),
+             "--result-file", "mapping_result.json"])
+        self._container_python(
+            ["python3", "-m", "tools.sim_eval.write_run_manifest",
+             run_dir, "--scenario", scenario,
+             "--phase", "mapping_eval"])
+        if returncode not in (0, 1):
+            raise RuntimeError(
+                f"eval_mapping exited {returncode}: {err.strip()}")
+        rc, out, _err = self._docker_exec(
+            ["cat", f"{run_dir}/mapping_result.json"])
+        if rc != 0:
+            raise RuntimeError(
+                "eval_mapping produced no readable "
+                "mapping_result.json")
+        try:
+            result = json.loads(out)
+        except ValueError as e:
+            raise RuntimeError(
+                f"mapping_result.json is not valid JSON: {e}")
+        return result.get("overall_pass") is True
 
     # -- cleanup ------------------------------------------------------
     # The kill patterns are the run scripts' own (cleanup_nodes in
@@ -695,12 +790,13 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
                                f"/tmp/{directive.run_id}"))
                 else:
                     try:
-                        archive_hook(directive.run_id)
-                        report["phases"].append(_phase_entry(
-                            "archive", "ok"))
+                        detail = archive_hook(directive.run_id)
                     except Exception as e:
                         report["phases"].append(_phase_entry(
                             "archive", "failed", detail=str(e)))
+                    else:
+                        report["phases"].append(_phase_entry(
+                            "archive", "ok", detail=detail))
             report["cleanup"] = cleanup
             container_cleanup = cleanup.get("container") or {}
             if container_cleanup.get("ok") is False:
@@ -715,6 +811,18 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
                 report["release_error"] = str(e)
     report["finished_at"] = now_iso()
     return exit_code, report
+
+
+def make_mapping_eval_hook(components, scenario):
+    """The real mapping_eval hook (G, #265), connected by main().
+
+    The scenario comes from the directive as loaded; run_session
+    validates the directive before any phase runs, so an invalid
+    scenario never reaches the hook.
+    """
+    def hook(run_id):
+        return components.run_mapping_eval(run_id, scenario)
+    return hook
 
 
 def main(argv=None):
@@ -774,8 +882,15 @@ def main(argv=None):
                   "result": "invalid", "detail": str(e)}
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return EXIT_INVALID
+    scenario = raw.get("scenario")
+    mapping_eval_hook = None
+    if isinstance(scenario, str):
+        mapping_eval_hook = make_mapping_eval_hook(
+            components, scenario)
     exit_code, report = run_session(
-        raw, components, expected_minutes=args.expected_minutes)
+        raw, components, mapping_eval_hook=mapping_eval_hook,
+        archive_hook=components.archive,
+        expected_minutes=args.expected_minutes)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if args.report:
         Path(args.report).write_text(
