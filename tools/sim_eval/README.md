@@ -261,6 +261,16 @@ over the virtual Pico connection. With `KEEP_STACK=1` the final
 cleanup is skipped and the stack stays running, so the arrival phase
 below can continue in the same session.
 
+Both run scripts record each foreground phase's exit code in
+`phase_results.json` in the run directory, via
+`record_phase_result.py` (one record per phase: phase, tool, command
+line, exit code, result file). The exit code is auxiliary
+information for the result summary format (the 1-P1a alignment,
+Issue #249); the authoritative state of a phase stays its result
+JSON, and recording never changes a script's own exit behaviour.
+Runs from before this record existed simply have no
+`phase_results.json`.
+
 ## Arrival verification — Sim Cam arrival (Issue #146)
 
 `verify_arrival.py` runs the pre-registered arrival trials

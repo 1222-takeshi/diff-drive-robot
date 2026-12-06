@@ -67,6 +67,15 @@ python3 -m tools.sim_eval.verify_arrival $RUN/arrival_result.json \
   --truth-csv $RUN/arrival_truth.csv $SCENARIO_ARG
 RESULT=$?
 echo "verify_arrival exit: $RESULT"
+# Record the phase exit code in $RUN/phase_results.json, next to the
+# mapping phase's record (Issue #249). The exit code is auxiliary
+# only -- arrival_result.json stays authoritative -- and recording
+# must never change this script's exit code.
+python3 -m tools.sim_eval.record_phase_result $RUN/phase_results.json \
+  --phase arrival --tool tools.sim_eval.verify_arrival \
+  --command "python3 -m tools.sim_eval.verify_arrival $RUN/arrival_result.json --summary $RUN/arrival_result.txt --truth-csv $RUN/arrival_truth.csv $SCENARIO_ARG" \
+  --exit-code $RESULT --result-file arrival_result.json \
+  || echo "warning: phase result recording failed"
 
 # Clean up only what this phase started. The mapping stack stays
 # running for inspection; tear the session down explicitly
