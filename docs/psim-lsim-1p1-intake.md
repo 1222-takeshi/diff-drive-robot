@@ -37,8 +37,8 @@ PSim／LSim 計画の 1-P1（既存シナリオの一括実行と自動集計）
 
 1. プレイヤーを対象シナリオでビルドし（DD_SCENARIO を指定）、起動して落ち着くまで待つ。
 2. 被検証対象の版に合わせて、コンテナ内の /tmp/i145（リポジトリ複製）と /ddr_ws（ワークスペース）を更新する（差分のコピーとビルド。コンテナが再作成された場合はワークスペースの再準備と Nav2 パッケージの再導入も要る）。
-3. RUN_DIR（記録先ディレクトリ）を決め、地図化を実行する：`KEEP_STACK=1 RUN_DIR=<記録先> SCENARIO=<シナリオ> bash tools/sim_eval/run_mapping.sh`。preflight、スタック起動、記録ツールの起動、登録走行（drive_mapping）、記録の停止までがスクリプト内で自動。記録一式（truth.csv、odom.csv、tf_samples.json、map_pose.csv、RTAB-Map の info と DB、phases.json、sonar_stamps.csv、scenario.txt／scenario.yaml、各ログ）が RUN_DIR に集まる。
-4. 地図化の判定を eval_mapping.py で別途実行する。合成格子の保存 PGM は格子ノードの保存先（/tmp/synthetic_grid）から取る（run_mapping.sh は sonar_stamps.csv のみを RUN_DIR へコピーし、格子 PGM はコピーしない）。結果 JSON が要る場合は `--out` を明示する。正式検証では、到達フェーズの開始前にこの判定で合格を確認する運用である。
+3. RUN_DIR（記録先ディレクトリ）を決め、地図化を実行する：`KEEP_STACK=1 RUN_DIR=<記録先> SCENARIO=<シナリオ> bash tools/sim_eval/run_mapping.sh`。preflight、スタック起動、記録ツールの起動、登録走行（drive_mapping）、記録の停止までがスクリプト内で自動。記録一式（truth.csv、odom.csv、tf_samples.json、map_pose.csv、RTAB-Map の info と DB、phases.json、sonar_stamps.csv、synthetic_grid.pgm／synthetic_grid.yaml、scenario.txt／scenario.yaml、各ログ）が RUN_DIR に集まる。
+4. 地図化の判定を eval_mapping.py で別途実行する。合成格子の保存 PGM は RUN_DIR 内のコピー（synthetic_grid.pgm）を取る（run_mapping.sh が格子ノードの保存先 /tmp/synthetic_grid から PGM と YAML を RUN_DIR へコピーする。移行期間は /tmp/synthetic_grid から直接取ることもできる）。結果 JSON が要る場合は `--out` を明示する。正式検証では、到達フェーズの開始前にこの判定で合格を確認する運用である。
 5. 到達を実行する：`RUN_DIR=<記録先> SCENARIO=<シナリオ> bash tools/sim_eval/run_arrival.sh`（地図化と同じ RUN_DIR と SCENARIO を指定）。preflight、go-to-goal の起動、verify_arrival の実行（arrival_result.json／arrival_result.txt／arrival_truth.csv を RUN_DIR へ出力）、go-to-goal の終了までが自動。
 6. 後片付けとして、残したスタック（sim launch、RTAB-Map、合成格子）を止め、残留プロセスが無いことを確認する。
 7. 生データ一式（RTAB-Map の DB を含む）を保管場所へコピーし、結果を Issue へ記録し、正式検証の場合は記録文書（docs/sim-cam-*-verification.md、シナリオ別の結果文書）を作成・更新する。
