@@ -292,6 +292,14 @@ to match. Manifest writing is best effort and never changes a
 script's exit behaviour. Runs from before this manifest existed
 simply have no `run_manifest.json`.
 
+A run that is a retry of an earlier run (Issue #266) carries one
+more manifest item, `retry` (`of_run_id`, `root_run_id`,
+`reason`, `attempt`): the lineage of the retry chain. It is
+supplied by the runner through the environment (`DDR_RETRY_*`)
+from the retry directive, or with the `--retry-*` options, and
+a manifest refresh preserves it. Original runs have no `retry`
+key.
+
 ## Arrival verification — Sim Cam arrival (Issue #146)
 
 `verify_arrival.py` runs the pre-registered arrival trials
@@ -587,9 +595,9 @@ refuses the operation, 2 on usage or file errors.
 
 The stage-2 session runner (designs 2, 3 and 6 in
 `docs/psim-lsim-stage2-design.md`): it takes one execution
-directive (one YAML file per session, `format_version` 1) and runs
-the registered flow from outside the run scripts, whose internals
-it does not change:
+directive (one YAML file per session, `format_version` 1 or 2)
+and runs the registered flow from outside the run scripts, whose
+internals it does not change:
 
 ```
 validate → acquire occupancy → player → deploy → mapping
@@ -658,6 +666,56 @@ player:
   scenario: plain
 memo: "mapping #145 and arrival #146"
 ```
+
+`format_version` 2 adds one optional item, `retry` (the lineage
+of a retry session, Issue #266): `of_run_id`, `root_run_id`,
+`reason` (`error` or `invalid`) and `attempt`. The runner
+records the block in its report and passes it to the run
+scripts' manifest writing through the environment
+(`DDR_RETRY_*`), so the new run's `run_manifest.json` carries
+the lineage. A `retry` block in a format_version 1 directive is
+refused rather than silently dropped.
+
+## retry_policy.py — retries of error and invalid runs (Issue #266)
+
+Design 6's retry policy: a run whose outcome is an environment
+error (`error`) or an invalid measurement (`invalid`) may be
+executed again, up to a limit; a `fail` is never retried.
+`classify_run` derives the run's state from its records only --
+the per-evaluation states come from the result JSONs through
+the converter's mapping (never from exit codes), and a
+judgement phase whose recorded result file is missing makes
+the run an `error`. The scenario-A constraint check C1 is
+distinguished from a normal timeout: C1's blocked-until-timeout
+outcome is its expected result (a `constraint` trial with
+`constraint_established`), unscored and never an error signal;
+a scored trial's timeout is part of a `fail`.
+
+A retry is a new session under a new RUN_DIR
+(`<root run_id>-retry<attempt>`); the original records are
+never overwritten, and the lineage lands in the new run's
+manifest `retry` block via the version 2 directive
+`retry_policy.py` builds from the original directive. For a
+registered verification, the registered document's handling
+takes precedence; the tool runs only on an operator's explicit
+invocation.
+
+The retry limit is a yardstick fixed by the base side's F-4
+pre-registration, and the tool holds no number of its own: as
+of this implementation the F-4 registration document does not
+exist yet, so `--max-retries` is a required parameter to be
+given the registered value once the registration is in place.
+Exit codes: 0 allowed (and, for a real run, the retry session
+completed); 1 not retried (not eligible, limit reached, or the
+new run_id is taken); 2 input errors; a failed retry session
+propagates the runner's exit code.
+
+```
+python3 -m tools.sim_eval.retry_policy <run_dir> --max-retries <registered limit> \
+    [--directive <original directive.yaml>] [--dry-run] [runner options]
+```
+
+Without `--directive`, only the decision is reported.
 
 ## Scope
 

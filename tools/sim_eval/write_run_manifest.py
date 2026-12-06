@@ -48,6 +48,26 @@ migration period, and phases.json is not replaced: the drive
 phase's entry references it as detail_file, because it holds
 simulation-time segment marks, a different kind of information
 from this manifest's wall-clock identity metadata.
+
+A run that is a retry of an earlier run (stage-2 design 6, Issue
+#266) carries one more top-level item, ``retry``:
+
+    "retry": {"of_run_id": "i187-run-20261206",
+              "root_run_id": "i187-run-20261206",
+              "reason": "invalid", "attempt": 1}
+
+``of_run_id`` is the run this one retries, ``root_run_id`` the
+first run of the chain, ``reason`` the state-vocabulary value
+that made the earlier run eligible (``error`` or ``invalid``),
+and ``attempt`` the retry's ordinal in the chain (1 for the
+first retry). The block is present only on retry runs; an
+original run's manifest has no ``retry`` key. The values come
+from the retry directive (format_version 2) through the runner's
+environment (DDR_RETRY_OF_RUN_ID / DDR_RETRY_ROOT_RUN_ID /
+DDR_RETRY_REASON / DDR_RETRY_ATTEMPT), from this module's
+--retry-* options, or from the existing manifest, which a
+refresh preserves. The retry limit itself is a yardstick fixed
+by the F-4 pre-registration and is never recorded here.
 """
 
 import argparse
@@ -152,14 +172,64 @@ def _first(*values):
     return None
 
 
+RETRY_REASONS = ("error", "invalid")
+
+
+def _retry_block(value):
+    """Normalize a retry lineage block (None when not a retry).
+
+    Keeps the four recorded keys; anything that does not name
+    the run being retried is not a lineage record and is dropped.
+    """
+    if not isinstance(value, dict):
+        return None
+    of_run_id = _clean(value.get("of_run_id"))
+    if of_run_id is None:
+        return None
+    attempt = value.get("attempt")
+    if isinstance(attempt, bool) or not isinstance(attempt, int) \
+            or attempt < 1:
+        attempt = None
+    reason = _clean(value.get("reason"))
+    if reason not in RETRY_REASONS:
+        reason = None
+    return {
+        "of_run_id": of_run_id,
+        "root_run_id": _first(value.get("root_run_id"), of_run_id),
+        "reason": reason,
+        "attempt": attempt,
+    }
+
+
+def _retry_from_env():
+    """The retry block the runner supplies through the environment."""
+    of_run_id = os.environ.get("DDR_RETRY_OF_RUN_ID")
+    if _clean(of_run_id) is None:
+        return None
+    attempt = os.environ.get("DDR_RETRY_ATTEMPT")
+    try:
+        attempt = int(attempt) if attempt is not None else None
+    except ValueError:
+        attempt = None
+    return _retry_block({
+        "of_run_id": of_run_id,
+        "root_run_id": os.environ.get("DDR_RETRY_ROOT_RUN_ID"),
+        "reason": os.environ.get("DDR_RETRY_REASON"),
+        "attempt": attempt,
+    })
+
+
 def build_manifest(run_dir, scenario=None, phases=(), started_at=None,
                    finished_at=None, target_commit=None, player=None,
-                   environment=None, existing=None, repo_dir=None):
+                   environment=None, existing=None, repo_dir=None,
+                   retry=None):
     """Assemble the manifest dict for run_dir.
 
     Explicit arguments win, then values already in the existing
     manifest, then what the run directory itself records. Anything
-    still unknown stays None.
+    still unknown stays None. The retry lineage block follows the
+    same order (explicit argument, the runner's environment, the
+    existing manifest) and is included only for a retry run.
     """
     run_dir = Path(run_dir)
     existing = existing if existing is not None else load_manifest(run_dir)
@@ -194,7 +264,10 @@ def build_manifest(run_dir, scenario=None, phases=(), started_at=None,
         except (TypeError, ValueError):
             domain = None
 
-    return {
+    retry_block = _retry_block(retry) or _retry_from_env() \
+        or _retry_block(existing.get("retry"))
+
+    manifest = {
         "run_id": run_dir.name,
         "scenario": {"name": scenario_name, "definition": definition},
         "phases": _merge_phases(run_dir, existing, phases),
@@ -227,6 +300,9 @@ def build_manifest(run_dir, scenario=None, phases=(), started_at=None,
         "finished_at": _clean(finished_at) or now_iso(),
         "phase_results": read_phase_results(run_dir),
     }
+    if retry_block is not None:
+        manifest["retry"] = retry_block
+    return manifest
 
 
 def write_manifest(run_dir, **kwargs):
@@ -268,18 +344,38 @@ def main(argv=None):
                              "DDR_CONTAINER, else rus-ros-jazzy)")
     parser.add_argument("--ros-domain-id", type=int,
                         help="ROS_DOMAIN_ID (default: the environment's)")
+    parser.add_argument("--retry-of",
+                        help="run_id this run retries (Issue #266; "
+                             "default: DDR_RETRY_OF_RUN_ID, else the "
+                             "existing manifest's value)")
+    parser.add_argument("--retry-root",
+                        help="first run_id of the retry chain "
+                             "(default: the --retry-of value)")
+    parser.add_argument("--retry-reason",
+                        help="state value that made the earlier run "
+                             "eligible: error or invalid")
+    parser.add_argument("--retry-attempt", type=int,
+                        help="this retry's ordinal in the chain "
+                             "(1 for the first retry)")
     args = parser.parse_args(argv)
     player = {"scenario": args.player_scenario, "commit": args.player_commit,
               "unity_version": args.player_unity_version,
               "built_at": args.player_built_at}
     environment = {"host": args.host, "container": args.container,
                    "ros_domain_id": args.ros_domain_id}
+    retry = None
+    if args.retry_of is not None:
+        retry = {"of_run_id": args.retry_of,
+                 "root_run_id": args.retry_root,
+                 "reason": args.retry_reason,
+                 "attempt": args.retry_attempt}
     try:
         write_manifest(args.run_dir, scenario=args.scenario,
                        phases=args.phase, started_at=args.started_at,
                        finished_at=args.finished_at,
                        target_commit=args.target_commit, player=player,
-                       environment=environment, repo_dir=Path.cwd())
+                       environment=environment, repo_dir=Path.cwd(),
+                       retry=retry)
     except (OSError, ValueError) as e:
         print(f"write_run_manifest: {e}", file=sys.stderr)
         return 2
