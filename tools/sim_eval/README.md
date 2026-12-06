@@ -746,7 +746,9 @@ summary generation happen in a staging directory
 (`.<run_id>.archive-partial`) next to the destination, which is
 renamed into place only when both have succeeded, and a failure
 removes the staging directory so the archive can simply be
-retried. An archive failure is not a run failure: the runner
+retried. The summary is generated on the staging copy, but its
+entries' `run.path` records the final destination, not the
+staging path that the rename removes. An archive failure is not a run failure: the runner
 records it as the archive phase's own outcome, separate from the
 session's verdict. The container is only read (docker cp out of
 it); nothing in it is modified. The tool is also usable on its
