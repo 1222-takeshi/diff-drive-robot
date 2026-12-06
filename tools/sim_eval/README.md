@@ -611,11 +611,14 @@ the existing naming practice (`i<issue>-run-<YYYYMMDD>` when the
 memo names an issue, else `<scenario>-run-<YYYYMMDD>`, with a
 numeric suffix on collision with the archive root).
 
-Two phases are connection points for now: `mapping_eval` (the
-eval_mapping gate, Issue #265) and `archive` (the record copy and
-summary generation, Issue #267) are recorded as `not_connected`
-while no hook is connected; a connected mapping_eval hook that
-returns false closes the gate and arrival is skipped.
+One phase is still a connection point: `mapping_eval` (the
+eval_mapping gate, Issue #265) is recorded as `not_connected`
+while no hook is connected; a connected hook that returns false
+closes the gate and arrival is skipped. The `archive` phase is
+connected: the command-line runner archives through
+`archive_run.py` (next section), and the archive record (the
+destination and the summary's entry count) is carried as the
+phase's detail in the session report.
 
 Failures follow design 6: a player or deploy failure is an
 infrastructure-side failure (the session is not started, nothing
@@ -657,6 +660,39 @@ player:
   commit: main
   scenario: plain
 memo: "mapping #145 and arrival #146"
+```
+
+## archive_run.py — archiving a run and its summary (Issue #267)
+
+Split item I of the stage-2 design (design 1, step (f)): after a
+session, the run's records are copied from the container's
+`/tmp/<run_id>` to the archive on the Mac host
+(`~/workspace/ddr-wt/<run_id>`) and `convert_result_summary.py`
+is run over the archived copy, so the archive holds the records
+and their `result_summary.json` side by side. Recording the run
+in an Issue and writing the result document stay manual — they
+are the steps where a person reads and judges.
+
+The archive is all-or-nothing and never overwrites: when the
+destination already exists the run counts as already archived
+and the call fails without touching anything; the copy and the
+summary generation happen in a staging directory
+(`.<run_id>.archive-partial`) next to the destination, which is
+renamed into place only when both have succeeded, and a failure
+removes the staging directory so the archive can simply be
+retried. An archive failure is not a run failure: the runner
+records it as the archive phase's own outcome, separate from the
+session's verdict. The container is only read (docker cp out of
+it); nothing in it is modified. The tool is also usable on its
+own, to archive a run the runner did not produce (e.g. a manual
+run) the same way. Exit codes: 0 archived; 2 on an archive
+failure.
+
+```
+python3 -m tools.sim_eval.archive_run <run_id> \
+    [--container rus-ros-jazzy] \
+    [--archive-root ~/workspace/ddr-wt] [--docker-bin docker] \
+    [--container-run-dir /tmp/<run_id>]
 ```
 
 ## Scope
