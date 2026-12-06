@@ -30,9 +30,13 @@ Connection points left for the follow-up split items:
   the mapping verdict before arrival stays the operator's manual
   step, as today). A connected hook returning False closes the
   gate: arrival is skipped; cleanup and archive still run.
-- archive (I, #267): archive_hook(run_id). While no hook is
-  connected the phase is recorded as "not_connected" and the
-  records stay in the container's /tmp/<run_id>.
+- archive (I, #267): archive_hook(run_id). main() connects
+  archive_run.archive_run: the records are copied to the archive
+  root and the result summary is generated in the archived copy.
+  While no hook is connected (programmatic use) the phase is
+  recorded as "not_connected" and the records stay in the
+  container's /tmp/<run_id>. A connected hook's return value is
+  recorded as the phase's detail.
 - retry (H, #266): no hook; H builds on this report and on the
   result JSONs, whose state vocabulary the runner never
   reinterprets.
@@ -72,7 +76,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from tools.sim_eval import deploy_target, player_control, sim_occupancy
+from tools.sim_eval import (archive_run, deploy_target,
+                            player_control, sim_occupancy)
 
 FORMAT_VERSION = 1
 SCENARIOS = player_control.SCENARIOS
@@ -353,6 +358,20 @@ class RealComponents:
             commit, Path(self.target_repo), container=self.container,
             docker_bin=self.docker_bin)
 
+    # -- archive ------------------------------------------------------
+    def archive(self, run_id):
+        """Archive the run's records and generate the summary.
+
+        The archive phase (Issue #267), delegated to archive_run
+        with this component set's container, docker binary and
+        archive root. Raises archive_run.ArchiveError on failure,
+        which the runner records as the archive phase's own outcome,
+        separate from the run's verdict.
+        """
+        return archive_run.archive_run(
+            run_id, container=self.container,
+            archive_root=self.archive_root, docker_bin=self.docker_bin)
+
     # -- container-side run scripts ---------------------------------
     def _docker_exec(self, argv, env=None):
         command = [self.docker_bin, "exec"]
@@ -620,12 +639,13 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
                                f"/tmp/{directive.run_id}"))
                 else:
                     try:
-                        archive_hook(directive.run_id)
-                        report["phases"].append(_phase_entry(
-                            "archive", "ok"))
+                        detail = archive_hook(directive.run_id)
                     except Exception as e:
                         report["phases"].append(_phase_entry(
                             "archive", "failed", detail=str(e)))
+                    else:
+                        report["phases"].append(_phase_entry(
+                            "archive", "ok", detail=detail))
             report["cleanup"] = cleanup
             container_cleanup = cleanup.get("container") or {}
             if container_cleanup.get("ok") is False:
@@ -700,7 +720,8 @@ def main(argv=None):
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return EXIT_INVALID
     exit_code, report = run_session(
-        raw, components, expected_minutes=args.expected_minutes)
+        raw, components, archive_hook=components.archive,
+        expected_minutes=args.expected_minutes)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if args.report:
         Path(args.report).write_text(
