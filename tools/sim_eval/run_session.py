@@ -698,7 +698,9 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
                 report["phases"].append(_phase_entry(
                     "deploy", "ok",
                     detail={"deployed_commit":
-                            record.get("target_commit")}))
+                            record.get("target_commit"),
+                            "deployed_at": record.get("deployed_at"),
+                            "steps": record.get("steps")}))
             except Exception as e:
                 report["phases"].append(_phase_entry(
                     "deploy", "failed", detail=str(e)))

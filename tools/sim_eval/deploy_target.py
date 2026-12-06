@@ -254,14 +254,24 @@ def deploy(commit_ref, repo_dir, container=DEFAULT_CONTAINER,
             raise DeployError(
                 f"{CONTAINER_WS_DIR}/install missing after the build",
                 record)
+        record["deployed_at"] = now_iso()
+        record["result"] = "ok"
+        done("write_record")
+        # Writing the record into the container is part of the
+        # deploy itself (step 6 above), so every caller -- the CLI
+        # and the session runner alike -- leaves it there. Best
+        # effort: a failed copy does not fail the deploy.
+        try:
+            write_container_record(runner, docker_bin, container,
+                                   record)
+        except OSError:
+            pass
     except DeployError as e:
         if e.record is None:
             e.record = record
         raise
     except OSError as e:
         raise DeployError(f"host-side failure: {e}", record)
-    record["deployed_at"] = now_iso()
-    record["result"] = "ok"
     return record
 
 
@@ -336,7 +346,12 @@ def main(argv=None, runner=None):
         Path(args.record).write_text(
             json.dumps(record, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8")
-    if not args.dry_run and record.get("target_commit"):
+    # A successful deploy() writes the record into the container
+    # itself; a failed deploy is written here instead, when the
+    # target commit could be resolved, so the container still
+    # shows what was attempted.
+    if exit_code != 0 and not args.dry_run and record.get(
+            "target_commit"):
         write_container_record(runner, docker_bin, args.container,
                                record)
     return exit_code

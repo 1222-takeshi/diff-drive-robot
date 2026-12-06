@@ -90,7 +90,10 @@ class FakeComponents:
     def deploy(self, commit):
         self.calls.append("deploy")
         self._maybe_fail("deploy")
-        return {"target_commit": commit}
+        return {"target_commit": commit,
+                "deployed_at": "2026-12-06T12:05:00+09:00",
+                "steps": [{"name": "resolve_commit", "status": "ok"},
+                          {"name": "write_record", "status": "ok"}]}
 
     # -- run scripts ----------------------------------------------------
     def run_mapping(self, run_id, scenario, manifest_env):
@@ -329,6 +332,21 @@ class RunSession(unittest.TestCase):
         self.assertIn("cleanup", self.components.calls)
         self.assertIn("release", self.components.calls)
         self.assertNotIn("player_stop", self.components.calls)
+
+    def test_deploy_phase_detail_records_deploy_record(self):
+        exit_code, report = run(make_directive(), self.components)
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        entry = next(p for p in report["phases"]
+                     if p["phase"] == "deploy")
+        self.assertEqual("ok", entry["status"])
+        detail = entry["detail"]
+        self.assertEqual(TARGET, detail["deployed_commit"])
+        self.assertEqual("2026-12-06T12:05:00+09:00",
+                         detail["deployed_at"])
+        self.assertEqual(
+            [{"name": "resolve_commit", "status": "ok"},
+             {"name": "write_record", "status": "ok"}],
+            detail["steps"])
 
     def test_deploy_failure_is_infrastructure(self):
         self.components.fail_at = "deploy"

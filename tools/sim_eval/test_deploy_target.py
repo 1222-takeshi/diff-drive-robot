@@ -96,6 +96,13 @@ class FakeRunner:
         return [c for c in self.commands() if " exec " in c]
 
 
+def record_copies(runner):
+    """docker cp calls that write the deploy record into the container."""
+    return [argv for argv in runner.calls
+            if "cp" in argv
+            and argv[-1].endswith(":/tmp/deploy_record.json")]
+
+
 class ResolveCommit(unittest.TestCase):
     def test_resolves_to_full_hash(self):
         runner = FakeRunner()
@@ -123,7 +130,13 @@ class Deploy(unittest.TestCase):
         self.assertEqual(
             ["resolve_commit", "check_container", "probe_state",
              "stage_tree", "swap_tree", "sync_workspace_src",
-             "build_workspace"], step_names)
+             "build_workspace", "write_record"], step_names)
+        # The deploy itself leaves its record in the container, so
+        # callers other than the CLI (the session runner) get it too.
+        copies = record_copies(runner)
+        self.assertEqual(1, len(copies))
+        self.assertEqual("rus-ros-jazzy:/tmp/deploy_record.json",
+                         copies[0][-1])
 
     def test_missing_commit_touches_no_container(self):
         runner = FakeRunner()
@@ -187,6 +200,9 @@ class Main(unittest.TestCase):
             record = json.loads(record_path.read_text())
             self.assertEqual("ok", record["result"])
             self.assertEqual(FULL, record["target_commit"])
+            # deploy() wrote the container record; main must not
+            # write it a second time.
+            self.assertEqual(1, len(record_copies(runner)))
 
     def test_failure_exit_two_and_infrastructure_class(self):
         runner = FakeRunner()
@@ -198,6 +214,17 @@ class Main(unittest.TestCase):
             record = json.loads(record_path.read_text())
             self.assertEqual("infra_failure", record["result"])
             self.assertEqual("infrastructure", record["failure_class"])
+            # The commit never resolved, so there is no record to
+            # leave in the container.
+            self.assertEqual(0, len(record_copies(runner)))
+
+    def test_failure_after_resolve_records_in_container(self):
+        runner = FakeRunner(running=False)
+        code = main(["abc123", "--repo", "/repo"], runner=runner)
+        self.assertEqual(2, code)
+        # The deploy failed after the commit resolved; main leaves
+        # the failure record in the container instead.
+        self.assertEqual(1, len(record_copies(runner)))
 
 
 if __name__ == "__main__":
