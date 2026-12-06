@@ -92,7 +92,16 @@ kill $PID_HZ 2>/dev/null
 echo "=== starting drive"
 # $ROUTE_ARG is intentionally unquoted: it is empty or a --route option.
 python3 -m tools.sim_eval.drive_mapping $RUN/phases.json $ROUTE_ARG > $RUN/drive.log 2>&1
-echo "drive exit: $?"
+DRIVE_EXIT=$?
+echo "drive exit: $DRIVE_EXIT"
+# Record the phase exit code in $RUN/phase_results.json (Issue #249).
+# The exit code is auxiliary only -- the phase's result JSON stays
+# authoritative -- and recording must never fail the run.
+python3 -m tools.sim_eval.record_phase_result $RUN/phase_results.json \
+  --phase drive --tool tools.sim_eval.drive_mapping \
+  --command "python3 -m tools.sim_eval.drive_mapping $RUN/phases.json $ROUTE_ARG" \
+  --exit-code $DRIVE_EXIT --result-file phases.json \
+  || echo "warning: phase result recording failed"
 sleep 8
 kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 2>/dev/null
 sleep 3
