@@ -20,6 +20,8 @@ export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
 RUN=${RUN_DIR:-/tmp/i145-run}
+# Wall-clock start of the run, for the run manifest (Issue #250).
+RUN_STARTED_AT=$(date -Iseconds 2>/dev/null || true)
 export PYTHONUNBUFFERED=1
 mkdir -p $RUN
 cd /tmp/i145
@@ -116,5 +118,13 @@ else
   cleanup_nodes
   sleep 2
 fi
+# Write the run manifest (Issue #250): the run identity metadata
+# and the phase_results index in one file, next to scenario.txt
+# (kept during the migration period). Best effort -- a manifest
+# failure must never fail the run.
+python3 -m tools.sim_eval.write_run_manifest $RUN \
+  --scenario $SCENARIO --phase drive \
+  --started-at "$RUN_STARTED_AT" \
+  || echo "warning: run manifest writing failed"
 ls -la $RUN
 echo RUN-DONE

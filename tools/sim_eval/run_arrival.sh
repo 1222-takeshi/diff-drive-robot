@@ -77,6 +77,13 @@ python3 -m tools.sim_eval.record_phase_result $RUN/phase_results.json \
   --exit-code $RESULT --result-file arrival_result.json \
   || echo "warning: phase result recording failed"
 
+# Refresh the run manifest (Issue #250) with the arrival phase
+# and the final phase_results index. Best effort -- it must
+# never change this script's exit code ($RESULT is captured).
+python3 -m tools.sim_eval.write_run_manifest $RUN \
+  --scenario $SCENARIO --phase arrival \
+  || echo "warning: run manifest writing failed"
+
 # Clean up only what this phase started. The mapping stack stays
 # running for inspection; tear the session down explicitly
 # afterwards (see docs/sim-cam-arrival-verification.md).

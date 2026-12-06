@@ -1,0 +1,290 @@
+"""Write the run manifest (run_manifest.json) for a run (Issue #250).
+
+The run scripts (run_mapping.sh / run_arrival.sh) call this module
+when a phase finishes, (re)writing run_manifest.json in the run
+directory. The manifest gathers the run's identity metadata in one
+file, so aggregation can identify and compare runs without hunting
+through the scattered records (the 1-P1a design,
+docs/psim-lsim-1p1a-design.md, open item 4):
+
+    {"run_id": "i145-run-20261206",
+     "scenario": {"name": "obstacles", "definition": "scenario.yaml"},
+     "phases": [{"name": "drive", "detail_file": "phases.json"},
+                {"name": "arrival"}],
+     "target": {"commit": "<diff-drive-robot commit>"},
+     "player": {"scenario": "obstacles", "commit": null,
+                "unity_version": null, "built_at": null},
+     "environment": {"host": null, "container": "rus-ros-jazzy",
+                     "ros_domain_id": 20},
+     "started_at": "2026-12-06T13:00:00+09:00",
+     "finished_at": "2026-12-06T13:10:00+09:00",
+     "phase_results": [<records from phase_results.json>]}
+
+phase_results adopts the records of phase_results.json verbatim
+(the shape Issue #249 records: phase / tool / command / exit_code /
+result_file). phase_results.json stays the live record the run
+scripts append to; the manifest embeds a snapshot of it at write
+time, so the two never diverge in shape. Per the alignment decision
+(item 2), the manifest's phase_results is the top-priority source
+for deciding which of several same-kind result files is canonical,
+and (item 5) a phase recorded there whose result JSON is missing
+can become an error entry sourced from phase_results. The phase
+state is deliberately not stored: the converter derives it from the
+result JSON.
+
+Fields that cannot be obtained where the scripts run are null, not
+guessed: the player runs on the host, outside the container the run
+scripts execute in, so player.commit / unity_version / built_at
+stay null unless the operator supplies them (the PLAYER_* / the
+matching --player-* options). player.scenario defaults to the run's
+scenario, which the registered flow requires to match the player's
+build scenario. environment.host is likewise null unless supplied
+(DDR_RUN_HOST / --host): the container cannot see the host's name.
+target.commit is the explicit value when given, else the commit of
+the checkout this module runs from, else null.
+
+scenario.txt stays written alongside the manifest during the
+migration period, and phases.json is not replaced: the drive
+phase's entry references it as detail_file, because it holds
+simulation-time segment marks, a different kind of information
+from this manifest's wall-clock identity metadata.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+MANIFEST_NAME = "run_manifest.json"
+PHASE_RESULTS_NAME = "phase_results.json"
+SCENARIO_NAME_FILE = "scenario.txt"
+SCENARIO_DEFINITION_FILE = "scenario.yaml"
+PHASES_DETAIL_FILE = "phases.json"
+DEFAULT_CONTAINER = "rus-ros-jazzy"
+
+
+def now_iso():
+    """Current wall-clock time, ISO 8601 with timezone."""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _clean(value):
+    """Treat empty strings from the shell as 'not supplied'."""
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+def load_manifest(run_dir):
+    """Existing manifest in run_dir ({} when absent)."""
+    path = Path(run_dir) / MANIFEST_NAME
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a JSON object")
+    return data
+
+
+def read_phase_results(run_dir):
+    """Records of phase_results.json in run_dir ([] when absent)."""
+    path = Path(run_dir) / PHASE_RESULTS_NAME
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError(f"{path}: expected a JSON list of phase records")
+    return data
+
+
+def read_scenario_name(run_dir):
+    """Scenario name recorded in scenario.txt (None when absent)."""
+    path = Path(run_dir) / SCENARIO_NAME_FILE
+    if not path.exists():
+        return None
+    return _clean(path.read_text(encoding="utf-8").strip())
+
+
+def detect_target_commit(repo_dir):
+    """HEAD commit of the checkout at repo_dir (None when unknown)."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return _clean(out.stdout.strip())
+
+
+def _phase_entry(run_dir, name):
+    entry = {"name": name}
+    if name == "drive" and (Path(run_dir) / PHASES_DETAIL_FILE).exists():
+        entry["detail_file"] = PHASES_DETAIL_FILE
+    return entry
+
+
+def _merge_phases(run_dir, existing, new_names):
+    """Phase entries in execution order, new names appended."""
+    entries = []
+    seen = set()
+    for entry in existing.get("phases") or []:
+        name = entry.get("name") if isinstance(entry, dict) else entry
+        if name and name not in seen:
+            seen.add(name)
+            entries.append(_phase_entry(run_dir, name))
+    for name in new_names or []:
+        if name not in seen:
+            seen.add(name)
+            entries.append(_phase_entry(run_dir, name))
+    return entries
+
+
+def _first(*values):
+    for value in values:
+        value = _clean(value)
+        if value is not None:
+            return value
+    return None
+
+
+def build_manifest(run_dir, scenario=None, phases=(), started_at=None,
+                   finished_at=None, target_commit=None, player=None,
+                   environment=None, existing=None, repo_dir=None):
+    """Assemble the manifest dict for run_dir.
+
+    Explicit arguments win, then values already in the existing
+    manifest, then what the run directory itself records. Anything
+    still unknown stays None.
+    """
+    run_dir = Path(run_dir)
+    existing = existing if existing is not None else load_manifest(run_dir)
+    player = player or {}
+    environment = environment or {}
+    old_player = existing.get("player") or {}
+    old_env = existing.get("environment") or {}
+    old_scenario = existing.get("scenario") or {}
+    old_target = existing.get("target") or {}
+
+    scenario_name = _first(scenario, read_scenario_name(run_dir),
+                           old_scenario.get("name"))
+    if (run_dir / SCENARIO_DEFINITION_FILE).exists():
+        definition = SCENARIO_DEFINITION_FILE
+    else:
+        definition = old_scenario.get("definition")
+
+    if target_commit is None:
+        target_commit = os.environ.get("DDR_TARGET_COMMIT")
+    if target_commit is None and repo_dir is not None:
+        target_commit = detect_target_commit(repo_dir)
+    target_commit = _first(target_commit, old_target.get("commit"))
+
+    domain = environment.get("ros_domain_id")
+    if domain is None:
+        domain = os.environ.get("ROS_DOMAIN_ID")
+    if domain is None:
+        domain = old_env.get("ros_domain_id")
+    if domain is not None:
+        try:
+            domain = int(domain)
+        except (TypeError, ValueError):
+            domain = None
+
+    return {
+        "run_id": run_dir.name,
+        "scenario": {"name": scenario_name, "definition": definition},
+        "phases": _merge_phases(run_dir, existing, phases),
+        "target": {"commit": target_commit},
+        "player": {
+            "scenario": _first(player.get("scenario"),
+                               os.environ.get("PLAYER_SCENARIO"),
+                               old_player.get("scenario"), scenario_name),
+            "commit": _first(player.get("commit"),
+                             os.environ.get("PLAYER_COMMIT"),
+                             old_player.get("commit")),
+            "unity_version": _first(player.get("unity_version"),
+                                    os.environ.get("PLAYER_UNITY_VERSION"),
+                                    old_player.get("unity_version")),
+            "built_at": _first(player.get("built_at"),
+                               os.environ.get("PLAYER_BUILT_AT"),
+                               old_player.get("built_at")),
+        },
+        "environment": {
+            "host": _first(environment.get("host"),
+                           os.environ.get("DDR_RUN_HOST"),
+                           old_env.get("host")),
+            "container": _first(environment.get("container"),
+                                os.environ.get("DDR_CONTAINER"),
+                                old_env.get("container"), DEFAULT_CONTAINER),
+            "ros_domain_id": domain,
+        },
+        "started_at": _first(started_at, existing.get("started_at"),
+                             finished_at) or now_iso(),
+        "finished_at": _clean(finished_at) or now_iso(),
+        "phase_results": read_phase_results(run_dir),
+    }
+
+
+def write_manifest(run_dir, **kwargs):
+    """(Re)write run_manifest.json in run_dir; return the manifest."""
+    manifest = build_manifest(run_dir, **kwargs)
+    path = Path(run_dir) / MANIFEST_NAME
+    path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8")
+    return manifest
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Write or refresh run_manifest.json in a run "
+                    "directory from the records the run produced.")
+    parser.add_argument("run_dir", help="the run directory (RUN_DIR)")
+    parser.add_argument("--scenario",
+                        help="scenario name (default: scenario.txt)")
+    parser.add_argument("--phase", action="append", default=[],
+                        help="a phase this run executed, in order; "
+                             "repeatable")
+    parser.add_argument("--started-at",
+                        help="run start, ISO 8601 (default: the "
+                             "existing manifest's value, else now)")
+    parser.add_argument("--finished-at",
+                        help="run finish, ISO 8601 (default: now)")
+    parser.add_argument("--target-commit",
+                        help="diff-drive-robot commit under test "
+                             "(default: DDR_TARGET_COMMIT, else the "
+                             "checkout's HEAD, else null)")
+    parser.add_argument("--player-scenario")
+    parser.add_argument("--player-commit")
+    parser.add_argument("--player-unity-version")
+    parser.add_argument("--player-built-at")
+    parser.add_argument("--host", help="execution host (default: "
+                                       "DDR_RUN_HOST, else null)")
+    parser.add_argument("--container",
+                        help="execution container (default: "
+                             "DDR_CONTAINER, else rus-ros-jazzy)")
+    parser.add_argument("--ros-domain-id", type=int,
+                        help="ROS_DOMAIN_ID (default: the environment's)")
+    args = parser.parse_args(argv)
+    player = {"scenario": args.player_scenario, "commit": args.player_commit,
+              "unity_version": args.player_unity_version,
+              "built_at": args.player_built_at}
+    environment = {"host": args.host, "container": args.container,
+                   "ros_domain_id": args.ros_domain_id}
+    try:
+        write_manifest(args.run_dir, scenario=args.scenario,
+                       phases=args.phase, started_at=args.started_at,
+                       finished_at=args.finished_at,
+                       target_commit=args.target_commit, player=player,
+                       environment=environment, repo_dir=Path.cwd())
+    except (OSError, ValueError) as e:
+        print(f"write_run_manifest: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

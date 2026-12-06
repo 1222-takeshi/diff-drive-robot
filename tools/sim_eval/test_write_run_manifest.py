@@ -1,0 +1,188 @@
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+from tools.sim_eval.write_run_manifest import (build_manifest,
+                                               detect_target_commit, main,
+                                               read_phase_results,
+                                               write_manifest)
+
+RECORD = {"phase": "drive", "tool": "tools.sim_eval.drive_mapping",
+          "command": "python3 -m tools.sim_eval.drive_mapping phases.json",
+          "exit_code": 0, "result_file": "phases.json"}
+
+
+def make_run_dir(directory, scenario="obstacles", records=(RECORD,),
+                 definition=True, phases_detail=True):
+    run_dir = Path(directory) / "i145-run-20261206"
+    run_dir.mkdir()
+    if scenario is not None:
+        (run_dir / "scenario.txt").write_text(scenario + "\n",
+                                              encoding="utf-8")
+    if definition and scenario not in (None, "plain"):
+        (run_dir / "scenario.yaml").write_text("scenario: x\n",
+                                               encoding="utf-8")
+    if phases_detail:
+        (run_dir / "phases.json").write_text("{}\n", encoding="utf-8")
+    if records is not None:
+        (run_dir / "phase_results.json").write_text(
+            json.dumps(list(records)), encoding="utf-8")
+    return run_dir
+
+
+class BuildManifest(unittest.TestCase):
+    def test_identity_and_scenario(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            manifest = build_manifest(run_dir, phases=["drive"],
+                                      started_at="2026-12-06T13:00:00+09:00",
+                                      finished_at="2026-12-06T13:10:00+09:00",
+                                      target_commit="abc123")
+            self.assertEqual("i145-run-20261206", manifest["run_id"])
+            self.assertEqual({"name": "obstacles",
+                              "definition": "scenario.yaml"},
+                             manifest["scenario"])
+            self.assertEqual("abc123", manifest["target"]["commit"])
+            self.assertEqual("2026-12-06T13:00:00+09:00",
+                             manifest["started_at"])
+            self.assertEqual("2026-12-06T13:10:00+09:00",
+                             manifest["finished_at"])
+
+    def test_plain_scenario_has_no_definition(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory, scenario="plain")
+            manifest = build_manifest(run_dir)
+            self.assertEqual({"name": "plain", "definition": None},
+                             manifest["scenario"])
+
+    def test_phase_results_adopted_verbatim(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            manifest = build_manifest(run_dir)
+            self.assertEqual([RECORD], manifest["phase_results"])
+
+    def test_phase_results_empty_without_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory, records=None)
+            self.assertEqual([], build_manifest(run_dir)["phase_results"])
+            self.assertEqual([], read_phase_results(run_dir))
+
+    def test_drive_phase_references_phases_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            manifest = build_manifest(run_dir, phases=["drive", "arrival"])
+            self.assertEqual(
+                [{"name": "drive", "detail_file": "phases.json"},
+                 {"name": "arrival"}], manifest["phases"])
+
+    def test_timestamps_are_timezone_aware_iso(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            manifest = build_manifest(run_dir)
+            for key in ("started_at", "finished_at"):
+                parsed = datetime.fromisoformat(manifest[key])
+                self.assertIsNotNone(parsed.tzinfo)
+
+    def test_unknowns_stay_null(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                manifest = build_manifest(run_dir)
+            self.assertIsNone(manifest["target"]["commit"])
+            self.assertIsNone(manifest["environment"]["host"])
+            self.assertIsNone(manifest["environment"]["ros_domain_id"])
+            self.assertIsNone(manifest["player"]["commit"])
+            self.assertIsNone(manifest["player"]["unity_version"])
+            self.assertIsNone(manifest["player"]["built_at"])
+            # The player's build scenario is the run's scenario,
+            # which the registered flow requires to match.
+            self.assertEqual("obstacles", manifest["player"]["scenario"])
+            self.assertEqual("rus-ros-jazzy",
+                             manifest["environment"]["container"])
+
+    def test_environment_from_env_vars(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            env = {"ROS_DOMAIN_ID": "20", "DDR_RUN_HOST": "macbook-pro",
+                   "PLAYER_COMMIT": "def456"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                manifest = build_manifest(run_dir)
+            self.assertEqual(20, manifest["environment"]["ros_domain_id"])
+            self.assertEqual("macbook-pro", manifest["environment"]["host"])
+            self.assertEqual("def456", manifest["player"]["commit"])
+
+
+class WriteManifest(unittest.TestCase):
+    def test_refresh_merges_phases_and_keeps_started_at(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            write_manifest(run_dir, phases=["drive"],
+                           started_at="2026-12-06T13:00:00+09:00",
+                           finished_at="2026-12-06T13:10:00+09:00")
+            arrival = dict(RECORD, phase="arrival",
+                           tool="tools.sim_eval.verify_arrival",
+                           result_file="arrival_result.json")
+            (run_dir / "phase_results.json").write_text(
+                json.dumps([RECORD, arrival]), encoding="utf-8")
+            manifest = write_manifest(
+                run_dir, phases=["arrival"],
+                finished_at="2026-12-06T13:20:00+09:00")
+            self.assertEqual(["drive", "arrival"],
+                             [p["name"] for p in manifest["phases"]])
+            self.assertEqual("2026-12-06T13:00:00+09:00",
+                             manifest["started_at"])
+            self.assertEqual("2026-12-06T13:20:00+09:00",
+                             manifest["finished_at"])
+            self.assertEqual([RECORD, arrival], manifest["phase_results"])
+            on_disk = json.loads(
+                (run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest, on_disk)
+
+    def test_non_object_manifest_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            (run_dir / "run_manifest.json").write_text("[]\n",
+                                                       encoding="utf-8")
+            with self.assertRaises(ValueError):
+                write_manifest(run_dir)
+
+    def test_non_list_phase_results_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory, records=None)
+            (run_dir / "phase_results.json").write_text("{}\n",
+                                                        encoding="utf-8")
+            with self.assertRaises(ValueError):
+                read_phase_results(run_dir)
+
+
+class DetectTargetCommit(unittest.TestCase):
+    def test_non_repository_is_none(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertIsNone(detect_target_commit(directory))
+
+
+class Main(unittest.TestCase):
+    def test_writes_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            code = main([str(run_dir), "--phase", "drive",
+                         "--target-commit", "abc123"])
+            self.assertEqual(0, code)
+            manifest = json.loads(
+                (run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual("abc123", manifest["target"]["commit"])
+
+    def test_bad_phase_results_returns_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory, records=None)
+            (run_dir / "phase_results.json").write_text("{}\n",
+                                                        encoding="utf-8")
+            self.assertEqual(2, main([str(run_dir)]))
+
+
+if __name__ == "__main__":
+    unittest.main()
