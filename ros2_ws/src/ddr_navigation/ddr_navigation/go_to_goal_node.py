@@ -9,7 +9,8 @@ the control logic in go_to_goal_core.py:
   to stop when an occupied cell blocks the straight segment to
   the goal;
 - obstacle guard: the ultrasonic range topics feed an always-on
-  emergency stop, independent of the grid.
+  emergency stop, independent of the grid. Missing or stale sonar
+  data also engages the stop.
 
 A goal arrives as geometry_msgs/PoseStamped on the goal topic
 (map frame). The node publishes geometry_msgs/Twist on the
@@ -72,6 +73,26 @@ def min_finite_range(ranges):
     return min(finite) if finite else None
 
 
+def fresh_sonar_input(samples, now, timeout_sec):
+    """Return (minimum finite fresh range, whether all topics are fresh).
+
+    Each topic maps to None or a (range, receipt_time) pair on the
+    same clock as now. A sample is fresh when its age is at most
+    timeout_sec. A fresh non-finite range counts as data and
+    contributes no distance.
+    With no topics configured there is no data, so data_ok is False.
+    """
+    if timeout_sec <= 0:
+        raise ValueError("timeout_sec must be positive")
+
+    fresh_ranges = [
+        sample[0] for sample in samples.values()
+        if sample is not None and now - sample[1] <= timeout_sec
+    ]
+    data_ok = bool(samples) and len(fresh_ranges) == len(samples)
+    return min_finite_range(fresh_ranges), data_ok
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -122,6 +143,8 @@ def main(argv=None):
             self._controller = GoToGoalController(params)
             self._occupied_threshold = self.get_parameter(
                 "occupied_threshold").value
+            self._sonar_timeout_sec = self.get_parameter(
+                "sonar_timeout_sec").value
 
             self._tf_buffer = Buffer()
             self._tf_listener = TransformListener(self._tf_buffer,
@@ -137,11 +160,12 @@ def main(argv=None):
                 self.get_parameter("grid_topic").value,
                 self._on_grid, latched_qos)
 
-            self._sonar_ranges = {}
+            sonar_topics = self.get_parameter("sonar_topics").value
+            self._sonar_ranges = dict.fromkeys(sonar_topics)
             sensor_qos = QoSProfile(
                 depth=10,
                 reliability=ReliabilityPolicy.BEST_EFFORT)
-            for topic in self.get_parameter("sonar_topics").value:
+            for topic in sonar_topics:
                 self.create_subscription(
                     Range, topic,
                     lambda msg, topic=topic:
@@ -175,6 +199,7 @@ def main(argv=None):
                                    DEFAULT_SONAR_TOPICS)
             self.declare_parameter("control_period_sec", 0.1)
             self.declare_parameter("occupied_threshold", 50)
+            self.declare_parameter("sonar_timeout_sec", 1.0)
             # Controller parameters (go_to_goal_core.GoToGoalParams).
             defaults = GoToGoalParams()
             self.declare_parameter("max_linear_speed",
@@ -245,7 +270,7 @@ def main(argv=None):
                     f"ignoring malformed grid: {exc}")
 
         def _on_sonar(self, msg, topic):
-            self._sonar_ranges[topic] = msg.range
+            self._sonar_ranges[topic] = (msg.range, self._now_sec())
 
         def _on_goal(self, msg):
             frame = msg.header.frame_id
@@ -265,10 +290,12 @@ def main(argv=None):
         # -- control loop ------------------------------------------
 
         def _on_control_timer(self):
+            now = self._now_sec()
+            min_range, sonar_ok = fresh_sonar_input(
+                self._sonar_ranges, now, self._sonar_timeout_sec)
             linear, angular, state = self._controller.update(
-                self._robot_pose(), self._grid_view,
-                min_finite_range(self._sonar_ranges.values()),
-                self._now_sec())
+                self._robot_pose(), self._grid_view, min_range, now,
+                sonar_data_ok=sonar_ok)
             twist = Twist()
             twist.linear.x = linear
             twist.angular.z = angular

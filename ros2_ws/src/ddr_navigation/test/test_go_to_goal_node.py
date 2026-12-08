@@ -59,6 +59,31 @@ class TestMinFiniteRange(unittest.TestCase):
             0.7)
 
 
+class TestFreshSonarInput(unittest.TestCase):
+    def test_freshness_and_minimum(self):
+        cases = (
+            ({}, (None, False)),
+            ({"front": None}, (None, False)),
+            ({"front": (0.8, 1.5), "left": (0.4, 1.75)}, (0.4, True)),
+            ({"front": (math.inf, 1.5), "left": (math.inf, 1.75)},
+             (None, True)),
+            ({"front": (math.inf, 1.5), "left": (0.4, 1.75)}, (0.4, True)),
+            ({"front": (0.2, 0.75)}, (None, False)),
+            ({"front": (0.2, 1.0)}, (0.2, True)),
+            ({"front": (0.2, 0.75), "left": (0.4, 1.75)}, (0.4, False)),
+            ({"front": None, "left": (0.4, 1.75)}, (0.4, False)),
+        )
+        for samples, expected in cases:
+            with self.subTest(samples=samples):
+                self.assertEqual(ggn.fresh_sonar_input(samples, 2.0, 1.0),
+                                 expected)
+
+    def test_nonpositive_timeout(self):
+        for timeout in (0.0, -1.0):
+            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                ggn.fresh_sonar_input({}, 2.0, timeout)
+
+
 class TestComposePlanarPose(unittest.TestCase):
     def test_identity_outer(self):
         inner = (0.4, -0.2, 0.3)

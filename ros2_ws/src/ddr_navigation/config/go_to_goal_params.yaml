@@ -5,9 +5,9 @@
 # pose at a time on the synthetic grid with an ultrasonic
 # emergency stop. Design: docs/sim-cam-go-to-goal.md.
 #
-# WARNING: the emergency stop acts only on received ranges. With no
-# sonar publisher running, the node still drives. Confirm all three
-# sonar topics before sending a goal.
+# WARNING: Missing or stale data on any configured sonar topic
+# inhibits forward motion. The timeout is provisional and must be
+# confirmed at MN7 planning.
 #
 # Values marked "provisional" are not yet backed by real-robot
 # measurements (see docs/real-robot-navigation-foundation.md).
@@ -74,6 +74,12 @@
     # against the real sensors at MN6/MN7.
     sonar_stop_distance_m: 0.20
     sonar_resume_distance_m: 0.30
+
+    # Ultrasonic data older than this [s], or never received on any
+    # configured topic, engages the emergency stop and inhibits
+    # forward motion until fresh data returns. The sim sonar publishes
+    # at 5 Hz, so 1.0 s tolerates several missed cycles.
+    sonar_timeout_sec: 1.0
 
     # Per-goal timeout [s]. A controller parameter mirroring the sim
     # trial limit; it is not a registered criterion for the real

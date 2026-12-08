@@ -226,6 +226,60 @@ class TestControllerEstop(unittest.TestCase):
         self.assertEqual(state, gg.STATE_DRIVE)
 
 
+class TestControllerSonarFreshness(unittest.TestCase):
+    def setUp(self):
+        self.controller = make_controller()
+        self.controller.set_goal(1.0, 0.0, 0.0, 0.0)
+        self.pose = (0.0, 0.0, 0.0)
+
+    def test_drive_stops_without_fresh_data(self):
+        result = self.controller.update(
+            self.pose, None, None, 0.1, sonar_data_ok=False)
+        self.assertEqual(result, (0.0, 0.0, gg.STATE_ESTOP))
+
+    def test_align_can_rotate_without_fresh_data(self):
+        self.controller.set_goal(-1.0, 0.0, 0.0, 0.0)
+        linear, angular, state = self.controller.update(
+            self.pose, None, None, 0.1, sonar_data_ok=False)
+        self.assertEqual(linear, 0.0)
+        self.assertNotEqual(angular, 0.0)
+        self.assertEqual(state, gg.STATE_ESTOP)
+
+    def test_drive_resumes_with_fresh_far_range(self):
+        self.controller.update(
+            self.pose, None, None, 0.1, sonar_data_ok=False)
+        linear, _, state = self.controller.update(self.pose, None, 0.35, 0.2)
+        self.assertGreater(linear, 0.0)
+        self.assertEqual(state, gg.STATE_DRIVE)
+
+    def test_missing_data_does_not_set_distance_latch(self):
+        for now, reading in ((0.1, None), (0.2, 0.10)):
+            self.controller.update(
+                self.pose, None, reading, now, sonar_data_ok=False)
+        _, _, state = self.controller.update(self.pose, None, 0.25, 0.3)
+        self.assertEqual(state, gg.STATE_DRIVE)
+
+    def test_missing_data_does_not_clear_distance_latch(self):
+        result = self.controller.update(self.pose, None, 0.10, 0.1)
+        self.assertEqual(result, (0.0, 0.0, gg.STATE_ESTOP))
+        self.controller.update(
+            self.pose, None, 0.35, 0.2, sonar_data_ok=False)
+        result = self.controller.update(self.pose, None, 0.25, 0.3)
+        self.assertEqual(result, (0.0, 0.0, gg.STATE_ESTOP))
+        _, _, state = self.controller.update(self.pose, None, 0.35, 0.4)
+        self.assertEqual(state, gg.STATE_DRIVE)
+
+    def test_done_wins_over_missing_data(self):
+        result = self.controller.update(
+            (0.95, 0.0, 0.0), None, None, 0.1, sonar_data_ok=False)
+        self.assertEqual(result, (0.0, 0.0, gg.STATE_DONE))
+
+    def test_missing_pose_and_sonar_reports_estop(self):
+        result = self.controller.update(
+            None, None, None, 0.1, sonar_data_ok=False)
+        self.assertEqual(result, (0.0, 0.0, gg.STATE_ESTOP))
+
+
 class TestControllerBlocked(unittest.TestCase):
     def test_wall_on_segment_blocks(self):
         controller = make_controller()
