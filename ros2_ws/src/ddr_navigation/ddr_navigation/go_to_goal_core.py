@@ -11,10 +11,12 @@ controller is the whole navigation behavior:
   within the lookahead distance, stop (BLOCKED) and wait for the
   grid to change instead of planning a detour;
 - the ultrasonic ranges act as an always-on emergency stop with
-  hysteresis, independent of the grid. The stop inhibits forward
-  motion only: rotation in place cannot reduce the clearance to
-  an obstacle the front-facing sonars see, so it stays available
-  while the stop is latched, and a goal already reached still
+  hysteresis, independent of the grid. Missing or stale sonar data
+  also stops forward motion until fresh data returns (Issue #177).
+  The stop inhibits forward motion only: rotation in place cannot
+  reduce clearance to an obstacle the front-facing sonars see,
+  so it stays available
+  while the stop is active, and a goal already reached still
   completes. A latched stop therefore cannot deadlock the
   controller at a goal pose inside the resume band (Issue #212).
 
@@ -222,7 +224,15 @@ class GoToGoalController:
         self._state = STATE_IDLE
         self._estop = False
 
-    def update(self, pose, grid, min_sonar_range, now):
+    def update(self, pose, grid, min_sonar_range, now, *,
+               sonar_data_ok=True):
+        """Return (linear, angular, state) for the current inputs.
+
+        Pass sonar_data_ok=False to inhibit forward motion while
+        sonar data is missing or stale (Issue #177). The distance
+        latch is preserved, rotation is allowed, and DONE is exempt.
+        With fresh data, a None range represents no finite return.
+        """
         params = self.params
         if self._goal is None:
             return (0.0, 0.0, STATE_IDLE)
@@ -233,25 +243,25 @@ class GoToGoalController:
             return (0.0, 0.0, STATE_TIMEOUT)
 
         # Emergency stop overlay: latches below the stop distance
-        # and only releases above the resume distance. The latch
-        # is only ever set by an actual finite range reading,
-        # never by missing data (that side is Issue #177).
-        if min_sonar_range is not None:
+        # and only releases above the resume distance. Missing or
+        # stale data gates motion without changing the distance
+        # latch (Issue #177).
+        if sonar_data_ok and min_sonar_range is not None:
             if min_sonar_range < params.sonar_stop_distance_m:
                 self._estop = True
             elif min_sonar_range > params.sonar_resume_distance_m:
                 self._estop = False
 
+        stop = self._estop or not sonar_data_ok
         if pose is None:
-            return (0.0, 0.0,
-                    STATE_ESTOP if self._estop else self._state)
+            return (0.0, 0.0, STATE_ESTOP if stop else self._state)
 
         linear, angular, state = self._step(pose, grid)
-        if self._estop and state != STATE_DONE:
+        if stop and state != STATE_DONE:
             # The stop inhibits forward motion only, and the
-            # reported state stays ESTOP while the latch holds
+            # reported state stays ESTOP while the gate is active
             # (the internal state keeps advancing underneath, so
-            # the machine is already aligned when the latch
+            # the machine is already aligned when the gate
             # releases). Rotation in place does not move the
             # robot's centre and cannot reduce the clearance to
             # an obstacle the front-facing sonars see, so the

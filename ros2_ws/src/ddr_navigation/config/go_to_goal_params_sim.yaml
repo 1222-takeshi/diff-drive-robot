@@ -68,6 +68,12 @@
     sonar_stop_distance_m: 0.20
     sonar_resume_distance_m: 0.30
 
+    # Ultrasonic data older than this [s], or never received on any
+    # configured topic, engages the emergency stop and inhibits
+    # forward motion until fresh data returns. The sim sonar publishes
+    # at 5 Hz, so 1.0 s tolerates several missed cycles.
+    sonar_timeout_sec: 1.0
+
     # Per-goal timeout [s], matching the registered 120 s trial
     # limit. Runs on the node clock (sim time in the simulator).
     goal_timeout_sec: 120.0
