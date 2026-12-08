@@ -1,9 +1,10 @@
 """Static checks of the real-robot parameter and launch files.
 
-Plain-text parsing only (no ROS, no PyYAML). Only single-line scalars
-and single-line flow lists are parsed; multi-line values are skipped.
+Plain-text parsing only (no ROS, no PyYAML). General parameter checks
+read single-line values. Sonar checks also read wrapped flow lists.
 """
 
+import math
 import re
 import unittest
 from pathlib import Path
@@ -49,6 +50,18 @@ def read_params(name):
     return params
 
 
+def read_flow_list(name, key):
+    """Return the elements of a flat, unquoted flow list as strings."""
+    text = re.sub(r'#[^\n]*', '', config_text(name))
+    match = re.search(rf'^    {re.escape(key)}:[ \t]*\[([^\[\]]*)\]',
+                      text, re.MULTILINE)
+    if not match:
+        raise AssertionError(f'{name}.yaml: expected a flow list for {key}')
+
+    items = match.group(1).strip().removesuffix(',')
+    return [item.strip() for item in items.split(',')] if items else []
+
+
 class RealParamsTest(unittest.TestCase):
     def test_top_level_key_is_node_name(self):
         for name, key in TOP_KEYS.items():
@@ -72,13 +85,24 @@ class RealParamsTest(unittest.TestCase):
                     self.assertEqual(real[key], sim[key])
 
     def test_sonar_offset_lists_have_equal_lengths(self):
-        params = read_params('synthetic_grid_params')
-        lengths = {
-            len(params[key].strip('[]').split(','))
-            for key in ('sonar_offset_x', 'sonar_offset_y',
-                        'sonar_offset_yaw')
-        }
-        self.assertEqual(len(lengths), 1)
+        name = 'synthetic_grid_params'
+        count = len(read_flow_list(name, 'sonar_topics'))
+        for key in ('sonar_offset_x', 'sonar_offset_y', 'sonar_offset_yaw',
+                    'sonar_offset_tilt'):
+            with self.subTest(key=key):
+                self.assertEqual(len(read_flow_list(name, key)), count)
+
+    def test_sonar_offset_tilt_matches_sim_and_mounting_design(self):
+        key = 'sonar_offset_tilt'
+        real = [float(value) for value in read_flow_list('synthetic_grid_params', key)]
+        sim = [float(value) for value in read_flow_list('synthetic_grid_params_sim', key)]
+        self.assertEqual(real, sim)
+
+        # Both YAML comments and docs/sim-cam-sonar-mounting.md specify
+        # a mounting tilt of 7 degrees upward for all three sonars.
+        for index, value in enumerate(real):
+            with self.subTest(index=index):
+                self.assertAlmostEqual(value, math.radians(7.0))
 
 
 class RealLaunchTest(unittest.TestCase):
