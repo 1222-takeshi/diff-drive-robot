@@ -116,6 +116,19 @@ class MergeElements(unittest.TestCase):
             self.assertEqual("element wins", elements[0]["memo"])
             self.assertNotIn("directive", elements[0])
 
+    def test_format_version_defaults_to_1(self):
+        element = make_element("i290-a")
+        del element["format_version"]
+        raw = {"format_version": 1, "sessions": [element]}
+        elements = run_suite.build_elements(raw, ".")
+        self.assertEqual(1, elements[0]["format_version"])
+        retry = make_element("i290-b", format_version=2,
+                             retry={"of_run_id": "i290-a",
+                                    "reason": "error"})
+        raw = {"format_version": 1, "sessions": [retry]}
+        elements = run_suite.build_elements(raw, ".")
+        self.assertEqual(2, elements[0]["format_version"])
+
     def test_missing_referenced_directive_is_an_error(self):
         raw = {"format_version": 1,
                "sessions": [{"directive": "no-such.yaml"}]}

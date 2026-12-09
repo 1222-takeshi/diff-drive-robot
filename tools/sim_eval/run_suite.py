@@ -38,11 +38,15 @@ referenced ``directive`` file, and the element's own keys. The
 ``target`` and ``player`` mappings merge key by key (so an
 element can override target.commit alone); every other key is
 replaced as a whole. ``directive`` paths are read relative to
-the suite file's directory. All elements are validated with the
-session runner's own validation before anything runs, so a
-malformed element fails the suite up front rather than midway;
-the resolved run_ids are written back into the elements, and two
-elements resolving to the same run_id are refused.
+the suite file's directory. An element that does not state a
+format_version is read as format_version 1 (the plain session
+form); a retry element states format_version 2 and its
+``retry`` block explicitly, as in a standalone directive. All
+elements are validated with the session runner's own validation
+before anything runs, so a malformed element fails the suite up
+front rather than midway; the resolved run_ids are written back
+into the elements, and two elements resolving to the same
+run_id are refused.
 
 suite_id defaults to the session runner's naming practice:
 <prefix>-suite-<YYYYMMDD>, the prefix taken from a #<issue>
@@ -216,7 +220,13 @@ def build_elements(raw, base_dir):
                 merged, _load_referenced_directive(ref, base_dir, where))
         own = {key: value for key, value in element.items()
                if key != "directive"}
-        elements.append(merge_element(merged, own))
+        merged = merge_element(merged, own)
+        if "format_version" not in merged:
+            # An element written inline in the suite file is a
+            # plain session directive; format_version 2 (the
+            # retry form) is always stated explicitly.
+            merged["format_version"] = 1
+        elements.append(merged)
     return elements
 
 

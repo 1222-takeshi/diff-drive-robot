@@ -697,7 +697,9 @@ the sessions. Each element is a session directive assembled by
 merging, in increasing precedence, the suite's `defaults`, the
 element's referenced `directive` file (read relative to the
 suite file), and the element's own keys; `target` and `player`
-merge key by key, every other key is replaced as a whole. All
+merge key by key, every other key is replaced as a whole. An
+element that does not state a `format_version` is read as
+format_version 1. All
 elements are validated with the session runner's own validation
 before anything runs, and two elements resolving to the same
 `run_id` are refused. Occupancy stays per session — the suite
