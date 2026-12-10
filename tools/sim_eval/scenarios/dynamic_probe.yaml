@@ -7,7 +7,10 @@
 # criteria; the recordings are observed with summarize_dynamic.py.
 # Coordinates are in the map frame (m / rad). The room and the
 # mapping route are the dynamic scenario's. The Unity mirror is
-# robots-unity-sim DiffDriveScenario.cs. Update both together.
+# robots-unity-sim DiffDriveScenario.cs. Update both together for
+# the room and the dynamic definitions; the mapping route and the
+# arrival probe below are driven from this side only, like the
+# registered scenarios' routes and arrival goals.
 scenario: dynamic_probe
 
 room:
@@ -108,3 +111,23 @@ mapping_route:
     - [1.2, 0.0]
     - [0.0, 0.0]
   laps: 2
+
+# Unscored arrival-phase probe (Issue #331): goals on the mapping
+# square, sent in order after the mapping phase so the dynamic
+# recording also covers the arrival phase. No criteria are
+# registered for them; drive_arrival_probe.py only records the
+# controller states and the truth. The segments from the origin
+# to P1 and along the square's edges keep clear of B1, the actors'
+# declared positions and the door panel, which all stay well
+# inside the square, and the sequence is long enough for the
+# 30 s E_REPEAT to fall inside the arrival recording. That
+# clearance is a property of the declared positions: the grid
+# residue seen so far is one run of this layout (Issue #329), and
+# the door path's vicinity there also overlapped other actors'
+# vicinities, so it is not treated as a general guarantee.
+arrival_probe:
+  goals:
+    - {name: P1, x: 1.2, y: 0.0, yaw: 0.0}
+    - {name: P2, x: 1.2, y: 1.2, yaw: 1.5708}
+    - {name: P3, x: -1.2, y: 1.2, yaw: 3.1416}
+    - {name: P4, x: -1.2, y: -1.2, yaw: -1.5708}

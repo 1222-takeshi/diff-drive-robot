@@ -171,3 +171,75 @@ class ScenarioDefinition(unittest.TestCase):
             with self.subTest(declarations=declarations):
                 errors = scenario_def.validate({"scenario": "test", **declarations})
                 self.assertIn(field, "\n".join(errors))
+
+
+class ArrivalDeclaration(unittest.TestCase):
+    def test_scenario_arrival_modes_and_dynamic_features(self):
+        # Issue #331: run_arrival.sh keys both the driver and the
+        # dynamic recording on the declaration. The registered
+        # scenarios stay scored and non-dynamic (plain has no YAML
+        # and never reaches the check), dynamic declares no
+        # arrival at all, and dynamic_probe only a probe.
+        for name, mode, dynamic in (("obstacles", "scored", False),
+                                    ("house", "scored", False),
+                                    ("dynamic", "none", True),
+                                    ("dynamic_probe", "probe", True)):
+            with self.subTest(name=name):
+                doc = scenario_def.load(SCENARIOS / f"{name}.yaml")
+                self.assertEqual(scenario_def.validate(doc), [])
+                self.assertEqual(scenario_def.arrival_mode(doc), mode)
+                self.assertEqual(scenario_def.is_dynamic(doc), dynamic)
+
+    def test_arrival_mode_cli(self):
+        for name, mode in (("obstacles", "scored"), ("house", "scored"),
+                           ("dynamic", "none"),
+                           ("dynamic_probe", "probe")):
+            with self.subTest(name=name):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = scenario_def.main(
+                        ["--arrival-mode",
+                         str(SCENARIOS / f"{name}.yaml")])
+                self.assertEqual(code, 0)
+                self.assertEqual(out.getvalue().strip(), mode)
+        with TemporaryDirectory() as temp:
+            both = Path(temp) / "both.yaml"
+            both.write_text(
+                "scenario: test\narrival: {}\narrival_probe:\n"
+                "  goals: [{name: P1, x: 0, y: 0, yaw: 0}]\n",
+                encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(scenario_def.main(
+                    ["--arrival-mode", str(both)]), 2)
+                self.assertEqual(scenario_def.main(
+                    ["--arrival-mode",
+                     str(SCENARIOS / "plain.yaml")]), 2)
+
+    def test_invalid_arrival_probe_declarations(self):
+        goal = {"name": "P1", "x": 0, "y": 0, "yaw": 0}
+        for field, declarations in (
+            ("mutually exclusive",
+             {"arrival": {}, "arrival_probe": {"goals": [goal]}}),
+            ("arrival_probe: expected a mapping",
+             {"arrival_probe": []}),
+            ("arrival_probe.goals", {"arrival_probe": {}}),
+            ("arrival_probe.goals", {"arrival_probe": {"goals": []}}),
+            ("arrival_probe.goals", {"arrival_probe": {"goals": {}}}),
+            ("goals[0]: expected a mapping",
+             {"arrival_probe": {"goals": [[0, 0]]}}),
+            ("goals[0].name",
+             {"arrival_probe": {"goals": [dict(goal, name=" ")]}}),
+            ("goals[0].x",
+             {"arrival_probe": {"goals": [dict(goal, x="1.2")]}}),
+            ("goals[0].y",
+             {"arrival_probe": {"goals": [dict(goal, y=True)]}}),
+            ("goals[0].yaw",
+             {"arrival_probe": {"goals": [
+                 {k: v for k, v in goal.items() if k != "yaw"}]}}),
+        ):
+            with self.subTest(declarations=declarations):
+                doc = {"scenario": "test", **declarations}
+                self.assertIn(field, "\n".join(scenario_def.validate(doc)))
+        with self.assertRaises(ValueError):
+            scenario_def.arrival_mode(
+                {"arrival": {}, "arrival_probe": {"goals": [goal]}})
