@@ -3,8 +3,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tools.sim_eval import aggregate_suite as agg
+from tools.sim_eval import convert_result_summary as csr
+from tools.sim_eval import record_phase_result
 from tools.sim_eval import retry_policy as rp
 from tools.sim_eval import run_session as rs
+from tools.sim_eval import write_run_manifest
 
 TARGET = "a" * 40
 PLAYER = "b" * 40
@@ -140,6 +144,47 @@ class ClassifyRun(unittest.TestCase):
             result = rp.classify_run(run_dir)
             self.assertEqual("unjudged", result["state"])
             self.assertFalse(result["eligible"])
+
+    def test_rtabmap_startup_gate_stop_is_recorded_but_not_judged(self):
+        # run_mapping.sh's gate stop (Issue #349): exit code 1 (no
+        # processed input) or 2 (unreadable log), kept verbatim.
+        for code in (1, 2):
+            with self.subTest(code=code), \
+                    tempfile.TemporaryDirectory() as directory:
+                run_dir = make_run_dir(directory)
+                diagnostics = "rtabmap_startup_diagnostics.txt"
+                (run_dir / diagnostics).write_text("=== /odom\n",
+                                                   encoding="utf-8")
+                record = {
+                    "phase": "rtabmap_startup_gate",
+                    "tool": "tools.sim_eval.check_rtabmap_started",
+                    "command": "python3 -m "
+                               "tools.sim_eval.check_rtabmap_started log",
+                    "exit_code": code, "result_file": diagnostics}
+                self.assertEqual(0, record_phase_result.main([
+                    str(run_dir / "phase_results.json"),
+                    "--phase", record["phase"], "--tool", record["tool"],
+                    "--command", record["command"],
+                    "--exit-code", str(code), "--result-file", diagnostics]))
+                self.assertEqual(0, write_run_manifest.main([
+                    str(run_dir), "--scenario", "obstacles",
+                    "--phase", record["phase"]]))
+                self.assertEqual(
+                    [record],
+                    write_run_manifest.read_phase_results(run_dir))
+                manifest = csr.load_manifest(run_dir)
+                self.assertEqual([record], manifest["phase_results"])
+                self.assertEqual([{"name": record["phase"]}],
+                                 manifest["phases"])
+                self.assertEqual([], csr.build_run(str(run_dir))[1])
+                result = rp.classify_run(run_dir)
+                self.assertEqual("unjudged", result["state"])
+                self.assertFalse(result["eligible"])
+                self.assertEqual([], result["missing_result_phases"])
+                tables = agg.build_tables(
+                    agg.collect_entries([run_dir], [], directory))
+                self.assertEqual([], tables["runs"])
+                self.assertEqual(0, tables["counts"]["total"]["runs"])
 
 
 class ConstraintCheckC1(unittest.TestCase):

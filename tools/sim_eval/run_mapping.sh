@@ -160,7 +160,9 @@ kill $PID_HZ 2>/dev/null
 # record plus a late arrival-phase TF failure.  Stop before the
 # drive instead, keeping the input endpoints as diagnostics; this
 # neither extends the wait nor retries the run.
-if ! python3 -m tools.sim_eval.check_rtabmap_started $RUN/rtabmap_launch.log; then
+python3 -m tools.sim_eval.check_rtabmap_started $RUN/rtabmap_launch.log
+GATE_EXIT=$?
+if [ $GATE_EXIT -ne 0 ]; then
   echo "PREFLIGHT FAIL: RTAB-Map processed no synchronized input during startup (see $RUN/rtabmap_launch.log)"
   for topic in /camera/image_raw /camera/camera_info /odom /rtabmap/info /tf; do
     echo "=== $topic"
@@ -175,10 +177,29 @@ if ! python3 -m tools.sim_eval.check_rtabmap_started $RUN/rtabmap_launch.log; th
         ;;
     esac
   done > $RUN/rtabmap_startup_diagnostics.txt 2>&1 || true
+  # Then sample all inputs and /clock together: an 8 s diagnostic
+  # window after the verdict (killed if stuck), not a startup wait.
+  { echo "=== concurrent input sample (8 s window)"
+    timeout -k 5 20 python3 -m tools.sim_eval.sample_rtabmap_inputs 8 \
+      || echo "(input sampling failed: exit $?)"
+  } >> $RUN/rtabmap_startup_diagnostics.txt 2>&1 || true
   kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 $PID_R6 2>/dev/null
   sleep 3
   cleanup_nodes
   sleep 2
+  # Keep a run record of the stop (Issue #349). The phase name is
+  # deliberately not a judgement phase, so no verdict is derived from
+  # it. Recorded after cleanup_nodes, whose "tools.sim_eval.record"
+  # pattern also matches record_phase_result. Best effort.
+  python3 -m tools.sim_eval.record_phase_result $RUN/phase_results.json \
+    --phase rtabmap_startup_gate --tool tools.sim_eval.check_rtabmap_started \
+    --command "python3 -m tools.sim_eval.check_rtabmap_started $RUN/rtabmap_launch.log" \
+    --exit-code $GATE_EXIT --result-file rtabmap_startup_diagnostics.txt \
+    || echo "warning: phase result recording failed"
+  python3 -m tools.sim_eval.write_run_manifest $RUN \
+    --scenario $SCENARIO --phase rtabmap_startup_gate \
+    --started-at "$RUN_STARTED_AT" \
+    || echo "warning: run manifest writing failed"
   exit 1
 fi
 echo "=== starting drive"
