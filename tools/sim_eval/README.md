@@ -687,6 +687,71 @@ scripts' manifest writing through the environment
 the lineage. A `retry` block in a format_version 1 directive is
 refused rather than silently dropped.
 
+## run_suite.py — the suite runner (Issue #290)
+
+The stage-3 suite runner (design 1 in
+`docs/psim-lsim-stage3-design.md`): it takes one suite directive
+(a YAML file, `format_version` 1) declaring a list of sessions
+and runs them in order through `run_session.py`, staying outside
+the sessions. Each element is a session directive assembled by
+merging, in increasing precedence, the suite's `defaults`, the
+element's referenced `directive` file (read relative to the
+suite file), and the element's own keys; `target` and `player`
+merge key by key, every other key is replaced as a whole. An
+element that does not state a `format_version` is read as
+format_version 1. All
+elements are validated with the session runner's own validation
+before anything runs, and two elements resolving to the same
+`run_id` are refused. Occupancy stays per session — the suite
+never holds the container across elements.
+
+Each run's `run_manifest.json` carries the suite membership as a
+`suite` block (`{id, index}`, index zero-based), supplied through
+the session runner's environment (`DDR_SUITE_*`); the result
+summary format is unchanged. A failed element does not stop the
+suite, except under the abort conditions fixed in the design:
+an element refused because the container is occupied, or two
+consecutive elements ending in an infrastructure failure. Unrun
+elements are recorded as `not_run` in the suite report (printed
+as JSON, optionally written with `--report`). With
+`--max-retries <the F-4 registered limit>`, each element's
+finished run is classified by `retry_policy.py` and re-run while
+the decision allows, keeping the same suite membership; without
+it, no element is retried (the runner holds no limit of its
+own). The suite aggregation table is a separate split item
+(Issue #291).
+
+Exit codes: 0 every element's final session completed with exit
+code 0; 1 aborted (an element was refused); 2 the suite
+directive is invalid; 3 aborted (two consecutive infrastructure
+failures); 4 the suite ran its course but at least one element's
+final session returned non-zero.
+
+```
+python3 -m tools.sim_eval.run_suite <suite.yaml> \
+    [--max-retries <registered limit>] \
+    [--container rus-ros-jazzy] [--target-repo <checkout>] \
+    [--player-repo ~/workspace/robots-unity-sim] \
+    [--expected-minutes 60] [--report suite-report.json]
+```
+
+An example suite directive:
+
+```yaml
+format_version: 1
+suite_id: i290-suite-20261210
+memo: "all registered scenarios, #290"
+defaults:
+  target: {commit: main}
+  player: {commit: main}
+sessions:
+  - scenario: plain
+    player: {scenario: plain}
+    run_id: i290-suite-20261210-p1
+  - directive: directives/house.yaml
+    target: {commit: <another commit>}
+```
+
 ## retry_policy.py — retries of error and invalid runs (Issue #266)
 
 Design 6's retry policy: a run whose outcome is an environment
