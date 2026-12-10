@@ -3,7 +3,8 @@
 Stage-2 design (docs/psim-lsim-stage2-design.md, design 4): the
 player's scenario is fixed at build time by the DD_SCENARIO
 environment variable, so plain / obstacles / house / dynamic /
-dynamic_probe need separate builds, and the build must run the scene generation
+dynamic_probe / dynamic_crossing_probe need separate builds, and
+the build must run the scene generation
 (Robots.DiffDrive.Editor.DiffDriveProjectSetup.BuildScene) before
 the player build (BuildMacPlayer) -- BuildMacPlayer does not
 regenerate an existing scene, so skipping the scene step silently
@@ -46,7 +47,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCENARIOS = ("plain", "obstacles", "house", "dynamic",
-             "dynamic_probe")
+             "dynamic_probe", "dynamic_crossing_probe")
 SETUP_CLASS = "Robots.DiffDrive.Editor.DiffDriveProjectSetup"
 DEFAULT_REPO = "~/workspace/robots-unity-sim"
 BUILD_RECORD_NAME = "ddplayer-build.json"

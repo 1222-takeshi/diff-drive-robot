@@ -6,23 +6,34 @@ grid (synthetic_grid.pgm / .yaml) and sonar_stamps.csv -- and writes
 dynamic_result.json with the numbers needed to see what the dynamic
 features did: the firing times of every event, each actor's sample
 count, first and last sample, movement and yaw ranges, sample
-intervals and closest approach to its declared waypoints, and the
-grid's occupied cells overall, near each actor's recorded path, in
-each doorway rect and in each object's footprint (the ghosting
-observation of docs/psim-lsim-dynamic-scenarios-plan.md section 2).
+intervals and closest approach to its declared waypoints, the
+smallest truth centre-to-centre distance between the ego and each
+actor (Issue #333), and the grid's occupied cells overall, near
+each actor's recorded path, in each doorway rect and in each
+object's footprint (the ghosting observation of
+docs/psim-lsim-dynamic-scenarios-plan.md section 2).
 
 Observation only: the probe scenario has no registered criteria, so
 nothing here judges the run and the output carries no verdict.
 scenario.yaml is required (it declares what to look for); every
 other file is optional, a missing one is named in missing_files and
 its section is null, which stays distinct from a recording that is
-present but empty. An actor's path vicinity is the cells whose
-centre lies within the footprint's half diagonal of a recorded
-sample: an over-approximation of the cells the actor can have
+present but empty. The centre distance compares the actor samples
+inside the ego truth's time range, with the ego position linearly
+interpolated to each actor sample time; it is a distance between
+recorded centres only, with no contact, footprint or threshold
+reading. --ego-truth names the ego recording explicitly instead of
+RUN_DIR/truth.csv -- the arrival phase's arrival_probe_truth.csv
+(trial,sec,nanosec,x,y,yaw) next to an arrival_dynamic/ directory,
+for example -- and a named file that is not there is an input
+error, not a missing optional recording. An actor's path
+vicinity is the cells whose centre lies within the footprint's
+half diagonal of a recorded sample: an over-approximation of the cells the actor can have
 covered, whatever its yaw was. Yaw ranges are the recorded values
 as they are, so a series crossing the +-pi wrap spans the wrap.
 
 CLI: python3 -m tools.sim_eval.summarize_dynamic RUN_DIR [--out PATH]
+     [--ego-truth PATH]
 The default output is RUN_DIR/dynamic_result.json. Exit code 0 on
 success, 2 on usage or input errors.
 """
@@ -35,10 +46,12 @@ import json
 import math
 import statistics
 import sys
+from bisect import bisect_left
 from pathlib import Path
 
 from tools.sim_eval import scenario_def
-from tools.sim_eval.eval_mapping import load_pose_csv, parse_pgm
+from tools.sim_eval.eval_mapping import (load_pose_csv, parse_pgm,
+                                         stamp_to_seconds)
 
 # Saved-grid pixel values (the map_server / grid_core convention).
 PIXELS = {"occupied": 0, "unknown": 128, "free": 254}
@@ -80,6 +93,73 @@ def actor_summary(actor, series):
                                 for s in series) if series else None)}
         for point in points]
     return summary
+
+
+def load_ego_truth_csv(path):
+    """Load ego truth in either recorded shape into [(t, x, y, yaw)].
+
+    The mapping phase's truth.csv is sec,nanosec,x,y,yaw; the
+    arrival drivers add a leading trial index
+    (arrival_probe_truth.csv), which only groups the samples, so
+    the series is the samples in sim-time order either way.
+    """
+    with open(path, encoding="utf-8") as f:
+        if f.readline().strip() != "trial,sec,nanosec,x,y,yaw":
+            return load_pose_csv(path)
+        series = []
+        for line in f:
+            parts = line.strip().split(",")
+            if len(parts) != 6:
+                continue
+            trial, sec, nanosec, x, y, yaw = parts
+            int(trial)
+            series.append((stamp_to_seconds(sec, nanosec),
+                           float(x), float(y), float(yaw)))
+    series.sort(key=lambda row: row[0])
+    return series
+
+
+def _interpolated_position(series, times, sim_time):
+    """The (x, y) of a series at a sim time inside its range, or None."""
+    if not series or not times[0] <= sim_time <= times[-1]:
+        return None
+    index = bisect_left(times, sim_time)
+    if index < len(series) and times[index] == sim_time:
+        return series[index][1:3]
+    before, after = series[index - 1], series[index]
+    fraction = (sim_time - before[0]) / (after[0] - before[0])
+    return tuple(before[axis] + fraction * (after[axis] - before[axis])
+                 for axis in (1, 2))
+
+
+def center_distance_summary(ego, actor):
+    """The smallest truth centre-to-centre distance, observation only.
+
+    Actor samples inside the ego truth's time range are compared,
+    with the ego position linearly interpolated to each actor
+    sample time. Recorded centres only: no contact check, no
+    footprint reading and no threshold.
+    """
+    times = [sample[0] for sample in ego]
+    compared = []
+    for sim_time, x, y, _yaw in actor:
+        ego_position = _interpolated_position(ego, times, sim_time)
+        if ego_position is not None:
+            compared.append((math.hypot(x - ego_position[0],
+                                        y - ego_position[1]),
+                             sim_time, ego_position, (x, y)))
+    if not compared:
+        return {"compared_sample_count": 0,
+                "min_center_distance_m": None, "sim_time": None,
+                "ego_position": None, "actor_position": None}
+    distance, sim_time, ego_position, actor_position = min(
+        compared, key=lambda entry: entry[0])
+    return {"compared_sample_count": len(compared),
+            "min_center_distance_m": distance, "sim_time": sim_time,
+            "ego_position": {"x": ego_position[0],
+                             "y": ego_position[1]},
+            "actor_position": {"x": actor_position[0],
+                               "y": actor_position[1]}}
 
 
 def events_summary(doc, path):
@@ -211,8 +291,12 @@ def grid_summary(doc, series_by_actor, pgm_path, yaml_path):
     return summary
 
 
-def summarize(run_dir):
-    """The dynamic_result mapping for one run directory."""
+def summarize(run_dir, ego_truth_path=None):
+    """The dynamic_result mapping for one run directory.
+
+    ego_truth_path names the ego recording explicitly; without it
+    the run directory's optional truth.csv is the ego truth.
+    """
     run_dir = Path(run_dir)
     scenario_path = run_dir / "scenario.yaml"
     if not scenario_path.is_file():
@@ -238,7 +322,13 @@ def summarize(run_dir):
         series_by_actor[actor["name"]] = series
         actors[actor["name"]] = (actor_summary(actor, series)
                                  if series is not None else None)
-    truth_path = optional("truth.csv")
+    if ego_truth_path is None:
+        truth_path = optional("truth.csv")
+    else:
+        truth_path = Path(ego_truth_path)
+        if not truth_path.is_file():
+            raise ValueError(f"{truth_path}: no ego truth recording")
+    ego = load_ego_truth_csv(truth_path) if truth_path else None
     pgm_path = optional("synthetic_grid.pgm")
     grid_yaml_path = optional("synthetic_grid.yaml")
     sonar_path = optional("sonar_stamps.csv")
@@ -253,8 +343,12 @@ def summarize(run_dir):
         "events": (events_summary(doc, events_path)
                    if events_path else None),
         "actors": actors,
-        "ego_truth": (series_summary(load_pose_csv(truth_path))
-                      if truth_path else None),
+        "ego_truth_file": truth_path.name if truth_path else None,
+        "ego_truth": series_summary(ego) if ego is not None else None,
+        "ego_actor_center_distances": {
+            name: (center_distance_summary(ego, series)
+                   if ego is not None and series is not None else None)
+            for name, series in series_by_actor.items()},
         "grid": (grid_summary(doc, series_by_actor, pgm_path,
                               grid_yaml_path) if pgm_path else None),
         "sonar": sonar_summary(sonar_path) if sonar_path else None,
@@ -269,11 +363,16 @@ def main(argv=None):
     parser.add_argument("--out", default=None,
                         help="output path (default "
                              "RUN_DIR/dynamic_result.json)")
+    parser.add_argument("--ego-truth", default=None,
+                        help="ego truth CSV instead of "
+                             "RUN_DIR/truth.csv; the arrival "
+                             "drivers' trial,sec,nanosec,x,y,yaw "
+                             "shape is read too")
     args = parser.parse_args(argv)
     out = Path(args.out) if args.out else (
         Path(args.run_dir) / "dynamic_result.json")
     try:
-        result = summarize(args.run_dir)
+        result = summarize(args.run_dir, args.ego_truth)
         out.write_text(json.dumps(result, indent=2) + "\n",
                        encoding="utf-8")
     except (ValueError, OSError, KeyError, TypeError) as exc:

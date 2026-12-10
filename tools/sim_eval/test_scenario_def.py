@@ -1,5 +1,6 @@
 import contextlib
 import io
+import math
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,6 +8,33 @@ from tempfile import TemporaryDirectory
 from tools.sim_eval import scenario_def
 
 SCENARIOS = Path(__file__).parent / "scenarios"
+
+
+def _segment_distance(point, start, end):
+    """The distance from a point to the closest point of a segment."""
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    length_sq = dx * dx + dy * dy
+    fraction = (0.0 if not length_sq else max(0.0, min(1.0, (
+        (point[0] - start[0]) * dx + (point[1] - start[1]) * dy)
+        / length_sq)))
+    return math.hypot(point[0] - (start[0] + fraction * dx),
+                      point[1] - (start[1] + fraction * dy))
+
+
+def _segment_intersection(first, second):
+    """The point where two segments meet, or None when they do not."""
+    (a, b), (c, d) = first, second
+    r = (b[0] - a[0], b[1] - a[1])
+    s = (d[0] - c[0], d[1] - c[1])
+    cross = r[0] * s[1] - r[1] * s[0]
+    if not cross:
+        return None
+    offset = (c[0] - a[0], c[1] - a[1])
+    t = (offset[0] * s[1] - offset[1] * s[0]) / cross
+    u = (offset[0] * r[1] - offset[1] * r[0]) / cross
+    if not 0.0 <= t <= 1.0 or not 0.0 <= u <= 1.0:
+        return None
+    return (a[0] + t * r[0], a[1] + t * r[1])
 
 
 class ScenarioDefinition(unittest.TestCase):
@@ -26,6 +54,8 @@ class ScenarioDefinition(unittest.TestCase):
             ("dynamic", {"actors", "events", "hidden_objects"}),
             ("dynamic_probe",
              {"actors", "door_panels", "events", "hidden_objects"}),
+            ("dynamic_crossing_probe",
+             {"actors", "events", "hidden_objects"}),
             ("obstacles", set()),
             ("house", set()),
         ):
@@ -100,13 +130,67 @@ class ScenarioDefinition(unittest.TestCase):
              "repeat_every": 30.0,
              "actions": [{"type": "show", "target": "B1"}]}])
 
+    def test_dynamic_crossing_probe_declaration_and_geometry(self):
+        # The fixed probe specification of Issue #333, shared with
+        # the Unity mirror; the room and route are dynamic's, and
+        # there are no objects or doorways.
+        doc = scenario_def.load(SCENARIOS / "dynamic_crossing_probe.yaml")
+        dynamic = scenario_def.load(SCENARIOS / "dynamic.yaml")
+        self.assertEqual(set(doc), {"scenario", "room", "actors",
+                                    "events", "mapping_route",
+                                    "arrival_probe"})
+        self.assertEqual(doc["room"], {"inner_width": 4.0,
+                                       "inner_depth": 4.0,
+                                       "wall_thickness": 0.05,
+                                       "wall_height": 1.0})
+        self.assertEqual(doc["room"], dynamic["room"])
+        self.assertEqual(doc["mapping_route"], dynamic["mapping_route"])
+        self.assertEqual(doc["actors"], [
+            {"name": "X1", "kind": "box", "size": [0.20, 0.20],
+             "height": 0.40,
+             "waypoints": [[0.45, 1.15], [1.15, 0.45]],
+             "speed": 0.15, "mode": "once",
+             "start": {"type": "hidden"}}])
+        self.assertEqual(doc["events"], [
+            {"name": "E_SHOW_X1",
+             "trigger": {"type": "ego_within", "center": [0.35, 0.35],
+                         "radius": 0.15},
+             "actions": [{"type": "show", "target": "X1"}]}])
+        self.assertEqual(doc["arrival_probe"], {"goals": [
+            {"name": "C1", "x": 1.2, "y": 1.2, "yaw": 0.7854}]})
+
+        # Declared geometry only: the trigger circle meets no
+        # mapping segment -- the origin start, every lap segment
+        # and the returns to the origin, in driven order -- while
+        # the arrival diagonal passes through it and the actor
+        # segment crosses that diagonal at [0.80, 0.80].
+        trigger = doc["events"][0]["trigger"]
+        route = doc["mapping_route"]
+        points = [[0.0, 0.0]] + route["lap_waypoints"] * route["laps"]
+        for start, end in zip(points, points[1:]):
+            with self.subTest(segment=(start, end)):
+                self.assertGreater(
+                    _segment_distance(trigger["center"], start, end),
+                    trigger["radius"])
+        goal = doc["arrival_probe"]["goals"][0]
+        diagonal = ([0.0, 0.0], [goal["x"], goal["y"]])
+        self.assertLessEqual(
+            _segment_distance(trigger["center"], *diagonal),
+            trigger["radius"])
+        crossing = _segment_intersection(
+            doc["actors"][0]["waypoints"], diagonal)
+        self.assertIsNotNone(crossing)
+        self.assertAlmostEqual(crossing[0], 0.80)
+        self.assertAlmostEqual(crossing[1], 0.80)
+
     def test_is_dynamic_cli_keys_the_recording_on_the_declaration(self):
         # run_mapping.sh starts record_dynamic on exit code 0: the
         # registered scenarios declare no dynamic features (plain
-        # has no YAML and never reaches the check), so their runs
-        # keep no dynamic recording, as before Issue #329.
+        # has no YAML and never reaches the check), so no dynamic
+        # recording is started for them, as before Issue #329.
         for name, code in (("obstacles", 1), ("house", 1),
-                           ("dynamic", 0), ("dynamic_probe", 0)):
+                           ("dynamic", 0), ("dynamic_probe", 0),
+                           ("dynamic_crossing_probe", 0)):
             with self.subTest(name=name):
                 self.assertEqual(scenario_def.main(
                     ["--is-dynamic", str(SCENARIOS / f"{name}.yaml")]),
@@ -119,6 +203,8 @@ class ScenarioDefinition(unittest.TestCase):
         self.assertIn("scenario_def --is-dynamic", script)
         self.assertIn('dynamic_probe) ROUTE_ARG="--route dynamic_probe"',
                       script)
+        self.assertIn("dynamic_crossing_probe) ROUTE_ARG="
+                      '"--route dynamic_crossing_probe"', script)
         self.assertNotIn('"$SCENARIO" = "dynamic"', script)
 
     def test_feature_detection_requires_an_actor_list(self):
@@ -179,11 +265,13 @@ class ArrivalDeclaration(unittest.TestCase):
         # dynamic recording on the declaration. The registered
         # scenarios stay scored and non-dynamic (plain has no YAML
         # and never reaches the check), dynamic declares no
-        # arrival at all, and dynamic_probe only a probe.
-        for name, mode, dynamic in (("obstacles", "scored", False),
-                                    ("house", "scored", False),
-                                    ("dynamic", "none", True),
-                                    ("dynamic_probe", "probe", True)):
+        # arrival at all, and the probes only a probe.
+        for name, mode, dynamic in (
+                ("obstacles", "scored", False),
+                ("house", "scored", False),
+                ("dynamic", "none", True),
+                ("dynamic_probe", "probe", True),
+                ("dynamic_crossing_probe", "probe", True)):
             with self.subTest(name=name):
                 doc = scenario_def.load(SCENARIOS / f"{name}.yaml")
                 self.assertEqual(scenario_def.validate(doc), [])
@@ -193,7 +281,8 @@ class ArrivalDeclaration(unittest.TestCase):
     def test_arrival_mode_cli(self):
         for name, mode in (("obstacles", "scored"), ("house", "scored"),
                            ("dynamic", "none"),
-                           ("dynamic_probe", "probe")):
+                           ("dynamic_probe", "probe"),
+                           ("dynamic_crossing_probe", "probe")):
             with self.subTest(name=name):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):

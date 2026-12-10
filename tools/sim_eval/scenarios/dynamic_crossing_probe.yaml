@@ -1,0 +1,67 @@
+# Probe scenario for an actor crossing the arrival path
+# (Issue #333): the unscored preliminary observation for
+# candidate B of docs/psim-lsim-dynamic-scenarios-plan.md.
+# This scenario is outside registered evaluation and has no
+# registered pass/fail criteria; contact, a stop or a timeout,
+# if any of them happens, stays in the recordings as an
+# observation. Coordinates are in the map frame (m / rad). The
+# room and the mapping route are the dynamic scenario's. The
+# Unity mirror is robots-unity-sim DiffDriveScenario.cs. Update
+# both together for the room and the dynamic definitions; the
+# mapping route and the arrival probe below are driven from
+# this side only, like the registered scenarios' routes and
+# arrival goals.
+scenario: dynamic_crossing_probe
+
+room:
+  inner_width: 4.0
+  inner_depth: 4.0
+  wall_thickness: 0.05
+  wall_height: 1.0
+
+actors:
+  # Hidden, so the mapping phase has neither its display nor
+  # its truth. Showing a hidden actor displays it and starts
+  # its motion; the declared segment crosses the arrival
+  # diagonal from the origin to C1 at [0.80, 0.80].
+  - name: X1
+    kind: box
+    size: [0.20, 0.20]
+    height: 0.40
+    waypoints:
+      - [0.45, 1.15]
+      - [1.15, 0.45]
+    speed: 0.15
+    mode: once
+    start: {type: hidden}
+
+# One action, so the recorded event name identifies the target.
+# The circle sits on the arrival diagonal and meets none of the
+# declared mapping segments (the origin start, both laps and
+# the returns to the origin); that is a property of the declared
+# geometry, not a guarantee about a driven trajectory.
+events:
+  - name: E_SHOW_X1
+    trigger: {type: ego_within, center: [0.35, 0.35], radius: 0.15}
+    actions:
+      - {type: show, target: X1}
+
+mapping_route:
+  lap_waypoints:
+    - [1.2, 0.0]
+    - [1.2, 1.2]
+    - [-1.2, 1.2]
+    - [-1.2, -1.2]
+    - [1.2, -1.2]
+    - [1.2, 0.0]
+    - [0.0, 0.0]
+  laps: 2
+
+# Unscored arrival-phase probe: one goal, so the nominal path
+# from the origin is the diagonal through the trigger circle
+# and across X1's segment. No criteria are registered for it;
+# drive_arrival_probe.py only records the controller states and
+# the truth.
+arrival_probe:
+  goals:
+    - {name: C1, x: 1.2, y: 1.2, yaw: 0.7854}

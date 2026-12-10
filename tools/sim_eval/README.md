@@ -493,8 +493,8 @@ python3 -m tools.sim_eval.deploy_target <commit> [--container rus-ros-jazzy] [--
 The component the stage-2 session runner uses for the player phase
 (docs/psim-lsim-stage2-design.md, design 4). The player's scenario
 is fixed at build time by `DD_SCENARIO`, so plain / obstacles /
-house / dynamic / dynamic_probe are separate builds, and the build
-always runs the scene generation (`DiffDriveProjectSetup.BuildScene`) before the player
+house / dynamic / dynamic_probe / dynamic_crossing_probe are
+separate builds, and the build always runs the scene generation (`DiffDriveProjectSetup.BuildScene`) before the player
 build (`BuildMacPlayer`), which does not regenerate an existing
 scene. A build is skipped when the previous build record shows the
 same robots-unity-sim commit and scenario and the app still exists;
@@ -622,22 +622,29 @@ sim-base side's F-4).
 Exit codes: 0 on success, 1 when the current occupancy state
 refuses the operation, 2 on usage or file errors.
 
-## Dynamic scenario verification (Issues #295, #329, #331)
+## Dynamic scenario verification (Issues #295, #329, #331, #333)
 
 - `scenarios/dynamic.yaml` defines the verification scenario for dynamic
   actors and events, and `scenarios/dynamic_probe.yaml` the probe for
   the features no run has exercised yet (a triggered once actor, a
   hidden loop actor, a door panel, a repeating time event;
-  `docs/psim-lsim-dynamic-scenarios-plan.md` section 2). Neither has
-  registered evaluation criteria. Keep the room and the dynamic
-  definitions in sync with `DiffDriveScenario.cs` in
+  `docs/psim-lsim-dynamic-scenarios-plan.md` section 2), and
+  `scenarios/dynamic_crossing_probe.yaml` the probe for an actor
+  crossing the arrival path (Issue #333, the unscored preliminary
+  observation for the plan's candidate B): the actor starts
+  hidden, an `ego_within` event on the arrival diagonal shows
+  it, and its declared segment crosses that diagonal. The
+  trigger circle meets no declared mapping segment. None
+  of them has registered evaluation criteria. Keep the room and
+  the dynamic definitions in sync with `DiffDriveScenario.cs` in
   robots-unity-sim; the mapping routes and the arrival probe are
   driven from this side only. `dynamic` declares no arrival, so
   its directive selects
   `phases: [player, deploy, mapping, cleanup, archive]`;
   `dynamic_probe` declares unscored `arrival_probe` goals on the
-  mapping square, so `arrival` can be added before `cleanup`
-  (without `mapping_eval`, which has no criteria to gate on).
+  mapping square and `dynamic_crossing_probe` one diagonal goal,
+  so `arrival` can be added before `cleanup` for either (without
+  `mapping_eval`, which has no criteria to gate on).
 - `scenario_def.py` validates scenario YAML and detects dynamic features.
   `run_session.py` uses it to refuse invalid declarations and features
   the player does not support. Its `--is-dynamic` CLI exits 0 when a
@@ -649,7 +656,8 @@ refuses the operation, 2 on usage or file errors.
   `actor_<name>.csv` and fired events to `events.jsonl` on shutdown.
   `run_mapping.sh` starts this recorder when the scenario YAML declares
   dynamic features, not by scenario name; the registered scenarios
-  declare none and plain has no YAML, so their runs are unchanged.
+  declare none and plain has no YAML, so no dynamic recording
+  is started for them.
   `run_arrival.sh` reads the same declaration (Issue #331): when it
   has dynamic features the recorder also runs for the arrival
   phase, into `$RUN/arrival_dynamic/` with its own copy of
@@ -670,13 +678,23 @@ refuses the operation, 2 on usage or file errors.
   a missing terminal state is recorded and exits 2.
 - `summarize_dynamic.py <run_dir>` writes `dynamic_result.json` from a
   run's recordings: event firing times, per-actor samples, ranges,
-  intervals and waypoint approaches, and the saved grid's occupied
-  cells near each actor's recorded path, in each doorway rect and in
-  each object's footprint. Observation only -- no verdict, and a
+  intervals and waypoint approaches, the smallest truth
+  centre-to-centre distance between the ego and each actor (the
+  ego position linearly interpolated to each actor sample time
+  inside the ego truth's range; recorded centres only, with no
+  contact, footprint or threshold reading), and the saved grid's
+  occupied cells near each actor's recorded path, in each
+  doorway rect and in each object's footprint. Observation only -- no verdict, and a
   missing optional recording is named in `missing_files`, so an
   `arrival_dynamic/` directory can be summarized on its own (the
-  grid, ego truth and sonar records stay in the run directory and
-  are named as missing there).
+  grid and sonar records stay in the run directory and are named
+  as missing there). `--ego-truth <path>` names the ego recording
+  explicitly instead of `<run_dir>/truth.csv` and also reads the
+  arrival drivers' `trial,sec,nanosec,x,y,yaw` shape, so an
+  arrival recording is summarized with
+  `summarize_dynamic.py <run>/arrival_dynamic --ego-truth
+  <run>/arrival_probe_truth.csv`; a named file that is not there
+  is an input error, not a missing optional recording.
 
 ## run_session.py — the batch session runner (Issue #264)
 

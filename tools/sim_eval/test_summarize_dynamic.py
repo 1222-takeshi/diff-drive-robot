@@ -114,7 +114,8 @@ class FullRun(unittest.TestCase):
         self.assertEqual(self.result["undeclared_actor_files"],
                          ["actor_Z.csv"])
         self.assertFalse(all_keys(self.result) & {
-            "status", "pass", "fail", "passed", "verdict", "criteria"})
+            "status", "pass", "fail", "passed", "verdict", "criteria",
+            "contact", "threshold", "overlap", "overall_pass"})
 
     def test_events(self):
         events = self.result["events"]
@@ -167,6 +168,7 @@ class FullRun(unittest.TestCase):
             "free": 0, "other": 0})
 
     def test_truth_and_sonar(self):
+        self.assertEqual(self.result["ego_truth_file"], "truth.csv")
         self.assertEqual(self.result["ego_truth"]["sample_count"], 2)
         self.assertAlmostEqual(
             self.result["ego_truth"]["path_length_m"], 0.5)
@@ -177,6 +179,86 @@ class FullRun(unittest.TestCase):
         self.assertEqual(sonar["finite_range_count"], 1)
         self.assertEqual(sonar["range_m"], [1.5, 1.5])
         self.assertEqual(sonar["tf_fallback_count"], 1)
+
+
+class CenterDistance(unittest.TestCase):
+    def test_minimum_uses_the_interpolated_ego_position(self):
+        # Only the actor samples inside the ego range are compared,
+        # and the minimum sits between ego samples: at 2.5 s the
+        # ego is interpolated to (2.5, 0.0), not snapped to an end.
+        result = summarize_dynamic.center_distance_summary(
+            [(0.0, 0.0, 0.0, 0.0), (10.0, 10.0, 0.0, 0.0)],
+            [(-1.0, 0.0, 0.0, 0.0), (2.5, 2.5, 0.3, 0.0),
+             (5.0, 5.0, 1.0, 0.0), (11.0, 10.0, 0.0, 0.0)])
+        self.assertEqual(result["compared_sample_count"], 2)
+        self.assertAlmostEqual(result["min_center_distance_m"], 0.3)
+        self.assertEqual(result["sim_time"], 2.5)
+        self.assertEqual(result["ego_position"], {"x": 2.5, "y": 0.0})
+        self.assertEqual(result["actor_position"], {"x": 2.5, "y": 0.3})
+
+    def test_exact_and_duplicate_ego_times(self):
+        result = summarize_dynamic.center_distance_summary(
+            [(0.0, 0.0, 0.0, 0.0), (5.0, 5.0, 0.0, 0.0),
+             (5.0, 9.0, 9.0, 0.0), (10.0, 10.0, 0.0, 0.0)],
+            [(5.0, 5.0, 0.2, 0.0)])
+        self.assertEqual(result["compared_sample_count"], 1)
+        self.assertAlmostEqual(result["min_center_distance_m"], 0.2)
+        self.assertEqual(result["ego_position"], {"x": 5.0, "y": 0.0})
+
+    def test_no_overlap_and_empty_series(self):
+        empty = {"compared_sample_count": 0,
+                 "min_center_distance_m": None, "sim_time": None,
+                 "ego_position": None, "actor_position": None}
+        ego = [(0.0, 0.0, 0.0, 0.0), (1.0, 1.0, 0.0, 0.0)]
+        self.assertEqual(summarize_dynamic.center_distance_summary(
+            ego, [(2.0, 0.0, 0.0, 0.0)]), empty)
+        self.assertEqual(summarize_dynamic.center_distance_summary(
+            ego, []), empty)
+        self.assertEqual(summarize_dynamic.center_distance_summary(
+            [], ego), empty)
+
+    def test_explicit_arrival_truth_replaces_the_default(self):
+        # An arrival_dynamic/ directory has no truth.csv of its own;
+        # naming arrival_probe_truth.csv (with its trial column)
+        # supplies the ego truth, so truth.csv is not missing.
+        with TemporaryDirectory() as directory:
+            run = write_run(directory)
+            (run / "truth.csv").unlink()
+            arrival = run / "arrival_probe_truth.csv"
+            arrival.write_text(
+                "trial,sec,nanosec,x,y,yaw\n"
+                "1,0,0,0.0,0.0,0.0\n"
+                "1,4,0,0.5,1.9,0.1\n", encoding="utf-8")
+            result = summarize_dynamic.summarize(run, arrival)
+        self.assertEqual(result["missing_files"], [])
+        self.assertEqual(result["ego_truth_file"],
+                         "arrival_probe_truth.csv")
+        self.assertEqual(result["ego_truth"]["sample_count"], 2)
+        # A is recorded at 0, 2 and 5 s; the ego range ends at 4 s
+        # and the interpolated ego position at 2 s is A's own.
+        distance = result["ego_actor_center_distances"]["A"]
+        self.assertEqual(distance["compared_sample_count"], 2)
+        self.assertAlmostEqual(distance["min_center_distance_m"], 0.0)
+        self.assertEqual(distance["sim_time"], 2.0)
+        self.assertEqual(distance["ego_position"],
+                         {"x": 0.25, "y": 0.95})
+        self.assertEqual(distance["actor_position"],
+                         {"x": 0.25, "y": 0.95})
+        self.assertEqual(
+            result["ego_actor_center_distances"]["C"]
+            ["compared_sample_count"], 0)
+        self.assertFalse(all_keys(result) & {
+            "status", "pass", "fail", "verdict", "criteria",
+            "contact", "threshold", "overlap"})
+
+    def test_explicit_ego_truth_must_exist(self):
+        with TemporaryDirectory() as directory:
+            run = write_run(directory)
+            missing = run / "arrival_probe_truth.csv"
+            with self.assertRaises(ValueError):
+                summarize_dynamic.summarize(run, missing)
+            self.assertEqual(summarize_dynamic.main(
+                [str(run), "--ego-truth", str(missing)]), 2)
 
 
 class MissingFiles(unittest.TestCase):
@@ -197,6 +279,9 @@ class MissingFiles(unittest.TestCase):
                          {"T1": None, "H1": None, "DP1": None})
         for section in ("events", "ego_truth", "grid", "sonar"):
             self.assertIsNone(result[section])
+        self.assertIsNone(result["ego_truth_file"])
+        self.assertEqual(result["ego_actor_center_distances"],
+                         {"T1": None, "H1": None, "DP1": None})
 
     def test_grid_without_its_yaml_keeps_the_totals(self):
         with TemporaryDirectory() as directory:
