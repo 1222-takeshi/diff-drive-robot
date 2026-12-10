@@ -242,7 +242,7 @@ def _validate_phases(raw):
 
 
 def _validate_run_id(raw):
-    if not isinstance(raw, str) or not _RUN_ID_RE.match(raw) \
+    if not isinstance(raw, str) or not _RUN_ID_RE.fullmatch(raw) \
             or ".." in raw:
         raise DirectiveError(
             f"run_id: invalid run identifier {raw!r} (letters, digits, "
