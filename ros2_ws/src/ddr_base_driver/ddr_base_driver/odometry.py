@@ -165,6 +165,7 @@ class EncoderOdometry:
         self.v_left = self.v_right = 0.0
         self._sign = {'left': 1.0, 'right': 1.0}
         self._last_enc_time = None
+        self._imu_after_last_enc = False  # an IMU line arrived after the last ENC line (#366)
         # Diagnostics. A segment is a run of ENC lines without a silence >= encoder_timeout_sec.
         self._closed = [0.0, 0, 0]  # span [s], intervals, missed lines of finished segments
         self._seg_start = None
@@ -188,6 +189,7 @@ class EncoderOdometry:
         self.v_left = self.v_right = 0.0
         self.imu.reset()
         self._last_enc_time = None
+        self._imu_after_last_enc = False
         self._seg_start = None
         self._seg_lines = 0
 
@@ -200,6 +202,8 @@ class EncoderOdometry:
         """FR-B-5: the first IMU yaw is the initial theta (as in the driver)."""
         if self.imu.update(yaw_deg, gz_deg, now):
             self.theta = self.imu.yaw
+        if self._last_enc_time is not None:
+            self._imu_after_last_enc = True
 
     def _yaw_delta(self, dtheta_enc, now):
         fresh = self.imu.fresh(now)
@@ -222,6 +226,7 @@ class EncoderOdometry:
         self.x += ds * math.cos(self.theta + dtheta / 2.0)
         self.y += ds * math.sin(self.theta + dtheta / 2.0)
         self.theta = _wrap(self.theta + dtheta)
+        self._imu_after_last_enc = False
 
     def flush_pending_gyro(self, now):
         """Apply gyro integrated since the last ENC line to theta (#364).
@@ -238,6 +243,33 @@ class EncoderOdometry:
         if self.yaw_source != 'gyro' or self._last_enc_time is None or not self.imu.fresh(now):
             return
         self.theta = _wrap(self.theta + self.imu.take_gyro())
+
+    def flush_imu_yaw(self, now):
+        """Apply the last raw IMU yaw when ENC has gone silent (#366).
+
+        ENC lines are the only pose updates in imu mode, so yaw arriving after
+        the last ENC line -- the stopping tail -- would stay unapplied, and
+        theta would keep an extrapolated value set by arrival jitter. The
+        caller decides the silence (the node's integer-nanosecond timeout);
+        this only applies the stored yaw. Absolute assignment with no
+        extrapolation past the last IMU line, and the order flag is not
+        cleared, so repeated calls are idempotent and coasting or
+        hand-pushing during the silence keeps being followed. The flag is an
+        arrival order, not a time comparison (sim time can be equal), and it
+        keeps an IMU that stopped before the last ENC line from rewinding
+        that line's capped extrapolation. Freshness errs on the safe side:
+        fresh() is < 1.0 s, so if the first silent tick only happens >= 1.0 s
+        after the last IMU line (a timer stall, a clock jump, or a much
+        larger encoder_timeout_sec), that tail is missed rather than a stale
+        yaw applied; a later fresh IMU line during the silence is applied
+        again, and an ENC resumption while stale falls back to encoder yaw
+        as before. Imu mode only, never before the first ENC line (or after
+        reset), and x/y, velocities, diagnostics and pending gyro do not move.
+        """
+        if (self.yaw_source != 'imu' or self._last_enc_time is None
+                or not self._imu_after_last_enc or not self.imu.fresh(now)):
+            return
+        self.theta = _wrap(self.imu.yaw)
 
     def twist(self, now):
         """(linear, angular) velocity; zero once ENC has been silent too long (no state change)."""
