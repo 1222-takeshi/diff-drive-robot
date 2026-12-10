@@ -1263,6 +1263,36 @@ python3 -m tools.sim_eval.reevaluate_run <run_dir> --out-dir <dir> \
 python3 -m unittest tools.sim_eval.test_reevaluate_run -v
 ```
 
+## record_inventory.py — observation-only record inventory (Issue #352)
+
+Builds a factual JSON inventory of existing simulator run directories
+without judging them: file and directory presence, `actor_*.csv` and
+`arrival_dynamic/` listings, `run_manifest.json` identity fields,
+`phase_results.json` entries (with basename presence checks),
+`result_summary.json` structural metadata (`version`, `status`, entry
+count, sorted `evaluation.kind` list, and `criterion_ref.document`
+list), and separately supplied `--reference RUN_ID=URL` links matched
+against `manifest.run_id` or directory basename. Observation only —
+no verdict, quality judgement, or criteria are produced, verdict
+statuses/metrics/embedded criterion values are never copied, and
+`missing_files` states factual absence only (different run types
+legitimately lack different files). `--out` is required and writing
+inside any inventoried run directory is refused so records stay
+untouched. Exit code is 0 on success, 2 on usage or input errors.
+
+### Run
+
+```
+python3 -m tools.sim_eval.record_inventory RUN_DIR [RUN_DIR ...] \
+    --out PATH [--reference RUN_ID=URL ...]
+```
+
+### Test
+
+```
+python3 -m unittest tools.sim_eval.test_record_inventory -v
+```
+
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
