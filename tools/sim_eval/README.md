@@ -357,8 +357,14 @@ length along the ground truth, final pose error, ultrasonic
 minimum and contact events, and writes a results JSON plus a
 plain-text summary; the full truth series of every trial goes to a
 CSV sidecar (`<output>_truth.csv`, `record_truth.py` columns with
-a leading trial index). The judgement core is ROS-free and
-unit-tested, like the other tools.
+a leading trial index). The name-only `status_history` is kept,
+and `status_transitions` adds each transition's sim time. Because
+`/go_to_goal/status` is unstamped, that time is the latest
+`/sim/truth` header stamp received before the status callback
+(`null` when none had been received), not the controller's exact
+internal transition time and never a wall-clock substitute. The
+record does not enter the judgement. The judgement core is
+ROS-free and unit-tested, like the other tools.
 
 `run_arrival.sh` runs this phase inside the sim container: it
 checks the mapping stack is alive exactly once each, starts
@@ -672,7 +678,9 @@ refuses the operation, 2 on usage or file errors.
   `/sim/truth` poses (`arrival_probe_result.json` plus
   `arrival_probe_truth.csv`). Observation only: no contact check,
   pose tolerance or success line, the controller's own `timeout`
-  stays a recorded state, and the JSON carries no verdict shape,
+  stays a recorded state, `controller_status_transitions` carries
+  the same transition sim times and source as `verify_arrival.py`,
+  and the JSON carries no verdict shape,
   so the result summary converter does not pick it up. An
   environment that is not ready, a goal that is never accepted or
   a missing terminal state is recorded and exits 2.

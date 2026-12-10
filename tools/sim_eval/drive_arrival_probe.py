@@ -39,7 +39,8 @@ import sys
 from tools.sim_eval import scenario_def
 from tools.sim_eval.verify_arrival import (
     CONTROLLER_ACTIVE_STATES, CONTROLLER_TERMINAL_STATES, SONAR_TOPICS,
-    Goal, TruthTrack, dump_truth_csv)
+    STATUS_TRANSITION_TIME_SOURCE, Goal, TruthTrack,
+    collapse_status_transitions, dump_truth_csv)
 
 # Wall-clock bound on waiting for one goal's terminal state: the
 # controller's own 120 s sim-time goal timeout plus a grace
@@ -75,7 +76,8 @@ def _pose_dict(pose):
 
 
 def trial_record(index, goal, controller_status, status_history,
-                 start_sim_time, end_sim_time, truth, errors=()):
+                 start_sim_time, end_sim_time, truth, errors=(),
+                 status_transitions=()):
     """One goal's observation record, without any judgement."""
     duration = None
     if (start_sim_time is not None and end_sim_time is not None
@@ -87,6 +89,10 @@ def trial_record(index, goal, controller_status, status_history,
                  "yaw": goal.yaw},
         "controller_status": controller_status,
         "controller_status_history": list(status_history),
+        "controller_status_transitions": [dict(t)
+                                          for t in status_transitions],
+        "controller_status_transition_time_source":
+            STATUS_TRANSITION_TIME_SOURCE,
         "start_sim_time": start_sim_time,
         "end_sim_time": end_sim_time,
         "duration_sim_sec": duration,
@@ -222,7 +228,8 @@ def main(argv=None):
 
         def _on_status(self, msg):
             self.status = msg.data
-            self._status_messages.append(msg.data)
+            self._status_messages.append(
+                (msg.data, self._last_truth_stamp_s))
 
         def _tf_ready(self):
             try:
@@ -303,13 +310,12 @@ def main(argv=None):
                         elif elapsed > NO_STATUS_LIMIT_SEC:
                             break
                         continue
-                    if fresh[-1] in CONTROLLER_TERMINAL_STATES:
-                        terminal = fresh[-1]
+                    if fresh[-1][0] in CONTROLLER_TERMINAL_STATES:
+                        terminal = fresh[-1][0]
                         break
-                history = []
-                for status in self._status_messages[baseline:]:
-                    if not history or history[-1] != status:
-                        history.append(status)
+                transitions = collapse_status_transitions(
+                    self._status_messages[baseline:])
+                history = [t["state"] for t in transitions]
                 errors = []
                 if terminal is None:
                     accepted = any(
@@ -329,7 +335,7 @@ def main(argv=None):
                     index, goal,
                     terminal or (history[-1] if history else None),
                     history, start_stamp, end_stamp, self.truth,
-                    errors)
+                    errors, status_transitions=transitions)
             finally:
                 self._tracking = False
 
