@@ -493,7 +493,7 @@ python3 -m tools.sim_eval.deploy_target <commit> [--container rus-ros-jazzy] [--
 The component the stage-2 session runner uses for the player phase
 (docs/psim-lsim-stage2-design.md, design 4). The player's scenario
 is fixed at build time by `DD_SCENARIO`, so plain / obstacles /
-house are separate builds, and the build always runs the scene
+house / dynamic are separate builds, and the build always runs the scene
 generation (`DiffDriveProjectSetup.BuildScene`) before the player
 build (`BuildMacPlayer`), which does not regenerate an existing
 scene. A build is skipped when the previous build record shows the
@@ -621,6 +621,18 @@ sim-base side's F-4).
 
 Exit codes: 0 on success, 1 when the current occupancy state
 refuses the operation, 2 on usage or file errors.
+
+## Dynamic scenario verification (Issue #295)
+
+- `scenarios/dynamic.yaml` defines the verification scenario for dynamic
+  actors and events. It has no registered evaluation criteria. Keep it
+  in sync with `DiffDriveScenario.cs` in robots-unity-sim.
+- `scenario_def.py` validates scenario YAML and detects dynamic features.
+  `run_session.py` uses it to refuse invalid declarations and features
+  the player does not support.
+- `record_dynamic.py <scenario.yaml> <out_dir>` records actor truth to
+  `actor_<name>.csv` and fired events to `events.jsonl` on shutdown.
+  `run_mapping.sh` starts this recorder when `SCENARIO=dynamic`.
 
 ## run_session.py — the batch session runner (Issue #264)
 

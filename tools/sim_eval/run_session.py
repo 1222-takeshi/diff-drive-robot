@@ -98,7 +98,7 @@ from datetime import datetime
 from pathlib import Path
 
 from tools.sim_eval import (archive_run, deploy_target,
-                            player_control, sim_occupancy)
+                            player_control, scenario_def, sim_occupancy)
 
 FORMAT_VERSION = 2
 KNOWN_FORMAT_VERSIONS = (1, 2)
@@ -300,6 +300,19 @@ def validate_directive(raw, components):
     if scenario not in SCENARIOS:
         raise DirectiveError(
             f"scenario: {scenario!r} is not one of {list(SCENARIOS)}")
+    if scenario != "plain":
+        path = Path(__file__).resolve().parent / "scenarios" / f"{scenario}.yaml"
+        try:
+            doc = scenario_def.load(path)
+        except ValueError as exc:
+            raise DirectiveError(f"scenario {scenario}: {exc}") from exc
+        errors = scenario_def.validate(doc)
+        if errors:
+            raise DirectiveError(f"scenario {scenario}: " + "; ".join(errors))
+        unsupported = scenario_def.unsupported_features(doc)
+        if unsupported:
+            raise DirectiveError(f"scenario {scenario}: unsupported features "
+                                 + ", ".join(sorted(unsupported)))
     target = raw.get("target")
     if not isinstance(target, dict):
         raise DirectiveError("target: required mapping with commit")

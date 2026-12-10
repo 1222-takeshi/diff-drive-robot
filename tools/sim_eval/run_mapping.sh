@@ -10,8 +10,10 @@
 # (see docs/sim-cam-arrival-verification.md).
 #
 # SCENARIO selects the environment the (separately built) player
-# shows: plain (default), obstacles or house -- the additional
-# scenarios of docs/sim-cam-extra-scenarios.md (Issue #182). It
+# shows: plain (default), obstacles, house or dynamic. The
+# registered scenarios are in docs/sim-cam-extra-scenarios.md
+# (Issue #182). Dynamic verifies actor and event recording (Issue #295).
+# SCENARIO also
 # picks the drive_mapping route (house drives its registered
 # 14-point lap; obstacles drives its registered route -- the
 # square circuit plus a reverse lap, as amended on 2026-11-29)
@@ -31,7 +33,8 @@ case "$SCENARIO" in
   plain) ROUTE_ARG="" ;;
   obstacles) ROUTE_ARG="--route obstacles" ;;
   house) ROUTE_ARG="--route house" ;;
-  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles or house)"; exit 2 ;;
+  dynamic) ROUTE_ARG="--route dynamic" ;;
+  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles, house or dynamic)"; exit 2 ;;
 esac
 echo "scenario: $SCENARIO"
 echo "$SCENARIO" > $RUN/scenario.txt
@@ -79,6 +82,11 @@ python3 -m tools.sim_eval.record_rtabmap_info $RUN/info > $RUN/record_info.log 2
 PID_R4=$!
 python3 -m tools.sim_eval.record_map_pose $RUN/map_pose.csv > $RUN/record_map_pose.log 2>&1 &
 PID_R5=$!
+PID_R6=""
+if [ "$SCENARIO" = "dynamic" ]; then
+  python3 -m tools.sim_eval.record_dynamic $RUN/scenario.yaml $RUN > $RUN/record_dynamic.log 2>&1 &
+  PID_R6=$!
+fi
 sleep 3
 ros2 launch ddr_navigation rtabmap_sim.launch.py database_path:=$RUN/rtabmap.db > $RUN/rtabmap_launch.log 2>&1 &
 PID_RTAB=$!
@@ -105,7 +113,7 @@ python3 -m tools.sim_eval.record_phase_result $RUN/phase_results.json \
   --exit-code $DRIVE_EXIT --result-file phases.json \
   || echo "warning: phase result recording failed"
 sleep 8
-kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 2>/dev/null
+kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 $PID_R6 2>/dev/null
 sleep 3
 # Snapshot the flushed sonar placement record for this run.
 GRID_OUT=/tmp/synthetic_grid

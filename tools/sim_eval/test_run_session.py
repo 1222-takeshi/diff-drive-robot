@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.sim_eval import run_session as rs
 from tools.sim_eval import sim_occupancy
@@ -148,6 +149,23 @@ class ValidateDirective(unittest.TestCase):
         del raw["format_version"]
         with self.assertRaises(rs.DirectiveError):
             rs.validate_directive(raw, self.components)
+
+    def test_dynamic_scenario_accepted(self):
+        raw = make_directive(scenario="dynamic",
+                             player={"commit": "main", "scenario": "dynamic"})
+        self.assertEqual(rs.validate_directive(raw, FakeComponents()).scenario,
+                         "dynamic")
+
+    def test_scenario_with_faults_refused(self):
+        raw = make_directive(scenario="dynamic",
+                             player={"commit": "main", "scenario": "dynamic"})
+        doc = {"scenario": "dynamic", "faults": [
+            {"name": "F1", "target": "sonar", "kind": "drop",
+             "trigger": {"type": "time", "at": 0}},
+        ]}
+        with patch("tools.sim_eval.scenario_def.load", return_value=doc):
+            with self.assertRaisesRegex(rs.DirectiveError, "unsupported.*faults"):
+                rs.validate_directive(raw, FakeComponents())
 
     def test_scenario_mismatch_refused(self):
         raw = make_directive()
