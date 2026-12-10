@@ -704,6 +704,24 @@ refuses the operation, 2 on usage or file errors.
   <run>/arrival_probe_truth.csv`; a named file that is not there
   is an input error, not a missing optional recording.
 
+- `footprint_observation.py <run_dir> --vehicle-geometry
+  sim-default` writes the separate `footprint_observation.json`:
+  at each actor truth sample, the declared actor box is compared
+  in the map plane with the default simulator colliders (chassis
+  box plus wheel and caster spheres), with ego x/y linearly and
+  yaw shortest-arc interpolated. The chassis and caster are
+  provisional for the real robot, wheel diameter/separation are
+  measured defaults, and wheel spheres are simulator modelling.
+  The observer refuses a supplied `params/profile.yaml` or a manifest
+  sweep value that differs from either wheel geometry default. It checks
+  the run directory and its immediate parent, which covers
+  `<run>/arrival_dynamic`. Truth samples and actor sizes must be finite.
+  Overlap, touching and gaps up to 1e-12 m report zero separation.
+  Observations are sampled and planar and provide no continuous check,
+  physical-contact claim, criterion or verdict. Use `--out` for a separate
+  output path. The observer rejects `dynamic_result.json`,
+  `result_summary.json`, their aliases and multiply hard-linked targets.
+
 ## run_session.py — the batch session runner (Issue #264)
 
 The stage-2 session runner (designs 2, 3 and 6 in
