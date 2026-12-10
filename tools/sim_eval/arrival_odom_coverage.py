@@ -55,28 +55,49 @@ def reject_constant(value):
 
 
 def result_intervals(path):
+    """Return usable trial intervals and notes on result content that was skipped."""
     try:
         with path.open(encoding="utf-8-sig") as stream:
             data = json.load(stream, parse_float=Decimal, parse_constant=reject_constant)
     except FileNotFoundError:
-        return []
-    except ValueError as exc:
+        return [], []
+    except (ValueError, ArithmeticError) as exc:
+        # ArithmeticError: an exponent too large for Decimal to represent.
         raise ValueError(f"{path}: {exc}") from exc
-    trials = data.get("trials") if isinstance(data, dict) else None
-    intervals = []
-    for index, trial in enumerate(trials if isinstance(trials, list) else []):
-        timing = trial.get("timing") if isinstance(trial, dict) else None
+    intervals, skipped = [], []
+
+    def skip(reason, position=None, index=None):
+        skipped.append({"position": position, "index": index, "reason": reason})
+
+    if not isinstance(data, dict):
+        skip("data_not_object")
+        return intervals, skipped
+    trials = data.get("trials")
+    if not isinstance(trials, list):
+        skip("trials_missing_or_not_list")
+        return intervals, skipped
+    for position, trial in enumerate(trials):
+        if not isinstance(trial, dict):
+            skip("trial_not_object", position, position)
+            continue
+        label = trial.get("index")
+        if type(label) is not int:
+            label = position
+        timing = trial.get("timing")
         if not isinstance(timing, dict):
+            skip("timing_missing_or_not_object", position, label)
             continue
         start, end = timing.get("start_stamp_s"), timing.get("end_stamp_s")
         if type(start) not in (int, Decimal) or type(end) not in (int, Decimal):
-            continue
-        if start <= end and all(math.isfinite(float(str(s))) for s in (start, end)):
+            skip("stamp_missing_or_not_number", position, label)
+        elif not all(math.isfinite(float(str(s))) for s in (start, end)):
+            skip("stamp_not_finite", position, label)
+        elif start > end:
+            skip("start_after_end", position, label)
+        else:
             # Convert to the nearest nanosecond without binary float arithmetic.
-            label = trial.get("index")
-            intervals.append((label if type(label) is int else index,
-                              round(start * NS), round(end * NS)))
-    return intervals
+            intervals.append((label, round(start * NS), round(end * NS)))
+    return intervals, skipped
 
 
 def seconds(stamp):
@@ -97,7 +118,7 @@ def coverage(start, end, stamps):
         "end_offset_s": seconds(end - last) if last is not None else None,
         "has_odom_at_or_before_start": bool(stamps and stamps[0] <= start),
         "has_odom_at_or_after_end": bool(stamps and stamps[-1] >= end),
-        "indeterminate_terminal": bool(stamps and stamps[-1] < end),
+        "indeterminate_terminal": not stamps or stamps[-1] < end,
     }
 
 
@@ -155,7 +176,7 @@ def observe(run_dir, odom="arrival_odom.csv", truth="arrival_truth.csv",
     truth_present, truth_rows = read_csv(root / truth, truth=True)
     stamps = sorted(row[0] for row in odom_rows)
     truth_stamps = [row[0] for row in truth_rows]
-    intervals = result_intervals(root / result)
+    intervals, skipped = result_intervals(root / result)
     if not intervals:
         groups = {}
         for stamp, _, trial in truth_rows:
@@ -172,6 +193,7 @@ def observe(run_dir, odom="arrival_odom.csv", truth="arrival_truth.csv",
         },
         "trials": [dict(index=index, **coverage(start, end, stamps))
                    for index, start, end in intervals],
+        "result_trial_diagnostics": skipped,
         "notes": [
             "Assumes the encoder_timeout default of 0.300 s and comparable clocks.",
             "First, last and span use receipt order. Stamp counts use global uniqueness.",

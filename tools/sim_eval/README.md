@@ -1480,7 +1480,11 @@ rows, stamp range and monotonicity, distinct-stamp gaps at least the
 0.300 s encoder timeout default (sustained timer-rate follow-up is a
 `silent_candidate`, anything shorter or irregular is `indeterminate`),
 and odom coverage of the truth range and each trial interval from
-`arrival_result.json` timing (or per-trial truth ranges). A candidate
+`arrival_result.json` timing (or per-trial truth ranges). Missing or
+empty odom leaves each interval's terminal coverage indeterminate.
+Result content that cannot be used as a trial interval is listed with a
+reason in `result_trial_diagnostics`; truth ranges are used only when no
+result interval is usable. A candidate
 can also be recording loss, a reset or stamp clamping; this is never a
 verdict or an eligibility condition, and nothing is written. Probe
 files are selected with `--truth` and `--result`; `--odom odom.csv`
