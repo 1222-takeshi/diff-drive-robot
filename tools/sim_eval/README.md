@@ -139,6 +139,37 @@ python3 -m tools.sim_eval.eval_odom --odom odom.csv --truth truth.csv [--out res
   JUDGED`. Exit code is 0 (all given checks passed, or aggregation
   only), 1 (a given check failed), or 2 (usage or input error).
 
+## drive_scenario.py — S01–S04 odometry trials (Issue #298)
+
+Drives one straight, forward/reverse, turn-return, or forward/turn
+scenario using `/odom` feedback and `/cmd_vel`. A drive segment
+measures signed displacement projected onto its starting heading and
+corrects yaw toward that heading. A turn segment rotates in place and
+measures signed rotation using unwrapped yaw.
+
+```
+python3 -m tools.sim_eval.drive_scenario [--scenario S01] [--direction ccw] \
+    [--turn-mode return] [--speed 0.15] scenario_record.json
+```
+
+Run in a ROS 2 environment with the sim stack running. The defaults are
+shown above. Direction is `ccw` or `cw`. Use `--turn-mode return` or
+`--turn-mode same` for S03 only. The linear speed setting must be
+greater than 0 and at most 0.20 m/s. The controller uses a minimum
+magnitude of 0.03 m/s until a drive segment reaches its target.
+
+The JSON records `scenario`, `direction`, `speed`, and, for S03,
+`turn_mode`. The `run_start` and `run_end` fields are in simulation
+seconds. Each completed entry in `segments` has a zero-based `index`,
+a `segment` such as `["drive", 1.0]`, and an `end` in simulation
+seconds. A timeout or interruption after the run starts preserves
+the completed entries. Exit codes are 0 for completion, 1 for a
+startup or segment timeout or interruption, and 2 for invalid CLI
+arguments or missing ROS dependencies.
+
+See [Real scenario correspondence](../../docs/real-scenario-correspondence.md)
+for the per-trial recording and odometry aggregation procedure.
+
 ## verify_nav2.py — Nav2 autonomous driving (Issue #115)
 
 Drives the Unity simulator through a sequence of `NavigateToPose`
@@ -687,6 +718,109 @@ scripts' manifest writing through the environment
 the lineage. A `retry` block in a format_version 1 directive is
 refused rather than silently dropped.
 
+## run_suite.py — the suite runner (Issue #290)
+
+The stage-3 suite runner (design 1 in
+`docs/psim-lsim-stage3-design.md`): it takes one suite directive
+(a YAML file, `format_version` 1) declaring a list of sessions
+and runs them in order through `run_session.py`, staying outside
+the sessions. Each element is a session directive assembled by
+merging, in increasing precedence, the suite's `defaults`, the
+element's referenced `directive` file (read relative to the
+suite file), and the element's own keys; `target` and `player`
+merge key by key, every other key is replaced as a whole. An
+element that does not state a `format_version` is read as
+format_version 1. All
+elements are validated with the session runner's own validation
+before anything runs, and two elements resolving to the same
+`run_id` are refused. Occupancy stays per session — the suite
+never holds the container across elements.
+
+Each run's `run_manifest.json` carries the suite membership as a
+`suite` block (`{id, index}`, index zero-based), supplied through
+the session runner's environment (`DDR_SUITE_*`); the result
+summary format is unchanged. A failed element does not stop the
+suite, except under the abort conditions fixed in the design:
+an element refused because the container is occupied, or two
+consecutive elements ending in an infrastructure failure. Unrun
+elements are recorded as `not_run` in the suite report (printed
+as JSON, optionally written with `--report`). With
+`--max-retries <the F-4 registered limit>`, each element's
+finished run is classified by `retry_policy.py` and re-run while
+the decision allows, keeping the same suite membership; without
+it, no element is retried (the runner holds no limit of its
+own). The suite aggregation table is
+aggregate_suite.py (Issue #291, next section).
+
+Exit codes: 0 every element's final session completed with exit
+code 0; 1 aborted (an element was refused); 2 the suite
+directive is invalid; 3 aborted (two consecutive infrastructure
+failures); 4 the suite ran its course but at least one element's
+final session returned non-zero.
+
+```
+python3 -m tools.sim_eval.run_suite <suite.yaml> \
+    [--max-retries <registered limit>] \
+    [--container rus-ros-jazzy] [--target-repo <checkout>] \
+    [--player-repo ~/workspace/robots-unity-sim] \
+    [--expected-minutes 60] [--report suite-report.json]
+```
+
+An example suite directive:
+
+```yaml
+format_version: 1
+suite_id: i290-suite-20261210
+memo: "all registered scenarios, #290"
+defaults:
+  target: {commit: main}
+  player: {commit: main}
+sessions:
+  - scenario: plain
+    player: {scenario: plain}
+    run_id: i290-suite-20261210-p1
+  - directive: directives/house.yaml
+    target: {commit: <another commit>}
+```
+
+## aggregate_suite.py — the suite aggregation and comparison tables (Issue #291)
+
+The aggregation layer of stage-3 design 1: it gathers the
+`result_summary.json` files (result summary format version 1)
+of a suite's runs into two tables owned by the 2-wheel side.
+The aggregation table is a run × evaluation-kind matrix of
+statuses plus the counts (runs counted, passes, ...) taken
+over the canonical entries only, following the canonical-file
+rules of the format's section 7: non-canonical entries stay
+visible but are never counted, and a run/kind whose canonical
+file cannot be determined is counted nowhere. The
+version-comparison table groups the counted entries of one
+scenario and kind by the subject version (`subject.git_sha`,
+the session's target.commit) and puts the status and the main
+metrics side by side. Neither table judges anything: statuses
+and metrics are copies of the tools' recorded results, and
+the comparison never says which version is better. Cross-track
+aggregation stays with the base side (S0 agreement).
+
+Inputs mix run directories (a directory without
+`result_summary.json` is converted in memory with
+`convert_result_summary.py`, writing nothing), summary files,
+and suite reports (`run_suite.py --report`): a suite report
+contributes each element's final run from the archive root.
+The canonical flag is the converter's; an older summary entry
+without the flag has its canonical file re-derived from the
+run's manifest and the group's source files with the same
+rules. The tables are printed as JSON (or written with
+`--out`), and `--markdown` renders them as Markdown tables.
+
+```
+python3 -m tools.sim_eval.aggregate_suite \
+    [<run_dir or result_summary.json> ...] \
+    [--suite-report <suite-report.json>] \
+    [--archive-root ~/workspace/ddr-wt] \
+    [--out tables.json] [--markdown]
+```
+
 ## retry_policy.py — retries of error and invalid runs (Issue #266)
 
 Design 6's retry policy: a run whose outcome is an environment
@@ -836,6 +970,81 @@ recorded `/clock` at the same interval, composing
 when no direct transform is published. The conversion core is
 ROS-free and unit-tested; only the bag reader needs rosbag2_py
 (the ROS 2 container).
+## reconstruct_grid.py — the synthetic grid, rebuilt offline (Issue #297)
+
+Rebuilds a run's synthetic grid offline from the run's own records
+— the offline counterpart of `synthetic_grid_node`, tooling the
+one-off reconstruction of the Issue #198 diagnosis. The composition
+is not reimplemented: the tool reuses `grid_core.SyntheticGrid` and
+the node's placement functions (`sensor_pose`,
+`project_sonar_range`) from `ros2_ws/src/ddr_navigation`, so the
+offline grid is built by the same code as the live one. The inputs
+are the sonar placement record (`sonar_stamps.csv`) and one pose
+series per `--pose-source`: `odom` (odometry composed with the
+recorded map -> odom correction — the live-equivalent source,
+because the node placed readings with the online TF, which is that
+composition; the default), `map` (the graph-optimized pose series
+of `map_pose.csv`, a post-hoc series the live composition did not
+use) and `truth` (`truth.csv`). `--until STAMP` restricts the
+rebuild to the readings up to a stamp (the mapping phase's
+`run_end`, for a like-for-like rebuild: the sonar record continues
+into the arrival phase while the saved grid is the mapping-end
+snapshot). The cloud layer of the live grid cannot be rebuilt from
+the log unit (its points are not recorded); `--cloud-points` feeds
+a points CSV (`x,y,z` header) when one is available. Outputs are
+`synthetic_grid.pgm` / `.yaml` in the eval_mapping grid format and
+`reconstruction.json` with the run's inputs and counts, including
+the agreement and occupied-cell IoU against the run's saved grid
+when one is present.
+
+### Run
+
+```
+python3 -m tools.sim_eval.reconstruct_grid <run_dir> --out-dir <dir> \
+    [--pose-source odom|map|truth] [--params <params.yaml>] \
+    [--hit-weight W] [--boundary-tolerance M] [--until SECONDS] \
+    [--cloud-points <points.csv>] [--live-grid <grid.pgm>]
+```
+
+### Test
+
+```
+python3 -m unittest tools.sim_eval.test_reconstruct_grid -v
+```
+
+## reevaluate_run.py — the standard mapping re-evaluation (Issue #297)
+
+The standard re-evaluation driver for a recorded run: it rebuilds
+the run's synthetic grid with `reconstruct_grid.py` (restricted to
+the mapping phase's `run_end`), re-judges the rebuilt grid with
+`eval_mapping.py` under the run's registered criteria, and records
+the outcome as a new run record in the output directory — a
+`run_manifest.json` with a `reevaluation` provenance block (source
+run, tool, placement pose source, parameter overrides) and a
+result summary in the common format version 1 — plus a
+`reeval_result.json` with the step exit codes and the overall
+verdict. The source run directory is never modified and its
+recorded verdict is not rewritten: a re-evaluation is a new record
+of its own. This is the mapping member of the standard
+re-evaluation set (the odometry member is `replay_odom_yaw.py`,
+the database member is the `rtabmap-reprocess` flow); the log-unit
+definition and the full procedure are in
+`docs/sim-eval-reevaluation.md`.
+
+### Run
+
+```
+python3 -m tools.sim_eval.reevaluate_run <run_dir> --out-dir <dir> \
+    [--pose-source odom|map|truth] [--params <params.yaml>] \
+    [--hit-weight W] [--boundary-tolerance M] [--max-range M] \
+    [--cloud-points <points.csv>] [--scenario NAME]
+```
+
+### Test
+
+```
+python3 -m unittest tools.sim_eval.test_reevaluate_run -v
+```
 
 ## Scope
 

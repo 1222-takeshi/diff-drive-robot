@@ -59,6 +59,14 @@ Connection points left for the follow-up split items:
   unchanged, and so are the CSV recording and the judgement
   flow; bag_to_eval_input.py converts a recorded bag back into
   the evaluation inputs.
+- suite (#290): no hook and no directive field; the suite
+  runner (run_suite.py) passes a ``suite`` argument
+  ({id, index}) when it runs a session as one element of a
+  suite. The runner records it in its report and supplies it to
+  the run scripts' manifest writing through the environment
+  (DDR_SUITE_*), so the run's run_manifest.json carries the
+  suite membership (stage-3 design 1). A standalone session
+  passes nothing and its manifest has no ``suite`` block.
 
 Failure handling (design 6): a failure in the player or deploy
 step is an infrastructure-side failure -- the session is not
@@ -606,7 +614,33 @@ def _phase_entry(phase, status, exit_code=None, detail=None):
             "exit_code": exit_code, "detail": detail}
 
 
-def _manifest_env(directive, player_result):
+def _normalize_suite(suite):
+    """Normalize the suite membership argument (None: standalone).
+
+    The suite runner (run_suite.py) is the only caller that
+    passes one; the shape is the manifest's ``suite`` block
+    ({id, index}, stage-3 design 1). A malformed value is a
+    caller error, not a directive problem, so it raises
+    ValueError instead of producing an invalid-session report.
+    """
+    if suite is None:
+        return None
+    if not isinstance(suite, dict):
+        raise ValueError(f"suite: expected a mapping {{id, index}}; "
+                         f"got {suite!r}")
+    suite_id = suite.get("id")
+    if not isinstance(suite_id, str) or not suite_id.strip():
+        raise ValueError(f"suite.id: a non-empty string; "
+                         f"got {suite_id!r}")
+    index = suite.get("index")
+    if isinstance(index, bool) or not isinstance(index, int) \
+            or index < 0:
+        raise ValueError(f"suite.index: a non-negative integer; "
+                         f"got {index!r}")
+    return {"id": suite_id, "index": index}
+
+
+def _manifest_env(directive, player_result, suite=None):
     """The values the run scripts' manifest writing reads (design 3)."""
     env = {"DDR_TARGET_COMMIT": directive.target_commit}
     info = (player_result or {}).get("info") or {}
@@ -624,24 +658,39 @@ def _manifest_env(directive, player_result):
             "DDR_RETRY_REASON": directive.retry["reason"],
             "DDR_RETRY_ATTEMPT": str(directive.retry["attempt"]),
         })
+    if suite is not None:
+        # The suite membership of a suite element (stage-3
+        # design 1): the manifest the run scripts write carries
+        # it as the suite block.
+        env.update({
+            "DDR_SUITE_ID": suite["id"],
+            "DDR_SUITE_INDEX": str(suite["index"]),
+        })
     return env
 
 
 def run_session(raw_directive, components, mapping_eval_hook=None,
                 archive_hook=None,
                 expected_minutes=DEFAULT_EXPECTED_MINUTES,
-                log=None):
+                log=None, suite=None):
     """Run one session; return (exit_code, report).
 
     mapping_eval_hook(run_id) -> bool and archive_hook(run_id)
     are the connection points for G (#265) and I (#267); both
     default to None (not connected). `log` receives progress
-    lines (default: stderr).
+    lines (default: stderr). `suite` is the suite membership
+    ({id, index}) when the suite runner (run_suite.py, #290)
+    runs this session as one element of a suite; it is recorded
+    in the report and supplied to the manifest writing, and is
+    None for a standalone session.
     """
+    suite = _normalize_suite(suite)
     log = log or (lambda line: print(line, file=sys.stderr))
     report = {"tool": "tools.sim_eval.run_session",
               "started_at": now_iso(), "result": None,
               "failure_class": None, "phases": [], "cleanup": None}
+    if suite is not None:
+        report["suite"] = suite
     try:
         directive = validate_directive(raw_directive, components)
     except DirectiveError as e:
@@ -726,7 +775,8 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
             try:
                 rc = components.run_mapping(
                     directive.run_id, directive.scenario,
-                    _manifest_env(directive, player_result))
+                    _manifest_env(directive, player_result,
+                                  suite=suite))
             except Exception as e:
                 report["phases"].append(_phase_entry(
                     "mapping", "failed", detail=str(e)))

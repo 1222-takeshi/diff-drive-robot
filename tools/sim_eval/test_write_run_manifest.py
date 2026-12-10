@@ -214,6 +214,79 @@ class RetryLineage(unittest.TestCase):
             self.assertEqual(self.RETRY, manifest["retry"])
 
 
+class SuiteMembership(unittest.TestCase):
+    """The manifest suite block (Issue #290, stage-3 design 1)."""
+
+    SUITE = {"id": "i290-suite-20261210", "index": 1}
+
+    def test_no_suite_block_for_a_standalone_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                manifest = build_manifest(run_dir)
+            self.assertNotIn("suite", manifest)
+
+    def test_suite_block_from_explicit_argument(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                manifest = build_manifest(run_dir, suite=self.SUITE)
+            self.assertEqual(self.SUITE, manifest["suite"])
+
+    def test_suite_block_from_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            env = {"DDR_SUITE_ID": "i290-suite-20261210",
+                   "DDR_SUITE_INDEX": "2"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                manifest = build_manifest(run_dir)
+            self.assertEqual({"id": "i290-suite-20261210", "index": 2},
+                             manifest["suite"])
+
+    def test_suite_block_preserved_on_refresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            write_manifest(run_dir, phases=["drive"], suite=self.SUITE)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                manifest = write_manifest(run_dir, phases=["arrival"])
+            self.assertEqual(self.SUITE, manifest["suite"])
+
+    def test_suite_block_with_retry_block(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            retry = {"of_run_id": "i290-suite-20261210-p1",
+                     "root_run_id": "i290-suite-20261210-p1",
+                     "reason": "error", "attempt": 1}
+            with mock.patch.dict(os.environ, {}, clear=True):
+                manifest = build_manifest(run_dir, retry=retry,
+                                          suite=self.SUITE)
+            self.assertEqual(retry, manifest["retry"])
+            self.assertEqual(self.SUITE, manifest["suite"])
+
+    def test_malformed_suite_block_is_dropped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            for bad in ({"id": "i290-suite-20261210"},
+                        {"index": 0},
+                        {"id": "i290-suite-20261210", "index": -1},
+                        {"id": "i290-suite-20261210", "index": "0"},
+                        {"id": "  ", "index": 0}):
+                with mock.patch.dict(os.environ, {}, clear=True):
+                    manifest = build_manifest(run_dir, suite=bad)
+                self.assertNotIn("suite", manifest)
+
+    def test_suite_block_via_main_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            code = main([str(run_dir), "--phase", "drive",
+                         "--suite-id", "i290-suite-20261210",
+                         "--suite-index", "1"])
+            self.assertEqual(0, code)
+            manifest = json.loads(
+                (run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(self.SUITE, manifest["suite"])
+
+
 class DetectTargetCommit(unittest.TestCase):
     def test_non_repository_is_none(self):
         with tempfile.TemporaryDirectory() as directory:
