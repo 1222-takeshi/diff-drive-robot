@@ -38,13 +38,14 @@ record_truth.py format carries no wall-clock column, so
 --rtf-tolerance with such an input is an error rather than being
 silently ignored.
 
-Thresholds: the AC-B-2..4 limits live in the requirements document
-(requirements.md v1.2.1 section 5.2, kept outside this repository),
-so no threshold has a default here and none is invented. Each
-threshold is a CLI parameter (--max-pos-error, --rms-pos-error,
---final-pos-error, and the yaw counterparts); a check line is
-printed only for the thresholds actually given. With no thresholds
-the tool aggregates and reports without a pass/fail verdict.
+Thresholds: no threshold has a default here. Each one is a CLI
+parameter (--max-pos-error, --rms-pos-error, --final-pos-error, and
+the yaw counterparts); a check line is printed only for the
+thresholds actually given. With no thresholds the tool aggregates
+and reports without a pass/fail verdict. The mock odometry criteria
+AC-B-2..4 are not judged through these thresholds: they compare
+stationary endpoints with a tail correction and have their own tool,
+eval_mock_odom.py.
 
 Prints the measurements, writes a JSON summary with --out, and exits
 0 (every given check passed, or aggregation only), 1 (a given check

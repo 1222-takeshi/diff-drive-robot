@@ -31,7 +31,7 @@ S03/S04 の部分対応は、エンコーダオドメトリ評価としての対
 
 ### 判定の物差しの出所
 
-実機側は [Driving Validation Scenarios](driving-scenarios.md) の Acceptance criteria を参照する。sim 側で `eval_odom` に渡す閾値の出所は requirements.md v1.2.1 §5.2 の AC-B-2〜4 で、閾値の確定は Issue #68 で保留中である。S01〜S04 の sim 試行では閾値を渡さず、集計のみを行う。出力は `OVERALL: NOT JUDGED`、結果 JSON の `overall_pass` は `null` となる。
+実機側は [Driving Validation Scenarios](driving-scenarios.md) の Acceptance criteria を参照する。AC-B-2〜4 は requirements v1.3.24 の §1・§3.6 で定める mock 専用の判定基準で、`eval_mock_odom` で判定する（Issue #358）。Unity の S01〜S04 の sim 試行に使う閾値の出所ではない。S01〜S04 の sim 試行では閾値を渡さず、集計のみを行う。出力は `OVERALL: NOT JUDGED`、結果 JSON の `overall_pass` は `null` となる。
 
 ## S10〜S14 の置き場
 
