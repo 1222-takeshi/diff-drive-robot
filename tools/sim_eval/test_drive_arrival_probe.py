@@ -123,7 +123,8 @@ class RunArrivalWiring(unittest.TestCase):
     def test_declaration_keys_the_driver_and_the_recording(self):
         script = (HERE / "run_arrival.sh").read_text(encoding="utf-8")
         self.assertIn("plain|obstacles|house|dynamic|dynamic_probe|"
-                      "dynamic_crossing_probe", script)
+                      "dynamic_crossing_probe|dynamic_clear", script)
+        self.assertNotIn('"$SCENARIO" = "dynamic_clear"', script)
         # plain has no YAML: scored, and no dynamic recording.
         self.assertIn('ARRIVAL_MODE="scored"', script)
         self.assertIn("DYNAMIC_RECORDING=0", script)

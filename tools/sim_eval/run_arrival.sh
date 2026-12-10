@@ -30,8 +30,8 @@ cd /tmp/i145
 
 SCENARIO=${SCENARIO:-plain}
 case "$SCENARIO" in
-  plain|obstacles|house|dynamic|dynamic_probe|dynamic_crossing_probe) ;;
-  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles, house, dynamic, dynamic_probe or dynamic_crossing_probe)"; exit 2 ;;
+  plain|obstacles|house|dynamic|dynamic_probe|dynamic_crossing_probe|dynamic_clear) ;;
+  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles, house, dynamic, dynamic_probe, dynamic_crossing_probe or dynamic_clear)"; exit 2 ;;
 esac
 echo "scenario: $SCENARIO"
 ARRIVAL_MODE="scored"

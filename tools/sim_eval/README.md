@@ -636,7 +636,7 @@ sim-base side's F-4).
 Exit codes: 0 on success, 1 when the current occupancy state
 refuses the operation, 2 on usage or file errors.
 
-## Dynamic scenario verification (Issues #295, #329, #331, #333)
+## Dynamic scenario verification (Issues #295, #329, #331, #333, #361)
 
 - `scenarios/dynamic.yaml` defines the verification scenario for dynamic
   actors and events, and `scenarios/dynamic_probe.yaml` the probe for
@@ -669,9 +669,9 @@ refuses the operation, 2 on usage or file errors.
 - `record_dynamic.py <scenario.yaml> <out_dir>` records actor truth to
   `actor_<name>.csv` and fired events to `events.jsonl` on shutdown.
   `run_mapping.sh` starts this recorder when the scenario YAML declares
-  dynamic features, not by scenario name; the registered scenarios
+  dynamic features, not by scenario name; obstacles and house
   declare none and plain has no YAML, so no dynamic recording
-  is started for them.
+  is started for them, while dynamic_clear's actor is recorded.
   `run_arrival.sh` reads the same declaration (Issue #331): when it
   has dynamic features the recorder also runs for the arrival
   phase, into `$RUN/arrival_dynamic/` with its own copy of
@@ -711,6 +711,51 @@ refuses the operation, 2 on usage or file errors.
   `summarize_dynamic.py <run>/arrival_dynamic --ego-truth
   <run>/arrival_probe_truth.csv`; a named file that is not there
   is an input error, not a missing optional recording.
+
+- `scenarios/dynamic_clear.yaml` is the registered dynamic
+  scenario (Issue #361, candidate A of the plan; the Unity mirror
+  is robots-unity-sim Issue #732): the plain room, no objects,
+  doorways or events, and one 0.20 x 0.20 m actor A1 pingponging
+  at 0.15 m/s between (-0.50, 1.75) and (0.50, 1.75) from the
+  start, with the plain / dynamic mapping square (2 laps) and the
+  registered G1/G2/G3 arrival goals three times, no constraint
+  goal. Its swept rectangle x [-0.60, 0.60], y [1.65, 1.85]
+  clears the mapping square's north edge by 0.45 m and the
+  closest declared arrival segment, G1 -> G2, by 0.498 m; that is
+  declared geometry only, not a guarantee about a driven
+  trajectory or placement error. The criteria are the existing
+  ones, unchanged: `eval_mapping.py --scenario dynamic_clear`
+  judges the four outer walls (the only targets, as there are no
+  objects) at 80% each, and `verify_arrival.py` judges 8 of 9
+  trials within 120 s, 0.15 m / 0.20 rad and no contact.
+  `eval_dynamic_clear.py <run_dir>` adds only the dynamic validity
+  conditions and writes the run record to
+  `<run_dir>/dynamic_clear_result.json`: in each phase's own
+  window (mapping `phases.json` run_start to run_end; arrival the
+  earliest trial timing start to the latest end, a trial without
+  a usable timing being invalid) the actor recording must have
+  samples at most 0.5 s from both window edges, no sample interval
+  over 0.5 s, every sample within 0.02 m of the declared segment,
+  both waypoints approached within 0.05 m, and a path length of
+  0.8 to 1.2 times speed * (last - first); the actor's name,
+  segment and speed are read from the run's `scenario.yaml`.
+  Samples outside a window count for nothing. A missing required
+  file, a failed condition or an arrival `overall.invalid` of 1
+  or more is `invalid` (exit 2, no pass/fail counted); a valid run
+  is `pass` (0) only when both existing judgements pass, else
+  `fail` (1). The record nests the mapping and arrival summaries
+  and carries no top-level `overall_pass`, `targets` or
+  `wall_reproduction`. This run stays outside result_summary and
+  the suite aggregation, whose format, converter and aggregation
+  are unchanged, so its directive selects
+  `phases: [player, deploy, mapping, arrival, cleanup]` --
+  without `mapping_eval`, whose gate would skip the arrival phase
+  on a mapping fail and leave the run without the arrival half of
+  its record, and without `archive`, which would generate a
+  `result_summary.json`. Afterwards `eval_mapping.py` is run on
+  the run's own records with `--scenario dynamic_clear --out
+  <run>/mapping_result.json` (the same offline judgement the
+  phase would have run), and then `eval_dynamic_clear.py`.
 
 - `footprint_observation.py <run_dir> --vehicle-geometry
   sim-default` writes the separate `footprint_observation.json`:

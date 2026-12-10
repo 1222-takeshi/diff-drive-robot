@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tools.sim_eval import scenario_def
+from tools.sim_eval import eval_mapping, scenario_def, verify_arrival
 
 SCENARIOS = Path(__file__).parent / "scenarios"
 
@@ -56,6 +56,7 @@ class ScenarioDefinition(unittest.TestCase):
              {"actors", "door_panels", "events", "hidden_objects"}),
             ("dynamic_crossing_probe",
              {"actors", "events", "hidden_objects"}),
+            ("dynamic_clear", {"actors"}),
             ("obstacles", set()),
             ("house", set()),
         ):
@@ -183,14 +184,74 @@ class ScenarioDefinition(unittest.TestCase):
         self.assertAlmostEqual(crossing[0], 0.80)
         self.assertAlmostEqual(crossing[1], 0.80)
 
+    def test_dynamic_clear_declaration_and_geometry(self):
+        # The registered specification of Issue #361, shared with
+        # the Unity mirror; the room and route are dynamic's, and
+        # there are no objects, doorways, events, arrival probe or
+        # constraint goal.
+        doc = scenario_def.load(SCENARIOS / "dynamic_clear.yaml")
+        dynamic = scenario_def.load(SCENARIOS / "dynamic.yaml")
+        self.assertEqual(set(doc), {"scenario", "room", "actors",
+                                    "mapping_route", "arrival"})
+        self.assertEqual(doc["room"], {"inner_width": 4.0,
+                                       "inner_depth": 4.0,
+                                       "wall_thickness": 0.05,
+                                       "wall_height": 1.0})
+        self.assertEqual(doc["room"], dynamic["room"])
+        self.assertEqual(doc["mapping_route"],
+                         dynamic["mapping_route"])
+        self.assertEqual(doc["actors"], [
+            {"name": "A1", "kind": "box", "size": [0.20, 0.20],
+             "height": 0.40,
+             "waypoints": [[-0.50, 1.75], [0.50, 1.75]],
+             "speed": 0.15, "mode": "pingpong",
+             "start": {"type": "at_start"}}])
+        self.assertEqual(doc["arrival"],
+                         {"goals": ["G1", "G2", "G3"], "repeats": 3})
+
+        # No objects, so the mapping judgement's targets are the
+        # four outer walls alone; the arrival plan is the existing
+        # G1/G2/G3 table three times, 8 of 9, with no constraint.
+        self.assertEqual(eval_mapping.scenario_targets(doc),
+                         eval_mapping.wall_cells())
+        plan = verify_arrival.arrival_plan(doc)
+        self.assertEqual(plan.goals, list(verify_arrival.GOALS) * 3)
+        self.assertEqual(
+            [(g.name, g.x, g.y, g.yaw) for g in plan.goals[:3]],
+            [("G1", 1.2, 1.2, 0.0), ("G2", -1.2, 1.0, math.pi / 2),
+             ("G3", -1.0, -1.2, math.pi)])
+        self.assertEqual((len(plan.goals), plan.min_successes,
+                          plan.constraint_goal), (9, 8, None))
+
+        # Declared geometry only (not a driven-trajectory or
+        # placement guarantee): the swept rectangle clears the
+        # mapping square's north edge by 0.45 m and the closest
+        # declared arrival segment, G1 -> G2, by 0.498 m at the
+        # rectangle's near corner.
+        actor = doc["actors"][0]
+        half = [value / 2 for value in actor["size"]]
+        swept = (min(p[0] for p in actor["waypoints"]) - half[0],
+                 min(p[1] for p in actor["waypoints"]) - half[1],
+                 max(p[0] for p in actor["waypoints"]) + half[0],
+                 max(p[1] for p in actor["waypoints"]) + half[1])
+        self.assertEqual(swept, (-0.60, 1.65, 0.60, 1.85))
+        self.assertAlmostEqual(swept[1] - 1.2, 0.45)
+        g1, g2 = plan.goals[:2]
+        self.assertAlmostEqual(
+            _segment_distance((swept[2], swept[1]),
+                              (g1.x, g1.y), (g2.x, g2.y)),
+            0.498, places=3)
+
     def test_is_dynamic_cli_keys_the_recording_on_the_declaration(self):
-        # run_mapping.sh starts record_dynamic on exit code 0: the
-        # registered scenarios declare no dynamic features (plain
+        # run_mapping.sh starts record_dynamic on exit code 0:
+        # obstacles and house declare no dynamic features (plain
         # has no YAML and never reaches the check), so no dynamic
-        # recording is started for them, as before Issue #329.
+        # recording is started for them, as before Issue #329,
+        # while the registered dynamic_clear actor is recorded.
         for name, code in (("obstacles", 1), ("house", 1),
                            ("dynamic", 0), ("dynamic_probe", 0),
-                           ("dynamic_crossing_probe", 0)):
+                           ("dynamic_crossing_probe", 0),
+                           ("dynamic_clear", 0)):
             with self.subTest(name=name):
                 self.assertEqual(scenario_def.main(
                     ["--is-dynamic", str(SCENARIOS / f"{name}.yaml")]),
@@ -205,6 +266,8 @@ class ScenarioDefinition(unittest.TestCase):
                       script)
         self.assertIn("dynamic_crossing_probe) ROUTE_ARG="
                       '"--route dynamic_crossing_probe"', script)
+        self.assertIn('dynamic_clear) ROUTE_ARG="--route dynamic_clear"',
+                      script)
         self.assertNotIn('"$SCENARIO" = "dynamic"', script)
 
     def test_feature_detection_requires_an_actor_list(self):
@@ -262,16 +325,18 @@ class ScenarioDefinition(unittest.TestCase):
 class ArrivalDeclaration(unittest.TestCase):
     def test_scenario_arrival_modes_and_dynamic_features(self):
         # Issue #331: run_arrival.sh keys both the driver and the
-        # dynamic recording on the declaration. The registered
-        # scenarios stay scored and non-dynamic (plain has no YAML
-        # and never reaches the check), dynamic declares no
-        # arrival at all, and the probes only a probe.
+        # dynamic recording on the declaration. Obstacles and
+        # house stay scored and non-dynamic (plain has no YAML and
+        # never reaches the check), dynamic_clear is scored and
+        # dynamic, dynamic declares no arrival at all, and the
+        # probes only a probe.
         for name, mode, dynamic in (
                 ("obstacles", "scored", False),
                 ("house", "scored", False),
                 ("dynamic", "none", True),
                 ("dynamic_probe", "probe", True),
-                ("dynamic_crossing_probe", "probe", True)):
+                ("dynamic_crossing_probe", "probe", True),
+                ("dynamic_clear", "scored", True)):
             with self.subTest(name=name):
                 doc = scenario_def.load(SCENARIOS / f"{name}.yaml")
                 self.assertEqual(scenario_def.validate(doc), [])
@@ -282,7 +347,8 @@ class ArrivalDeclaration(unittest.TestCase):
         for name, mode in (("obstacles", "scored"), ("house", "scored"),
                            ("dynamic", "none"),
                            ("dynamic_probe", "probe"),
-                           ("dynamic_crossing_probe", "probe")):
+                           ("dynamic_crossing_probe", "probe"),
+                           ("dynamic_clear", "scored")):
             with self.subTest(name=name):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
