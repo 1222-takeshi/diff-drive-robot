@@ -11,17 +11,21 @@
 #
 # SCENARIO selects the environment the (separately built) player
 # shows: plain (default), obstacles, house, dynamic,
-# dynamic_probe or dynamic_crossing_probe. The registered
-# scenarios are in docs/sim-cam-extra-scenarios.md (Issue #182).
-# Dynamic verifies actor and event recording (Issue #295),
-# dynamic_probe probes the dynamic features no run has exercised
-# yet (Issue #329) and dynamic_crossing_probe starts its
-# actor hidden for the arrival phase (Issue #333); none of them has
-# registered criteria. The dynamic recording starts
-# when the scenario YAML declares dynamic features
-# (scenario_def.py dynamic_features), not by scenario name: the
-# registered scenarios declare none and plain has no YAML, so
-# no dynamic recording is started for them.
+# dynamic_probe, dynamic_crossing_probe or dynamic_clear. The
+# registered scenarios are in docs/sim-cam-extra-scenarios.md
+# (Issue #182) and, for dynamic_clear -- a moving actor that does
+# not block the declared paths, judged with the existing mapping
+# and arrival criteria plus eval_dynamic_clear.py's validity
+# conditions -- Issue #361. Dynamic verifies actor and event
+# recording (Issue #295), dynamic_probe probes the dynamic
+# features no run has exercised yet (Issue #329) and
+# dynamic_crossing_probe starts its actor hidden for the arrival
+# phase (Issue #333); none of those three has registered
+# criteria. The dynamic recording starts when the scenario YAML
+# declares dynamic features (scenario_def.py dynamic_features),
+# not by scenario name: obstacles and house declare none and
+# plain has no YAML, so no dynamic recording is started for them,
+# while dynamic_clear's actor is recorded like the probes'.
 # SCENARIO also picks the drive_mapping route (house drives its registered
 # 14-point lap; obstacles drives its registered route -- the
 # square circuit plus a reverse lap, as amended on 2026-11-29)
@@ -50,7 +54,8 @@ case "$SCENARIO" in
   dynamic) ROUTE_ARG="--route dynamic" ;;
   dynamic_probe) ROUTE_ARG="--route dynamic_probe" ;;
   dynamic_crossing_probe) ROUTE_ARG="--route dynamic_crossing_probe" ;;
-  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles, house, dynamic, dynamic_probe or dynamic_crossing_probe)"; exit 2 ;;
+  dynamic_clear) ROUTE_ARG="--route dynamic_clear" ;;
+  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles, house, dynamic, dynamic_probe, dynamic_crossing_probe or dynamic_clear)"; exit 2 ;;
 esac
 echo "scenario: $SCENARIO"
 echo "$SCENARIO" > $RUN/scenario.txt

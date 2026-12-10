@@ -298,7 +298,8 @@ class PlayerInfo(unittest.TestCase):
 class Scenarios(unittest.TestCase):
     def test_probe_scenarios_are_buildable(self):
         self.assertEqual(("plain", "obstacles", "house", "dynamic",
-                          "dynamic_probe", "dynamic_crossing_probe"),
+                          "dynamic_probe", "dynamic_crossing_probe",
+                          "dynamic_clear"),
                          pc.SCENARIOS)
 
 

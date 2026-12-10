@@ -1,0 +1,65 @@
+# Registered scenario for mapping and arrival with a moving actor
+# that does not block the declared paths (Issue #361, candidate A
+# of docs/psim-lsim-dynamic-scenarios-plan.md). Unlike the dynamic
+# probes this scenario has registered criteria: eval_mapping.py
+# --scenario judges the four outer walls (there are no objects, so
+# they are the only targets) at the existing 80% line, and
+# verify_arrival.py judges the arrival block below with its
+# existing criteria; eval_dynamic_clear.py then checks that the
+# actor really made its declared motion in both phases and records
+# the run verdict in dynamic_clear_result.json. This run stays
+# outside result_summary and the suite aggregation: the summary
+# format, its converter and the aggregation are unchanged, and no
+# result_summary.json is generated for it (see the README).
+# Coordinates are in the map frame (m / rad). The Unity mirror is
+# robots-unity-sim DiffDriveScenario.cs (robots-unity-sim
+# Issue #732). Update both together for the room and the actor;
+# the mapping route and the arrival goals below are driven from
+# this side only, like the other registered scenarios' routes and
+# arrival goals.
+#
+# Declared geometry only: the actor's swept rectangle is
+# x [-0.60, 0.60], y [1.65, 1.85], which is 0.45 m from the
+# mapping square's north edge and 0.498 m from the closest
+# declared arrival segment, G1 -> G2, so it blocks neither
+# declared path. That is a property of the declared positions,
+# not a guarantee about a driven trajectory or about placement
+# error in either implementation.
+scenario: dynamic_clear
+
+room:
+  inner_width: 4.0
+  inner_depth: 4.0
+  wall_thickness: 0.05
+  wall_height: 1.0
+
+actors:
+  - name: A1
+    kind: box
+    size: [0.20, 0.20]
+    height: 0.40
+    waypoints:
+      - [-0.50, 1.75]
+      - [0.50, 1.75]
+    speed: 0.15
+    mode: pingpong
+    start: {type: at_start}
+
+# The plain / dynamic mapping route: the +-1.2 m square, 2 laps.
+mapping_route:
+  lap_waypoints:
+    - [1.2, 0.0]
+    - [1.2, 1.2]
+    - [-1.2, 1.2]
+    - [-1.2, -1.2]
+    - [1.2, -1.2]
+    - [1.2, 0.0]
+    - [0.0, 0.0]
+  laps: 2
+
+arrival:
+  # The registered G1 / G2 / G3 goals of verify_arrival.py, named
+  # as obstacles.yaml names them, so their coordinates and yaws
+  # are that table's; no constraint-check goal.
+  goals: [G1, G2, G3]
+  repeats: 3

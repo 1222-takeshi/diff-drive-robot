@@ -18,8 +18,9 @@
 # is refused (Issue #331). When the declaration has dynamic
 # features, record_dynamic also runs for the arrival phase, into
 # $RUN/arrival_dynamic/ so the mapping phase's recording in $RUN
-# is not overwritten; the registered scenarios declare none and
-# plain has no YAML, so no dynamic recording is started for them.
+# is not overwritten; obstacles and house declare none and plain
+# has no YAML, so no dynamic recording is started for them, while
+# dynamic_clear's actor is recorded like the probes'.
 export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
@@ -30,8 +31,8 @@ cd /tmp/i145
 
 SCENARIO=${SCENARIO:-plain}
 case "$SCENARIO" in
-  plain|obstacles|house|dynamic|dynamic_probe|dynamic_crossing_probe) ;;
-  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles, house, dynamic, dynamic_probe or dynamic_crossing_probe)"; exit 2 ;;
+  plain|obstacles|house|dynamic|dynamic_probe|dynamic_crossing_probe|dynamic_clear) ;;
+  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles, house, dynamic, dynamic_probe, dynamic_crossing_probe or dynamic_clear)"; exit 2 ;;
 esac
 echo "scenario: $SCENARIO"
 ARRIVAL_MODE="scored"
