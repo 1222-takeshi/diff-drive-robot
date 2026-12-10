@@ -1,7 +1,10 @@
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.sim_eval import aggregate_suite as agg
 
@@ -234,7 +237,7 @@ class LoadingTest(unittest.TestCase):
             archive = Path(tmp)
             for run_id, status in (("el-1", "pass"),
                                    ("el-1-retry1", "fail"),
-                                   ("el-2", "fail")):
+                                   ("a.b_c-1", "fail")):
                 run_dir = archive / run_id
                 run_dir.mkdir()
                 write_json(run_dir / "result_summary.json",
@@ -245,15 +248,17 @@ class LoadingTest(unittest.TestCase):
                       "elements": [
                           {"index": 0, "run_id": "el-1",
                            "final_run_id": "el-1-retry1"},
-                          {"index": 1, "run_id": "el-2",
-                           "final_run_id": "el-2"},
-                          {"index": 2, "status": "not_run"}]}
+                          {"index": 1, "run_id": "a.b_c-1",
+                           "final_run_id": "a.b_c-1"},
+                          {"index": 2, "status": "not_run"},
+                          {"index": 3, "final_run_id": None},
+                          {"index": 4, "final_run_id": ""}]}
             report_path = archive / "suite-report.json"
             write_json(report_path, report)
             entries = agg.collect_entries(
                 [], [str(report_path)], archive)
             run_ids = {e["run"]["run_id"] for e in entries}
-            self.assertEqual(run_ids, {"el-1-retry1", "el-2"})
+            self.assertEqual(run_ids, {"el-1-retry1", "a.b_c-1"})
 
             expected = agg.build_tables(entries, generated_at="t")
             session = {"result": "completed",
@@ -286,6 +291,72 @@ class LoadingTest(unittest.TestCase):
             after = agg.collect_entries([], [str(report_path)], archive)
             self.assertEqual(expected, agg.build_tables(before, generated_at="t"))
             self.assertEqual(expected, agg.build_tables(after, generated_at="t"))
+
+    def test_suite_report_rejects_invalid_final_run_ids(self):
+        invalid_ids = ("abc\n", "../escape", "a/b", "/tmp/abc", "a..b",
+                       "-abc", ".abc", 7, ["abc"], {"x": 1}, 0, False, [])
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp)
+            report_path = archive / "suite-report.json"
+            for run_id in invalid_ids:
+                with self.subTest(run_id=run_id):
+                    write_json(report_path, {
+                        "elements": [{"final_run_id": run_id}]})
+                    with self.assertRaisesRegex(
+                            agg.AggregateError, "invalid run identifier"):
+                        agg.entries_from_suite_report(report_path, archive)
+
+    def test_invalid_final_run_id_aborts_aggregation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp)
+            run_dir = archive / "run-1"
+            run_dir.mkdir()
+            write_json(run_dir / "result_summary.json", make_summary([
+                make_entry("run-1", "mapping", "pass", path=str(run_dir))]))
+            report_path = archive / "suite-report.json"
+            write_json(report_path, {"elements": [
+                {"final_run_id": "run-1"}, {"final_run_id": False}]})
+            with self.assertRaisesRegex(
+                    agg.AggregateError, "invalid run identifier"):
+                agg.collect_entries([], [str(report_path)], archive)
+
+    def test_suite_report_rejects_escape_before_reading_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "archive"
+            archive.mkdir()
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            write_json(outside / "result_summary.json", make_summary([
+                make_entry("outside", "mapping", "pass", path=str(outside))]))
+            report_path = archive / "suite-report.json"
+            write_json(report_path, {
+                "elements": [{"final_run_id": "../outside"}]})
+            with patch.object(agg, "summary_for_run_dir",
+                              wraps=agg.summary_for_run_dir) as load_run:
+                with self.assertRaisesRegex(
+                        agg.AggregateError, "invalid run identifier"):
+                    agg.entries_from_suite_report(report_path, archive)
+                load_run.assert_not_called()
+
+    def test_suite_report_rejects_absent_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp)
+            report_path = archive / "suite-report.json"
+            write_json(report_path, {
+                "elements": [{"final_run_id": "missing-run"}]})
+            with self.assertRaisesRegex(
+                    agg.AggregateError, "run missing-run .* not under"):
+                agg.entries_from_suite_report(report_path, archive)
+
+    def test_main_returns_two_for_invalid_final_run_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "suite-report.json"
+            write_json(report_path, {"elements": [{"final_run_id": 7}]})
+            with redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(agg.main([
+                    "--suite-report", str(report_path),
+                    "--archive-root", tmp]), 2)
+            self.assertIn("invalid run identifier", stderr.getvalue())
 
     def test_duplicate_run_is_aggregated_once(self):
         with tempfile.TemporaryDirectory() as tmp:
