@@ -515,6 +515,14 @@ player, and waits for the connection to settle: a fixed wait
 checked once a second. `stop` terminates the launched player (pid
 file next to the build record).
 
+Successful build records also include overall `timing` and ordered
+`steps` for `BuildScene` and `BuildMacPlayer`. Each step records
+`name`, `status`, `exit_code`, and `timing`. The timing object
+contains `clock: "wall"`, timezone-aware ISO 8601 `started_at` and
+`finished_at` timestamps, and monotonic elapsed `duration_sec`.
+Build timestamps remain UTC, as `built_at` was before. Older build
+records remain valid.
+
 ```
 python3 -m tools.sim_eval.player_control [--repo ~/workspace/robots-unity-sim] build --scenario plain [--force]
 python3 -m tools.sim_eval.player_control [--repo ~/workspace/robots-unity-sim] launch --scenario plain [--settle-sec 20]
@@ -760,6 +768,23 @@ runner launched, releasing the occupancy) always runs once the
 occupancy is acquired, and a cleanup failure is reported
 separately from the run's outcome. The session report is printed
 as JSON (and optionally written with `--report`).
+
+Each phase entry uses the same wall-clock `timing` object, including
+failed phases. Skipped and unconnected phases have null timestamps and
+duration. `cleanup.timing` covers container cleanup and player stop
+and ends before archive and occupancy release. The player phase's
+`build` contains the current build's `timing` and attempted
+`steps`, including any failed step. It retains build timings if launch
+or settle fails. A skipped build has null timing values and an empty
+step list. These fields are additive to the session report and leave
+the version 1 result summary contract intact. Session phase and
+cleanup timestamps use the host local timezone and whole-second
+precision, matching the report-level timestamps; `duration_sec`
+keeps the monotonic elapsed value.
+
+This recording is available for future runs. No new full-suite
+measurement was taken, so the historical estimates remain near the
+lower end of the expected range until more runs are recorded.
 
 Exit codes: 0 the selected phases completed; 1 refused (the
 container is occupied); 2 the directive is invalid; 3

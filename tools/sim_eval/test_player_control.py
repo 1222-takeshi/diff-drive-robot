@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from tools.sim_eval import player_control as pc
 
@@ -92,7 +93,8 @@ class BuildPlayer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             repo = make_repo(directory)
             runner = FakeRunner(repo)
-            record, built = self.build(repo, runner)
+            with patch("time.monotonic", side_effect=[0, 1, 3, 4, 7, 8]):
+                record, built = self.build(repo, runner)
             self.assertTrue(built)
             self.assertEqual(
                 ["Robots.DiffDrive.Editor.DiffDriveProjectSetup.BuildScene",
@@ -104,6 +106,15 @@ class BuildPlayer(unittest.TestCase):
             self.assertEqual("obstacles", record["scenario"])
             self.assertEqual("6000.0.85f1", record["unity_version"])
             self.assertEqual(NOW.isoformat(), record["built_at"])
+            self.assertEqual(str(pc.app_path(repo)), record["app"])
+            expected_timing = {"clock": "wall", "started_at": NOW.isoformat(),
+                               "finished_at": NOW.isoformat(), "duration_sec": 8}
+            self.assertEqual(expected_timing, record["timing"])
+            self.assertEqual([
+                {"name": name, "status": "ok", "exit_code": 0,
+                 "timing": dict(expected_timing, duration_sec=duration)}
+                for name, duration in [("BuildScene", 2), ("BuildMacPlayer", 3)]
+            ], record["steps"])
             saved = json.loads(pc.build_record_path(repo).read_text())
             self.assertEqual(record, saved)
 
@@ -129,19 +140,59 @@ class BuildPlayer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             repo = make_repo(directory)
             runner = FakeRunner(repo, fail_on="BuildScene")
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(RuntimeError) as failure:
                 self.build(repo, runner)
+            build = failure.exception.build
+            self.assertEqual(["BuildScene"],
+                             [step["name"] for step in build["steps"]])
+            step = build["steps"][0]
+            self.assertEqual(("failed", 1), (step["status"], step["exit_code"]))
+            self.assertGreaterEqual(step["timing"]["duration_sec"], 0)
+            self.assertGreaterEqual(build["timing"]["duration_sec"],
+                                    step["timing"]["duration_sec"])
             self.assertEqual(
                 ["Robots.DiffDrive.Editor.DiffDriveProjectSetup.BuildScene"],
                 runner.unity_methods())
             self.assertIsNone(pc.load_build_record(repo))
 
+    def test_player_failure_keeps_both_attempted_steps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = make_repo(directory)
+            runner = FakeRunner(repo, fail_on="BuildMacPlayer")
+            with self.assertRaises(RuntimeError) as failure:
+                self.build(repo, runner)
+            self.assertEqual(
+                [("BuildScene", "ok", 0), ("BuildMacPlayer", "failed", 1)],
+                [(s["name"], s["status"], s["exit_code"])
+                 for s in failure.exception.build["steps"]])
+
+    def test_old_build_record_without_timing_still_skips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = make_repo(directory)
+            make_app(repo)
+            old = {"commit": COMMIT, "scenario": "obstacles",
+                   "unity_version": "6000.0.85f1",
+                   "built_at": NOW.isoformat(),
+                   "app": str(pc.app_path(repo))}
+            pc.write_build_record(repo, old)
+            record, built = self.build(repo, FakeRunner(repo))
+            self.assertFalse(built)
+            self.assertEqual(old, record)
+            self.assertEqual(
+                {"commit": COMMIT, "scenario": "obstacles",
+                 "unity_version": "6000.0.85f1",
+                 "built_at": NOW.isoformat()},
+                pc.player_info(repo))
+
     def test_missing_app_after_build_is_an_error(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = make_repo(directory)
             runner = FakeRunner(repo, create_app=False)
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(RuntimeError) as failure:
                 self.build(repo, runner)
+            self.assertEqual(["BuildScene", "BuildMacPlayer"],
+                             [s["name"]
+                              for s in failure.exception.build["steps"]])
 
 
 class FakeProcess:

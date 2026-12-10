@@ -131,7 +131,7 @@ from pathlib import Path
 
 from tools.sim_eval import (archive_run, deploy_target,
                             player_control, scenario_def,
-                            sim_occupancy, sweep_params)
+                            sim_occupancy, sweep_params, wall_clock)
 
 FORMAT_VERSION = 2
 KNOWN_FORMAT_VERSIONS = (1, 2)
@@ -533,20 +533,32 @@ class RealComponents:
         try:
             record, built = player_control.build_player(
                 self.player_repo, scenario)
-        except RuntimeError as e:
-            raise InfraError(f"player build failed: {e}")
-        player_control.stop_player(self.player_repo)
+        except (RuntimeError, ValueError, OSError) as e:
+            error = InfraError(f"player build failed: {e}")
+            error.build = getattr(e, "build", None) or {
+                "timing": wall_clock.finish(), "steps": []}
+            raise error
+        current_build = {
+            "timing": record.get("timing") if built else wall_clock.finish(),
+            "steps": record.get("steps", []) if built else [],
+        }
         try:
-            pid = player_control.launch_player(
-                self.player_repo, profile=profile)
-        except RuntimeError as e:
-            raise InfraError(f"player launch failed: {e}")
-        if not player_control.wait_settled(
-                pid, settle_sec=self.settle_sec):
-            raise InfraError(
-                f"player (pid {pid}) exited during the settle wait")
-        return {"build_record": record, "built": built, "pid": pid,
-                "info": player_control.player_info(self.player_repo)}
+            player_control.stop_player(self.player_repo)
+            try:
+                pid = player_control.launch_player(
+                    self.player_repo, profile=profile)
+            except (RuntimeError, OSError) as e:
+                raise InfraError(f"player launch failed: {e}")
+            if not player_control.wait_settled(
+                    pid, settle_sec=self.settle_sec):
+                raise InfraError(
+                    f"player (pid {pid}) exited during the settle wait")
+            return {"build_record": record, "built": built, "pid": pid,
+                    "info": player_control.player_info(self.player_repo),
+                    "build": current_build}
+        except Exception as e:
+            e.build = current_build
+            raise
 
     def player_stop(self):
         return player_control.stop_player(self.player_repo)
@@ -776,9 +788,10 @@ class RealComponents:
 # --- Session sequencing -----------------------------------------------
 
 
-def _phase_entry(phase, status, exit_code=None, detail=None):
-    return {"phase": phase, "status": status,
-            "exit_code": exit_code, "detail": detail}
+def _phase_entry(phase, status, exit_code=None, detail=None, *,
+                 started=None):
+    return {"phase": phase, "status": status, "exit_code": exit_code,
+            "detail": detail, "timing": wall_clock.finish(started)}
 
 
 def _normalize_suite(suite):
@@ -985,34 +998,42 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
     supply_env = {}
     try:
         if "player" in phases:
+            started = wall_clock.start()
             try:
                 player_result = components.player_launch(
                     directive.scenario,
                     profile=directive.player_profile)
                 player_started = True
-                report["phases"].append(_phase_entry(
-                    "player", "ok",
+                entry = _phase_entry(
+                    "player", "ok", started=started,
                     detail={"built": player_result.get("built"),
-                            "pid": player_result.get("pid")}))
+                            "pid": player_result.get("pid")})
+                entry["build"] = player_result.get("build") or {
+                    "timing": wall_clock.finish(), "steps": []}
             except Exception as e:
-                report["phases"].append(_phase_entry(
-                    "player", "failed", detail=str(e)))
+                entry = _phase_entry(
+                    "player", "failed", detail=str(e), started=started)
+                entry["build"] = getattr(e, "build", None) or {
+                    "timing": wall_clock.finish(), "steps": []}
                 report["result"] = "infra_failure"
                 report["failure_class"] = "infrastructure"
                 exit_code = EXIT_INFRA
                 sequence_ok = False
+            report["phases"].append(entry)
         if sequence_ok and "deploy" in phases:
+            started = wall_clock.start()
             try:
                 record = components.deploy(directive.target_commit)
                 report["phases"].append(_phase_entry(
-                    "deploy", "ok",
+                    "deploy", "ok", started=started,
                     detail={"deployed_commit":
                             record.get("target_commit"),
                             "deployed_at": record.get("deployed_at"),
                             "steps": record.get("steps")}))
             except Exception as e:
                 report["phases"].append(_phase_entry(
-                    "deploy", "failed", detail=str(e)))
+                    "deploy", "failed", detail=str(e),
+                    started=started))
                 report["result"] = "infra_failure"
                 report["failure_class"] = "infrastructure"
                 exit_code = EXIT_INFRA
@@ -1025,6 +1046,7 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
             # run phase reads them. A failure here is an
             # infrastructure failure -- running on with the
             # defaults would silently change what is measured.
+            started = wall_clock.start()
             try:
                 supplied = components.supply_files(
                     directive.run_id,
@@ -1032,7 +1054,8 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
                     params=directive.params)
             except Exception as e:
                 report["phases"].append(_phase_entry(
-                    "supply", "failed", detail=str(e)))
+                    "supply", "failed", detail=str(e),
+                    started=started))
                 report["result"] = "infra_failure"
                 report["failure_class"] = "infrastructure"
                 exit_code = EXIT_INFRA
@@ -1040,10 +1063,11 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
             else:
                 supply_env = _supply_env(supplied)
                 report["phases"].append(_phase_entry(
-                    "supply", "ok", detail=supplied))
+                    "supply", "ok", detail=supplied, started=started))
                 report["supply"].update(
                     {"container": supplied})
         if sequence_ok and "mapping" in phases:
+            started = wall_clock.start()
             try:
                 env = _manifest_env(directive, player_result,
                                     suite=suite, sweep=sweep)
@@ -1052,12 +1076,13 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
                     directive.run_id, directive.scenario, env)
             except Exception as e:
                 report["phases"].append(_phase_entry(
-                    "mapping", "failed", detail=str(e)))
+                    "mapping", "failed", detail=str(e),
+                    started=started))
                 rc = None
             else:
                 report["phases"].append(_phase_entry(
                     "mapping", "ok" if rc == 0 else "failed",
-                    exit_code=rc))
+                    exit_code=rc, started=started))
             if rc != 0:
                 # The stack the arrival phase attaches to is not
                 # there; the sequence stops. The mapping outcome
@@ -1072,16 +1097,18 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
                     detail="no hook connected (Issue #265); the "
                            "mapping verdict is not gating arrival"))
             else:
+                started = wall_clock.start()
                 try:
                     verdict = mapping_eval_hook(directive.run_id)
                 except Exception as e:
                     # A gate that cannot answer does not open.
                     report["phases"].append(_phase_entry(
-                        "mapping_eval", "failed", detail=str(e)))
+                        "mapping_eval", "failed", detail=str(e),
+                        started=started))
                     verdict = False
                 else:
                     report["phases"].append(_phase_entry(
-                        "mapping_eval", "ok",
+                        "mapping_eval", "ok", started=started,
                         detail={"verdict": "pass" if verdict
                                 else "fail"}))
                 if not verdict:
@@ -1092,16 +1119,18 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
                             detail="mapping_eval gate: mapping did "
                                    "not pass"))
         if sequence_ok and "arrival" in phases:
+            started = wall_clock.start()
             try:
                 rc = components.run_arrival(directive.run_id,
                                             directive.scenario,
                                             supply_env)
                 report["phases"].append(_phase_entry(
                     "arrival", "ok" if rc == 0 else "failed",
-                    exit_code=rc))
+                    exit_code=rc, started=started))
             except Exception as e:
                 report["phases"].append(_phase_entry(
-                    "arrival", "failed", detail=str(e)))
+                    "arrival", "failed", detail=str(e),
+                    started=started))
         if report["result"] is None:
             report["result"] = "completed"
     finally:
@@ -1110,6 +1139,7 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
         # find a clean process table whatever happened above.
         cleanup = {"container": None, "player_stopped": None}
         if acquired:
+            started = wall_clock.start()
             try:
                 cleanup["container"] = components.cleanup_container()
             except Exception as e:
@@ -1121,6 +1151,7 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
                 except Exception as e:
                     cleanup["player_stopped"] = False
                     cleanup["player_error"] = str(e)
+            cleanup["timing"] = wall_clock.finish(started)
             if "archive" in phases:
                 if archive_hook is None:
                     report["phases"].append(_phase_entry(
@@ -1129,14 +1160,17 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
                                "records stay in the container's "
                                f"/tmp/{directive.run_id}"))
                 else:
+                    started = wall_clock.start()
                     try:
                         detail = archive_hook(directive.run_id)
                     except Exception as e:
                         report["phases"].append(_phase_entry(
-                            "archive", "failed", detail=str(e)))
+                            "archive", "failed", detail=str(e),
+                            started=started))
                     else:
                         report["phases"].append(_phase_entry(
-                            "archive", "ok", detail=detail))
+                            "archive", "ok", detail=detail,
+                            started=started))
             report["cleanup"] = cleanup
             container_cleanup = cleanup.get("container") or {}
             if container_cleanup.get("ok") is False:
