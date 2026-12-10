@@ -897,6 +897,79 @@ python3 -m tools.sim_eval.archive_run <run_id> \
     [--container-run-dir /tmp/<run_id>]
 ```
 
+## record_bag.py — rosbag2 (MCAP) recording of a sim run (Issue #296)
+
+Stage-3 design 6 (the LSim sim-side advance): alongside the CSV
+recording, a sim run can be recorded into a rosbag2 bag. The
+recording follows the recording spec (robots-unity-sim
+`docs/sim2real/recording_spec.md`): the section 4.1 common topics
+and the section 4.3 two-wheel topics, stored as MCAP, plus
+`/sim/truth` (the sim ground truth of record) and `/rtabmap/info`
+(the mapping evaluation's input, so the bag can regenerate the
+evaluation inputs). The recording side keeps the spec v1
+agreement — `/clock` is recorded; only the replay side does not
+republish it. The CSV files stay the evaluation inputs of record;
+the bag is the same run in the form the spec assumes, for
+conversion (below) and for future stack re-runs.
+
+The recording is opt-in and covers the mapping phase (the CSV
+recorders' span). For a runner session, set `DDR_RECORD_BAG=1`
+in the runner's environment — `run_session.py` passes it through
+to `run_mapping.sh` as `RECORD_BAG=1`, and the directive format
+is unchanged:
+
+```
+DDR_RECORD_BAG=1 python3 -m tools.sim_eval.run_session <directive.yaml>
+```
+
+For a manual `run_mapping.sh` run, set `RECORD_BAG=1` in the
+container instead. Either way the bag lands in `$RUN/bag`
+(the MCAP file plus `metadata.yaml`), is archived with the rest
+of the run's records, and the run's flow — recording, judgement,
+summary — is exactly the CSV one. On its own, in a ROS 2
+environment:
+
+```
+python3 -m tools.sim_eval.record_bag <output-dir>
+# stop with Ctrl-C; the bag is finalized on shutdown
+```
+
+`record_bag.py` is a thin wrapper around `ros2 bag record`: the
+command construction is ROS-free and unit-tested; only running
+it needs the `ros2` CLI.
+
+## bag_to_eval_input.py — a recorded bag back into evaluation inputs (Issue #296)
+
+The other half of #296: the conversion that lets a bag-recorded
+run enter the same evaluation flow as a live-recorded one. It
+reads the MCAP bag and regenerates the recorder outputs —
+`odom.csv`, `truth.csv`, `info.csv` + `info_stats.json`,
+`tf_samples.json`, `map_pose.csv` — by feeding the bag's
+messages through the same recorder classes that produce them
+live, so the formats are identical by construction. Files that
+are not recordings (`phases.json`, the synthetic grid snapshot)
+stay the run's own.
+
+```
+# in the ROS 2 container, against a copy of the run's records
+python3 -m tools.sim_eval.bag_to_eval_input <run-dir>/bag <derived-dir>
+# then judge the derived inputs exactly like a live recording
+python3 -m tools.sim_eval.eval_mapping \
+    --truth <derived-dir>/truth.csv --odom <derived-dir>/odom.csv \
+    --map-pose <derived-dir>/map_pose.csv --info <derived-dir>/info \
+    --grid <run-dir>/synthetic_grid.pgm --phases <run-dir>/phases.json \
+    --out <derived-dir>/mapping_result.json
+```
+
+`map_pose.csv` is the one regenerated file that is not a plain
+transcription: live, `record_map_pose.py` samples the TF buffer
+at 10 Hz on the simulation clock, so the converter tracks the
+latest `/tf` and `/tf_static` transforms and samples on the
+recorded `/clock` at the same interval, composing
+`map -> base_link` through `map -> odom` and `odom -> base_link`
+when no direct transform is published. The conversion core is
+ROS-free and unit-tested; only the bag reader needs rosbag2_py
+(the ROS 2 container).
 ## reconstruct_grid.py — the synthetic grid, rebuilt offline (Issue #297)
 
 Rebuilds a run's synthetic grid offline from the run's own records
@@ -980,7 +1053,8 @@ On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
 from #68 is implemented as aggregation plus parameterised
 judgement: the AC-B-2..4 limits themselves live in the requirements
 document outside this repository, so they are passed as CLI
-thresholds and no verdict is printed without them. Reading a bag is
-also out of scope: record the samples with `record_tf.py` first,
-then judge them here. The mapping verification set above (Issue #145) and its
+thresholds and no verdict is printed without them. The judges read the
+recording files, not bags: record the samples with
+`record_tf.py` first — or convert a recorded bag with
+`bag_to_eval_input.py` (Issue #296) — then judge them here. The mapping verification set above (Issue #145) and its
 arrival counterpart (Issue #146) are implemented.

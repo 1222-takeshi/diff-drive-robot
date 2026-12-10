@@ -1,5 +1,7 @@
+import os
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 from pathlib import Path
 
 from tools.sim_eval import run_session as rs
@@ -541,9 +543,11 @@ class FakeDockerComponents(rs.RealComponents):
         self.eval_rc = eval_rc
         self.result_body = result_body
         self.commands = []
+        self.envs = []
 
     def _docker_exec(self, argv, env=None):
         self.commands.append(list(argv))
+        self.envs.append(dict(env or {}))
         joined = " ".join(argv)
         if "&& python3 -m tools.sim_eval.eval_mapping" in joined:
             return self.eval_rc, "", "eval error text"
@@ -629,3 +633,23 @@ class RealMappingEval(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+class RealMappingBagRecording(unittest.TestCase):
+    """DDR_RECORD_BAG passthrough to run_mapping.sh (Issue #296)."""
+
+    RUN_ID = "i296-run-20261210"
+
+    def test_record_bag_passed_through_when_requested(self):
+        components = FakeDockerComponents()
+        with mock.patch.dict(os.environ, {"DDR_RECORD_BAG": "1"}):
+            components.run_mapping(self.RUN_ID, "plain", {})
+        commands = components.commands_matching("run_mapping.sh")
+        self.assertEqual(1, len(commands))
+        self.assertEqual("1", components.envs[-1].get("RECORD_BAG"))
+
+    def test_record_bag_absent_by_default(self):
+        components = FakeDockerComponents()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            components.run_mapping(self.RUN_ID, "plain", {})
+        commands = components.commands_matching("run_mapping.sh")
+        self.assertEqual(1, len(commands))
+        self.assertNotIn("RECORD_BAG", components.envs[-1])
