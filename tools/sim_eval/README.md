@@ -622,31 +622,61 @@ sim-base side's F-4).
 Exit codes: 0 on success, 1 when the current occupancy state
 refuses the operation, 2 on usage or file errors.
 
-## Dynamic scenario verification (Issues #295, #329)
+## Dynamic scenario verification (Issues #295, #329, #331)
 
 - `scenarios/dynamic.yaml` defines the verification scenario for dynamic
   actors and events, and `scenarios/dynamic_probe.yaml` the probe for
   the features no run has exercised yet (a triggered once actor, a
   hidden loop actor, a door panel, a repeating time event;
   `docs/psim-lsim-dynamic-scenarios-plan.md` section 2). Neither has
-  registered evaluation criteria. Keep both in sync with
-  `DiffDriveScenario.cs` in robots-unity-sim. For a verification
-  directive, select `phases: [player, deploy, mapping, cleanup, archive]`.
+  registered evaluation criteria. Keep the room and the dynamic
+  definitions in sync with `DiffDriveScenario.cs` in
+  robots-unity-sim; the mapping routes and the arrival probe are
+  driven from this side only. `dynamic` declares no arrival, so
+  its directive selects
+  `phases: [player, deploy, mapping, cleanup, archive]`;
+  `dynamic_probe` declares unscored `arrival_probe` goals on the
+  mapping square, so `arrival` can be added before `cleanup`
+  (without `mapping_eval`, which has no criteria to gate on).
 - `scenario_def.py` validates scenario YAML and detects dynamic features.
   `run_session.py` uses it to refuse invalid declarations and features
   the player does not support. Its `--is-dynamic` CLI exits 0 when a
-  scenario declares dynamic features and 1 when it declares none.
+  scenario declares dynamic features and 1 when it declares none,
+  and `--arrival-mode` prints `scored` for a registered `arrival`
+  block, `probe` for an unscored `arrival_probe` block and `none`
+  for neither (declaring both is a validation error).
 - `record_dynamic.py <scenario.yaml> <out_dir>` records actor truth to
   `actor_<name>.csv` and fired events to `events.jsonl` on shutdown.
   `run_mapping.sh` starts this recorder when the scenario YAML declares
   dynamic features, not by scenario name; the registered scenarios
   declare none and plain has no YAML, so their runs are unchanged.
+  `run_arrival.sh` reads the same declaration (Issue #331): when it
+  has dynamic features the recorder also runs for the arrival
+  phase, into `$RUN/arrival_dynamic/` with its own copy of
+  `scenario.yaml` and log, so the mapping recording is not
+  overwritten. A registered `arrival` still runs
+  `verify_arrival.py`, an `arrival_probe` runs the observation
+  driver below, and a declaration with neither is refused with
+  exit code 2.
+- `drive_arrival_probe.py <scenario.yaml> <output.json>` sends the
+  declared `arrival_probe.goals` in order to `/go_to_goal/goal`
+  and records the controller states, the sim times and the
+  `/sim/truth` poses (`arrival_probe_result.json` plus
+  `arrival_probe_truth.csv`). Observation only: no contact check,
+  pose tolerance or success line, the controller's own `timeout`
+  stays a recorded state, and the JSON carries no verdict shape,
+  so the result summary converter does not pick it up. An
+  environment that is not ready, a goal that is never accepted or
+  a missing terminal state is recorded and exits 2.
 - `summarize_dynamic.py <run_dir>` writes `dynamic_result.json` from a
   run's recordings: event firing times, per-actor samples, ranges,
   intervals and waypoint approaches, and the saved grid's occupied
   cells near each actor's recorded path, in each doorway rect and in
   each object's footprint. Observation only -- no verdict, and a
-  missing optional recording is named in `missing_files`.
+  missing optional recording is named in `missing_files`, so an
+  `arrival_dynamic/` directory can be summarized on its own (the
+  grid, ego truth and sonar records stay in the run directory and
+  are named as missing there).
 
 ## run_session.py — the batch session runner (Issue #264)
 

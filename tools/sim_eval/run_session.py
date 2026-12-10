@@ -737,13 +737,15 @@ class RealComponents:
         "tools.sim_eval.record",
         "tools.sim_eval.drive_mapping",
         "tools.sim_eval.verify_arrival",
+        "tools.sim_eval.drive_arrival_probe",
         "ros2 launch ddr_bringup sim.launch.py",
         "ros2 launch ddr_navigation",
     )
     CHECK_PATTERN = ("base_driver_node|rtabmap_slam/rtabmap|"
                      "synthetic_grid_node|go_to_goal_node|"
                      "tools.sim_eval.drive_mapping|"
-                     "tools.sim_eval.verify_arrival")
+                     "tools.sim_eval.verify_arrival|"
+                     "tools.sim_eval.drive_arrival_probe")
 
     def cleanup_container(self):
         """Stop what a session leaves behind; verify nothing remains.
