@@ -1,12 +1,12 @@
-"""Observation-only inventory of recorded simulator runs (Issue #352).
+"""Observation-only inventory of simulator and ROS records (Issues #352, #354).
 
 Records facts only: file/directory presence, manifest identity fields,
 phase_results entries, result_summary structural metadata, and separately
 supplied references. No verdict, quality judgement, or criteria are
 emitted, and verdict status, metrics, and embedded criterion values are
-never copied. ``missing_files`` states factual absence only: different
-run types (plain vs dynamic, mapping-only vs mapping+arrival, probe vs
-scored, or pre-manifest runs) legitimately lack different files.
+never copied. Record types come from file and directory signatures.
+``missing_files`` lists factual absences for simulator runs and is null
+for other records.
 ``supplied_reference`` is external input kept apart from in-run data.
 Inventoried runs stay untouched; ``--out`` inside any run is refused.
 
@@ -20,11 +20,12 @@ import argparse
 import json
 import os
 import sys
+from collections import Counter
 from pathlib import Path
 
 NOTE = ("Observation-only inventory of existing run records; no verdict, "
-        "quality judgement, or criteria, and missing_files reflects factual "
-        "absence across differing run types.")
+        "quality judgement, or criteria. missing_files reflects factual "
+        "absence for simulator runs and is null for other records.")
 PRESENCE_DIRS = {"params", "arrival_dynamic"}
 PRESENCE_NAMES = (
     "run_manifest.json", "phase_results.json", "phases.json",
@@ -34,6 +35,25 @@ PRESENCE_NAMES = (
     "footprint_observation.json", "encounter_observation.json",
     "truth.csv", "odom.csv", "rtabmap.db",
 )
+SPECIFIC_SIGNATURES = (
+    ("reevaluation", "reeval_result.json",
+     ("run_manifest.json", "result_summary.json", "mapping_result.json")),
+    ("loop_report", "loop-report.json", ("loop.yaml", "baseline.json", "loop-summary.md")),
+    ("ros_scenario_collection", "deploy_record.json", ("run",)),
+    ("ros_scenario_trial", "scenario_record.json",
+     ("odom_result.json", "odom.csv", "truth.csv", "reset.json")),
+)
+
+
+def _classify_record(path: Path, files: dict[str, bool]):
+    has_run_dir = (path / "run").is_dir()
+    for record_type, marker, related in SPECIFIC_SIGNATURES:
+        if (path / marker).is_file() and (record_type != "ros_scenario_collection" or has_run_dir):
+            present = [name for name in related
+                       if (has_run_dir if name == "run" else (path / name).is_file())]
+            return record_type, sorted([marker, *present])
+    signatures = [name for name in ("phase_results.json", "run_manifest.json") if files[name]]
+    return ("sim_run" if signatures else "unknown"), signatures
 
 
 def _get_str(obj, *keys):
@@ -138,6 +158,8 @@ def inspect_run(run_dir: Path, references: dict[str, str]):
     rp = Path(run_dir).resolve()
     files = {n: (rp / n).is_dir() if n in PRESENCE_DIRS else (rp / n).is_file()
              for n in PRESENCE_NAMES}
+    record_type, signature_files = _classify_record(rp, files)
+    is_sim_run = record_type == "sim_run"
     dyn = rp / "arrival_dynamic"
     manifest, m_err = _read_manifest(rp / "run_manifest.json")
     phases, p_err = _read_phase_results(rp / "phase_results.json", rp)
@@ -146,9 +168,12 @@ def inspect_run(run_dir: Path, references: dict[str, str]):
     supplied = references[rid] if rid and rid in references else references.get(rp.name)
     return {
         "run_dir": rp.name, "supplied_reference": supplied, "files": files,
+        "record_type": record_type, "signature_files": signature_files,
+        "inventory_scope": "sim_run" if is_sim_run else "not_applicable",
         "actor_csv_files": sorted(p.name for p in rp.glob("actor_*.csv") if p.is_file()),
         "arrival_dynamic_files": sorted(p.name for p in dyn.iterdir()) if dyn.is_dir() else None,
-        "missing_files": sorted(n for n, present in files.items() if not present),
+        "missing_files": sorted(n for n, present in files.items() if not present)
+        if is_sim_run else None,
         "manifest": manifest, "manifest_error": m_err,
         "phase_results": phases, "phase_results_error": p_err,
         "result_summary": summary, "result_summary_error": s_err,
@@ -164,6 +189,7 @@ def build_inventory(run_dirs, references: dict[str, str] | None = None):
         runs.append(inspect_run(path, refs))
     counts = {
         "runs": len(runs),
+        "by_record_type": dict(sorted(Counter(r["record_type"] for r in runs).items())),
         **{f"with_{k}": sum(r[k] is not None for r in runs)
            for k in ("manifest", "phase_results", "result_summary", "supplied_reference")},
         "result_summary_entries_total": sum(
@@ -187,7 +213,7 @@ def _validate_out(out: Path, run_dirs) -> Path:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build an observation-only inventory of recorded simulator runs.")
+        description="Build an observation-only inventory of simulator and ROS records.")
     parser.add_argument("run_dirs", nargs="+", metavar="RUN_DIR")
     parser.add_argument("--out", required=True, metavar="PATH")
     parser.add_argument("--reference", action="append", default=[], metavar="RUN_ID=URL")
