@@ -20,6 +20,7 @@ version; the design document is the format's canonical record):
     loop_id: i301-loop-20261210        # optional
     memo: "weekly regression watch"    # optional, not judged
     suite: suites/plain3.yaml          # suite directive path
+    suite_sha256: 0123abcd...          # optional, see below
     baseline: baselines/plain3.json    # baseline definition path
     regression:                        # optional metric rules
       metric_rules:
@@ -28,7 +29,14 @@ version; the design document is the format's canonical record):
           direction: higher_is_better  # or lower_is_better
           max_regression: 0.02
 
-``suite`` and ``baseline`` are read relative to the loop
+``suite_sha256`` (optional) records the SHA-256 of the suite
+directive file, the ref+sha256 reference style agreed for loop
+specs (docs/psim-lsim-stage3-design.md, the suite-reference
+rules). When it is present, the driver hashes the file before
+running and refuses to run on a mismatch: the round ends
+invalid and the report records the declared and actual hashes.
+When it is absent, no check is made and the driver behaves as
+before. ``suite`` and ``baseline`` are read relative to the loop
 directive's directory. The baseline definition is a JSON file
 ({"format": "loop-baseline", "version": 1, "runs": [<run_id>,
 ...], ...}) naming archived runs whose canonical summary entries
@@ -63,7 +71,9 @@ driver's exit code; they live in each run's result summary.
 """
 
 import argparse
+import hashlib
 import json
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -83,6 +93,8 @@ SUMMARY_NAME = "result_summary.json"
 
 DIRECTIONS = ("higher_is_better", "lower_is_better")
 
+_SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
+
 EXIT_OK = 0
 EXIT_REGRESSIONS = 1
 EXIT_INVALID = 2
@@ -100,6 +112,9 @@ class Loop:
     `suite_path` and `baseline_path` are resolved against the
     loop directive's directory. `metric_rules` are validated
     rule dicts (kind / metric / direction / max_regression).
+    `suite_sha256` is the declared SHA-256 of the suite
+    directive file (lowercase hex), or None when the directive
+    does not declare one.
     """
 
     format_version: int
@@ -108,6 +123,16 @@ class Loop:
     suite_path: Path
     baseline_path: Path
     metric_rules: list
+    suite_sha256: str = None
+
+
+def file_sha256(path):
+    """The SHA-256 hex digest of a file's bytes."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 # --- Loading and validation --------------------------------------------
@@ -205,6 +230,14 @@ def validate_loop(raw, base_dir="."):
     if not isinstance(suite, str) or not suite:
         raise LoopError("suite: the suite directive path (a "
                         "string) is required")
+    suite_sha256 = raw.get("suite_sha256")
+    if suite_sha256 is not None:
+        if not isinstance(suite_sha256, str) \
+                or not _SHA256_RE.fullmatch(suite_sha256.strip()):
+            raise LoopError("suite_sha256: a SHA-256 hex digest "
+                            "(64 hexadecimal characters) is "
+                            f"required; got {suite_sha256!r}")
+        suite_sha256 = suite_sha256.strip().lower()
     baseline = raw.get("baseline")
     if not isinstance(baseline, str) or not baseline:
         raise LoopError("baseline: the baseline definition path "
@@ -221,7 +254,8 @@ def validate_loop(raw, base_dir="."):
         raise LoopError("loop_id: a non-empty string is required")
     return Loop(format_version=version, loop_id=loop_id,
                 memo=memo, suite_path=base / suite,
-                baseline_path=base / baseline, metric_rules=rules)
+                baseline_path=base / baseline, metric_rules=rules,
+                suite_sha256=suite_sha256)
 
 
 # --- Reading result summaries -------------------------------------------
@@ -523,9 +557,34 @@ def run_loop(raw_loop, components, base_dir=".",
         report["finished_at"] = rs.now_iso()
         return EXIT_INVALID, report
 
+    suite_info = {"directive": str(loop.suite_path)}
+    if loop.suite_sha256 is not None:
+        try:
+            actual_sha256 = file_sha256(loop.suite_path)
+        except OSError as e:
+            report["suite"] = suite_info
+            report["result"] = "invalid"
+            report["detail"] = (f"suite directive: cannot read "
+                                f"{loop.suite_path} to verify "
+                                f"suite_sha256: {e}")
+            report["finished_at"] = rs.now_iso()
+            return EXIT_INVALID, report
+        suite_info["sha256"] = {"declared": loop.suite_sha256,
+                                "actual": actual_sha256}
+        if actual_sha256 != loop.suite_sha256:
+            report["suite"] = suite_info
+            report["result"] = "invalid"
+            report["detail"] = (
+                f"suite_sha256 mismatch: the loop directive "
+                f"declares {loop.suite_sha256} but the suite "
+                f"directive file hashes to {actual_sha256}; "
+                f"the suite was not run")
+            report["finished_at"] = rs.now_iso()
+            return EXIT_INVALID, report
     try:
         raw_suite = run_suite.load_suite(loop.suite_path)
     except run_suite.SuiteError as e:
+        report["suite"] = suite_info
         report["result"] = "invalid"
         report["detail"] = f"suite directive: {e}"
         report["finished_at"] = rs.now_iso()
@@ -533,9 +592,9 @@ def run_loop(raw_loop, components, base_dir=".",
     suite_exit, suite_report = suite_runner(
         raw_suite, components, str(loop.suite_path.parent),
         max_retries, expected_minutes, archive_root)
-    report["suite"] = {"directive": str(loop.suite_path),
-                       "exit_code": suite_exit,
-                       "report": suite_report}
+    suite_info["exit_code"] = suite_exit
+    suite_info["report"] = suite_report
+    report["suite"] = suite_info
     if suite_exit == run_suite.EXIT_INVALID:
         report["result"] = "invalid"
         report["detail"] = ("the suite directive was refused by "
