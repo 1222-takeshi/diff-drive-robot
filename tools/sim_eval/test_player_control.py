@@ -244,6 +244,12 @@ class PlayerInfo(unittest.TestCase):
             self.assertEqual(NOW.isoformat(), info["built_at"])
 
 
+class Scenarios(unittest.TestCase):
+    def test_probe_scenario_is_buildable(self):
+        self.assertEqual(("plain", "obstacles", "house", "dynamic",
+                          "dynamic_probe"), pc.SCENARIOS)
+
+
 class Main(unittest.TestCase):
     def test_info_subcommand_prints_json(self):
         with tempfile.TemporaryDirectory() as directory:

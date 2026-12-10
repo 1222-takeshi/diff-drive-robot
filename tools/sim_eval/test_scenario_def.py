@@ -1,3 +1,5 @@
+import contextlib
+import io
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,6 +24,8 @@ class ScenarioDefinition(unittest.TestCase):
     def test_scenario_files(self):
         for name, features in (
             ("dynamic", {"actors", "events", "hidden_objects"}),
+            ("dynamic_probe",
+             {"actors", "door_panels", "events", "hidden_objects"}),
             ("obstacles", set()),
             ("house", set()),
         ):
@@ -37,6 +41,85 @@ class ScenarioDefinition(unittest.TestCase):
         e1_events = [event for event in doc["events"] if event["name"] == "E1"]
         self.assertEqual(len(e1_events), 1)
         self.assertEqual(e1_events[0]["trigger"], {"type": "time", "at": 120.0})
+
+    def test_dynamic_probe_declaration(self):
+        # The fixed probe specification of Issue #329, shared with
+        # the Unity mirror; the room and route are dynamic's.
+        doc = scenario_def.load(SCENARIOS / "dynamic_probe.yaml")
+        dynamic = scenario_def.load(SCENARIOS / "dynamic.yaml")
+        self.assertEqual(doc["room"], dynamic["room"])
+        self.assertEqual(doc["mapping_route"], dynamic["mapping_route"])
+        self.assertEqual(doc["objects"], [
+            {"name": "B1", "kind": "box", "center": [-0.55, -0.55],
+             "size": [0.20, 0.20], "height": 0.40,
+             "initially_hidden": False}])
+        box = {"kind": "box", "size": [0.20, 0.20], "height": 0.40}
+        self.assertEqual(doc["actors"], [
+            {"name": "T1", **box,
+             "waypoints": [[0.55, -0.55],
+                           {"at": [0.55, 0.0], "speed": 0.10,
+                            "dwell": 3.0},
+                           [0.55, 0.55]],
+             "speed": 0.20, "mode": "once", "initial_yaw": 0.7,
+             "face_motion": False,
+             "start": {"type": "triggered",
+                       "trigger": {"type": "ego_within",
+                                   "center": [1.2, 0.0],
+                                   "radius": 0.25}}},
+            {"name": "H1", **box,
+             "waypoints": [[-0.65, 0.65], [-0.25, 0.65],
+                           [-0.25, 0.25], [-0.65, 0.25]],
+             "speed": 0.20, "mode": "loop",
+             "start": {"type": "hidden"}},
+            {"name": "DP1", "kind": "box", "size": [0.40, 0.06],
+             "height": 1.0,
+             "waypoints": [[0.0, -0.65], [0.45, -0.65]],
+             "speed": 0.15, "mode": "once",
+             "start": {"type": "at_start"}}])
+        self.assertEqual(doc["doorways"], [
+            {"name": "D1", "rect": [-0.20, -0.68, 0.20, -0.62],
+             "panel": "DP1"}])
+
+        def within(center):
+            return {"type": "ego_within", "center": center,
+                    "radius": 0.25}
+
+        self.assertEqual(doc["events"], [
+            {"name": "E_SHOW_H1", "trigger": within([1.2, 1.2]),
+             "actions": [{"type": "show", "target": "H1"}]},
+            {"name": "E_OPEN_D1", "trigger": within([-1.2, 1.2]),
+             "actions": [{"type": "set_door", "doorway": "D1",
+                          "open": True}]},
+            {"name": "E_HIDE_H1", "trigger": within([-1.2, -1.2]),
+             "actions": [{"type": "hide", "target": "H1"}]},
+            {"name": "E_CLOSE_D1", "trigger": within([1.2, -1.2]),
+             "actions": [{"type": "set_door", "doorway": "D1",
+                          "open": False}]},
+            {"name": "E_REPEAT",
+             "trigger": {"type": "time", "at": 120.0},
+             "repeat_every": 30.0,
+             "actions": [{"type": "show", "target": "B1"}]}])
+
+    def test_is_dynamic_cli_keys_the_recording_on_the_declaration(self):
+        # run_mapping.sh starts record_dynamic on exit code 0: the
+        # registered scenarios declare no dynamic features (plain
+        # has no YAML and never reaches the check), so their runs
+        # keep no dynamic recording, as before Issue #329.
+        for name, code in (("obstacles", 1), ("house", 1),
+                           ("dynamic", 0), ("dynamic_probe", 0)):
+            with self.subTest(name=name):
+                self.assertEqual(scenario_def.main(
+                    ["--is-dynamic", str(SCENARIOS / f"{name}.yaml")]),
+                    code)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(scenario_def.main(
+                ["--is-dynamic", str(SCENARIOS / "plain.yaml")]), 2)
+            self.assertEqual(scenario_def.main([]), 2)
+        script = (SCENARIOS.parent / "run_mapping.sh").read_text()
+        self.assertIn("scenario_def --is-dynamic", script)
+        self.assertIn('dynamic_probe) ROUTE_ARG="--route dynamic_probe"',
+                      script)
+        self.assertNotIn('"$SCENARIO" = "dynamic"', script)
 
     def test_feature_detection_requires_an_actor_list(self):
         doc = {"scenario": "test", "actors": {"name": "A"},

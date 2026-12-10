@@ -213,6 +213,12 @@ class RouteSelection(unittest.TestCase):
                          segments[lap2_segment_index(waypoints)])
         self.assertEqual(("align", 0.0), segments[-1])
 
+    def test_dynamic_probe_route_is_the_dynamic_square_twice(self):
+        self.assertEqual(load_route_laps("dynamic"),
+                         load_route_laps("dynamic_probe"))
+        self.assertEqual([LAP_WAYPOINTS, LAP_WAYPOINTS],
+                         load_route_laps("dynamic_probe"))
+
     def test_unknown_route_raises(self):
         with self.assertRaises(ValueError):
             load_lap_waypoints("no-such-route")
