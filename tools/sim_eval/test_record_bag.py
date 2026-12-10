@@ -1,3 +1,4 @@
+import os
 import signal
 import unittest
 
@@ -45,17 +46,22 @@ class BuildCommand(unittest.TestCase):
 
 
 class FakeProc:
-    """A Popen stand-in: wait() returns rc, or raises
-    KeyboardInterrupt until a signal has been sent."""
+    """A Popen stand-in.
 
-    def __init__(self, rc=0, interrupt=False):
+    wait() returns rc. With signal_self set, the first wait()
+    delivers that signal to this process (as the run scripts'
+    kill would deliver it to the wrapper), then returns rc once
+    the wrapper has stopped the "recorder".
+    """
+
+    def __init__(self, rc=0, signal_self=None):
         self.rc = rc
-        self.interrupt = interrupt
+        self.signal_self = signal_self
         self.signals = []
 
     def wait(self):
-        if self.interrupt and not self.signals:
-            raise KeyboardInterrupt
+        if self.signal_self is not None and not self.signals:
+            os.kill(os.getpid(), self.signal_self)
         return self.rc
 
     def send_signal(self, sig):
@@ -76,11 +82,21 @@ class RunRecorder(unittest.TestCase):
         self.assertEqual([command], seen)
         self.assertEqual([], proc.signals)
 
-    def test_sigint_is_forwarded_and_counts_as_clean_stop(self):
-        proc = FakeProc(rc=1, interrupt=True)
+    def test_sigint_stops_the_recorder_with_sigterm(self):
+        # The run scripts stop the recorders with SIGINT; the
+        # wrapper must answer by stopping the recorder with
+        # SIGTERM (the signal the recorder finalizes on) and
+        # report a clean stop.
+        proc = FakeProc(rc=1, signal_self=signal.SIGINT)
         rc = record_bag.run_recorder(["ros2"], popen=lambda cmd: proc)
         self.assertEqual(0, rc)
-        self.assertEqual([signal.SIGINT], proc.signals)
+        self.assertEqual([signal.SIGTERM], proc.signals)
+
+    def test_sigterm_stops_the_recorder_with_sigterm(self):
+        proc = FakeProc(rc=1, signal_self=signal.SIGTERM)
+        rc = record_bag.run_recorder(["ros2"], popen=lambda cmd: proc)
+        self.assertEqual(0, rc)
+        self.assertEqual([signal.SIGTERM], proc.signals)
 
 
 class Main(unittest.TestCase):

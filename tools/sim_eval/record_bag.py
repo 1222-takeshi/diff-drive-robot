@@ -22,16 +22,22 @@ The recording side keeps the spec v1 agreement: /clock is
 recorded like everything else; only the replay side treats the
 recorded /clock specially (it is not republished there).
 
-This tool is a thin wrapper around `ros2 bag record`: it builds
-the command (a pure function, unit-tested anywhere) and forwards
-the stop signal, because run_mapping.sh stops the recorders with
-SIGINT and the bag must be finalized, not truncated. Only main()
-needs a ROS 2 environment (the `ros2` CLI).
+Stopping needs care. This tool is a thin wrapper around
+`ros2 bag record`, and run_mapping.sh stops the recorders with
+SIGINT -- but a background child of a non-interactive shell
+inherits SIGINT as ignored, and neither this wrapper (plain
+Python) nor the `ros2` CLI recorder overrides that, the way the
+rclpy-based recorders do with their own signal handling. So the
+wrapper installs explicit handlers for SIGINT and SIGTERM and
+stops the recorder with SIGTERM, which the recorder answers by
+finalizing the bag (metadata.yaml written) and exiting. Only
+main() needs a ROS 2 environment (the `ros2` CLI).
 
 CLI (in a ROS 2 environment):
     python3 -m tools.sim_eval.record_bag <output-dir>
 
-Stop with Ctrl-C (SIGINT); the bag is finalized on shutdown.
+Stop with Ctrl-C (SIGINT) or SIGTERM; the bag is finalized on
+shutdown.
 """
 
 from __future__ import annotations
@@ -69,20 +75,36 @@ def build_record_command(output_dir, topics=RECORD_TOPICS):
 
 
 def run_recorder(command, popen=subprocess.Popen):
-    """Run the recorder process; finalize the bag on SIGINT.
+    """Run the recorder until it exits or a stop signal arrives.
 
     Returns the recorder's exit code, or 0 when it was stopped by
-    SIGINT (Ctrl-C, or the run scripts' kill -INT): that is the
-    normal stop path. The signal is forwarded to the recorder so
-    it closes the MCAP file cleanly instead of being cut off.
+    SIGINT / SIGTERM (Ctrl-C, or the run scripts' kill): that is
+    the normal stop path. The handler is installed explicitly
+    because the inherited disposition may be SIG_IGN (see the
+    module docstring); the recorder itself is stopped with
+    SIGTERM, which it answers by finalizing the bag.
     """
     proc = popen(command)
+    state = {"stop": None}
+
+    def request_stop(signum, _frame):
+        if state["stop"] is None:
+            state["stop"] = signum
+            proc.send_signal(signal.SIGTERM)
+
+    previous = {}
     try:
-        return proc.wait()
-    except KeyboardInterrupt:
-        proc.send_signal(signal.SIGINT)
-        proc.wait()
-        return 0
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            previous[sig] = signal.signal(sig, request_stop)
+    except ValueError:
+        # Not the main thread: no handlers; wait only.
+        previous = {}
+    try:
+        returncode = proc.wait()
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    return 0 if state["stop"] is not None else returncode
 
 
 def main(argv=None):
