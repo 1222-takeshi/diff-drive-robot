@@ -309,5 +309,83 @@ class CommandImuYawAt(unittest.TestCase):
         self.assertAlmostEqual(odom.theta, math.radians(19.0))
 
 
+class GyroPendingFlush(unittest.TestCase):
+    """#364: gyro integrated after the last ENC line reaches theta on flush.
+
+    The mock sends ENC then IMU and stops sending ENC once the wheels stop,
+    so the final steady 2.7998 deg plus the 0.9210 deg stopping tail stayed
+    pending. Silence itself is the node's decision (test_base_driver_node);
+    here the flush is called directly.
+    """
+
+    def make(self, yaw_source='gyro'):
+        odom = EncoderOdometry(yaw_source=yaw_source)
+        odom.update_imu(0.0, 0.0, now=0.0)
+        odom.update_enc(20.0, 20.0, now=0.1)   # last ENC line
+        odom.update_imu(0.0, 27.998, now=0.1)  # 2.7998 deg over 0.1 s
+        odom.update_imu(0.0, 9.210, now=0.2)   # 0.9210 deg tail, no more ENC
+        return odom
+
+    def test_flush_applies_steady_plus_tail_and_keeps_xy(self):
+        odom = self.make()
+        xy = (odom.x, odom.y)
+        odom.flush_pending_gyro(now=0.4)
+        self.assertAlmostEqual(odom.theta, math.radians(3.7208), places=12)
+        self.assertEqual((odom.x, odom.y), xy)
+
+    def test_repeated_flush_does_not_double_count(self):
+        odom = self.make()
+        for now in (0.4, 0.5, 0.6):
+            odom.flush_pending_gyro(now)
+        self.assertAlmostEqual(odom.theta, math.radians(3.7208), places=12)
+
+    def test_new_imu_during_silence_applies_only_the_new_amount(self):
+        odom = self.make()
+        odom.flush_pending_gyro(now=0.4)
+        odom.update_imu(0.0, 10.0, now=0.5)  # 10 deg/s over 0.3 s since 0.2
+        odom.flush_pending_gyro(now=0.6)
+        self.assertAlmostEqual(odom.theta, math.radians(6.7208), places=12)
+
+    def test_enc_resumption_does_not_double_count(self):
+        odom = self.make()
+        odom.flush_pending_gyro(now=0.4)
+        odom.update_enc(20.0, 20.0, now=0.5)  # IMU still fresh, nothing pending
+        self.assertAlmostEqual(odom.theta, math.radians(3.7208), places=12)
+
+    def test_stale_at_exactly_one_second_keeps_theta_and_pending(self):
+        odom = self.make()
+        odom.flush_pending_gyro(now=1.2)  # last IMU at 0.2: exactly stale_sec
+        self.assertEqual(odom.theta, 0.0)
+        self.assertAlmostEqual(odom.imu.pending_gyro, math.radians(3.7208), places=12)
+
+    def test_imu_and_encoder_modes_are_unchanged(self):
+        for yaw_source in ('imu', 'encoder'):
+            with self.subTest(yaw_source=yaw_source):
+                odom = self.make(yaw_source)
+                odom.flush_pending_gyro(now=0.4)
+                self.assertEqual(odom.theta, 0.0)
+
+    def test_before_first_enc_and_after_reset(self):
+        odom = EncoderOdometry(yaw_source='gyro')
+        odom.update_imu(0.0, 0.0, now=0.0)
+        odom.update_imu(0.0, 10.0, now=0.1)
+        odom.flush_pending_gyro(now=0.2)
+        self.assertEqual(odom.theta, 0.0)
+        odom = self.make()
+        odom.reset()
+        odom.update_imu(0.0, 0.0, now=0.3)
+        odom.update_imu(0.0, 10.0, now=0.4)
+        odom.flush_pending_gyro(now=0.5)
+        self.assertEqual(odom.theta, 0.0)
+
+    def test_flush_wraps_through_180(self):
+        odom = EncoderOdometry(yaw_source='gyro')
+        odom.update_imu(179.0, 0.0, now=0.0)
+        odom.update_enc(0.0, 0.0, now=0.1)
+        odom.update_imu(0.0, 20.0, now=0.1)  # 2 deg pending
+        odom.flush_pending_gyro(now=0.4)
+        self.assertAlmostEqual(odom.theta, math.radians(-179.0), places=12)
+
+
 if __name__ == '__main__':
     unittest.main()
