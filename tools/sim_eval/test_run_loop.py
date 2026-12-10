@@ -80,6 +80,15 @@ def make_loop(suite="suite.yaml", baseline="baseline.json",
     return raw
 
 
+def make_replay(**overrides):
+    raw = {"format_version": 2, "mode": "replay",
+           "loop_id": "i319-loop-replay-20261210",
+           "baseline": "baseline.json",
+           "replay": {"current_runs": ["cur-1"]}}
+    raw.update(overrides)
+    return raw
+
+
 class FakeComponents:
     def __init__(self, archive_root):
         self.archive_root = Path(archive_root)
@@ -203,6 +212,37 @@ class TestValidateLoop(LoopTestCase):
                 run_loop.validate_loop(
                     make_loop(suite_sha256=bad),
                     base_dir=str(self.root))
+
+    def test_replay_directive(self):
+        loop = run_loop.validate_loop(make_replay(),
+                                      base_dir=str(self.root))
+        self.assertEqual(loop.mode, "replay")
+        self.assertIsNone(loop.suite_path)
+        self.assertEqual(loop.replay_current_runs, ["cur-1"])
+
+    def test_replay_requires_version_2(self):
+        with self.assertRaises(run_loop.LoopError):
+            run_loop.validate_loop(make_replay(format_version=1),
+                                   base_dir=str(self.root))
+
+    def test_replay_refuses_a_suite(self):
+        for extra in ({"suite": "suite.yaml"},
+                      {"suite_sha256": "a" * 64}):
+            with self.assertRaises(run_loop.LoopError):
+                run_loop.validate_loop(make_replay(**extra),
+                                       base_dir=str(self.root))
+
+    def test_replay_current_runs_are_checked(self):
+        for bad in (None, [], [""], ["cur-1", "cur-1"], "cur-1"):
+            raw = make_replay(replay={"current_runs": bad})
+            with self.assertRaises(run_loop.LoopError):
+                run_loop.validate_loop(raw, base_dir=str(self.root))
+
+    def test_execute_refuses_a_replay_block(self):
+        raw = make_loop(format_version=2,
+                        replay={"current_runs": ["cur-1"]})
+        with self.assertRaises(run_loop.LoopError):
+            run_loop.validate_loop(raw, base_dir=str(self.root))
 
     def test_unknown_version(self):
         with self.assertRaises(run_loop.LoopError):
@@ -538,6 +578,57 @@ class TestRunLoop(LoopTestCase):
         self.assertEqual(cells[index]["scenario"],
                          finding["scenario"])
         self.assertEqual(cells[index]["kind"], finding["kind"])
+
+    def test_replay_compares_archived_runs_without_executing(self):
+        self.write_baseline_runs([BASE_RUN])
+        write_manifest(self.archive / "base-1")
+        write_summary(self.archive / "cur-1", "cur-1", "plain",
+                      SHA_B, "2026-12-10T00:00:00+00:00",
+                      [("mapping", "fail",
+                        {"wall_reproduction_min": 1.0})])
+        write_manifest(self.archive / "cur-1")
+        directive = self.root / "replay.yaml"
+        directive.write_text(yaml.safe_dump(make_replay()),
+                             encoding="utf-8")
+
+        def forbidden_runner(*args):
+            raise AssertionError("a replay must not execute")
+
+        exit_code, report = self.run_loop(
+            forbidden_runner, raw=make_replay(),
+            directive_path=directive)
+        self.assertEqual(exit_code, run_loop.EXIT_REGRESSIONS)
+        self.assertEqual(report["result"], "regressions")
+        self.assertEqual(report["mode"], "replay")
+        self.assertEqual(report["loop_format_version"], 2)
+        self.assertNotIn("suite", report)
+        self.assertNotIn("max_retries", report)
+        self.assertFalse(report["replay"]["executed"])
+        self.assertEqual(report["replay"]["current_runs"], ["cur-1"])
+        self.assertEqual(
+            {(f["kind"], f["type"]) for f in report["findings"]},
+            {("mapping", "status_regression"),
+             ("arrival", "missing_entry")})
+        inputs = {(i["role"], i.get("run_id")): i
+                  for i in report["replay"]["inputs"]}
+        self.assertEqual(
+            inputs[("loop_directive", None)]["sha256"],
+            hashlib.sha256(directive.read_bytes()).hexdigest())
+        self.assertEqual(
+            inputs[("baseline_definition", None)]["sha256"],
+            hashlib.sha256(
+                (self.root / "baseline.json").read_bytes()
+            ).hexdigest())
+        for role, run_id in (("baseline_summary", "base-1"),
+                             ("baseline_manifest", "base-1"),
+                             ("current_summary", "cur-1"),
+                             ("current_manifest", "cur-1")):
+            path = Path(inputs[(role, run_id)]["path"])
+            self.assertEqual(
+                inputs[(role, run_id)]["sha256"],
+                hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertIn("スイートは実行していない",
+                      run_loop.render_summary(report))
 
     def test_summary_renders(self):
         self.write_baseline_runs([BASE_RUN])
