@@ -170,6 +170,12 @@ if ! python3 -m tools.sim_eval.check_rtabmap_started $RUN/rtabmap_launch.log; th
         ;;
     esac
   done > $RUN/rtabmap_startup_diagnostics.txt 2>&1 || true
+  # Then sample all inputs and /clock together: an 8 s diagnostic
+  # window after the verdict (killed if stuck), not a startup wait.
+  { echo "=== concurrent input sample (8 s window)"
+    timeout -k 5 20 python3 -m tools.sim_eval.sample_rtabmap_inputs 8 \
+      || echo "(input sampling failed: exit $?)"
+  } >> $RUN/rtabmap_startup_diagnostics.txt 2>&1 || true
   kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 $PID_R6 2>/dev/null
   sleep 3
   cleanup_nodes
