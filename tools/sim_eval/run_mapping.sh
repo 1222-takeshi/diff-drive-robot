@@ -16,6 +16,12 @@
 # 14-point lap; obstacles drives its registered route -- the
 # square circuit plus a reverse lap, as amended on 2026-11-29)
 # and is recorded in the run directory for the evaluation.
+#
+# With RECORD_BAG=1 the mapping phase is additionally recorded
+# into a rosbag2 (MCAP) bag at $RUN/bag (Issue #296), alongside
+# the CSV recording; the CSV flow and the judgement are unchanged
+# either way. run_session.py passes RECORD_BAG through when the
+# operator sets DDR_RECORD_BAG=1 on the host.
 export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
@@ -61,6 +67,7 @@ cleanup_nodes() {
   pkill -9 -f "lib/rtabmap_slam/rtabmap" 2>/dev/null
   pkill -9 -f "lib/ddr_navigation/synthetic_grid_node" 2>/dev/null
   pkill -9 -f "tools.sim_eval.record" 2>/dev/null
+  pkill -9 -f "ros2 bag record" 2>/dev/null
   pkill -9 -f "tools.sim_eval.drive_mapping" 2>/dev/null
   pkill -9 -f "ros2 launch ddr_bringup sim.launch.py" 2>/dev/null
   pkill -9 -f "ros2 launch ddr_navigation" 2>/dev/null
@@ -96,6 +103,12 @@ python3 -m tools.sim_eval.record_rtabmap_info $RUN/info > $RUN/record_info.log 2
 PID_R4=$!
 python3 -m tools.sim_eval.record_map_pose $RUN/map_pose.csv > $RUN/record_map_pose.log 2>&1 &
 PID_R5=$!
+PID_BAG=""
+if [ "${RECORD_BAG:-0}" = "1" ]; then
+  python3 -m tools.sim_eval.record_bag $RUN/bag > $RUN/record_bag.log 2>&1 &
+  PID_BAG=$!
+  echo "rosbag2 (MCAP) recording to $RUN/bag (pid $PID_BAG)"
+fi
 sleep 3
 ros2 launch ddr_navigation rtabmap_sim.launch.py database_path:=$RUN/rtabmap.db $RTABMAP_PARAMS_ARG > $RUN/rtabmap_launch.log 2>&1 &
 PID_RTAB=$!
@@ -123,6 +136,15 @@ python3 -m tools.sim_eval.record_phase_result $RUN/phase_results.json \
   || echo "warning: phase result recording failed"
 sleep 8
 kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 2>/dev/null
+if [ -n "$PID_BAG" ]; then
+  kill -INT $PID_BAG 2>/dev/null
+  # Give the bag recorder a bounded window to finalize the MCAP;
+  # a slow finalize must never fail the run.
+  for _ in $(seq 1 15); do
+    kill -0 $PID_BAG 2>/dev/null || break
+    sleep 1
+  done
+fi
 sleep 3
 # Snapshot the flushed sonar placement record for this run.
 GRID_OUT=/tmp/synthetic_grid

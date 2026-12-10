@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -59,6 +60,18 @@ def write_baseline(path, runs, **overrides):
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+def write_manifest(run_dir, retry=None):
+    """Write a run_manifest.json; `retry` is the retry lineage
+    block ({"of_run_id": ..., "attempt": N}) or None for an
+    original run."""
+    data = {"run_id": run_dir.name}
+    if retry is not None:
+        data["retry"] = retry
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "run_manifest.json").write_text(
+        json.dumps(data), encoding="utf-8")
+
+
 def make_loop(suite="suite.yaml", baseline="baseline.json",
               **overrides):
     raw = {"format_version": 1, "loop_id": "i301-loop-20261210",
@@ -76,12 +89,16 @@ class FakeSuiteRunner:
     """Stands in for run_suite.run_suite: fabricates the suite
     report and the archived runs' summaries."""
 
-    def __init__(self, archive_root, exit_code, runs):
+    def __init__(self, archive_root, exit_code, runs,
+                 manifests=None):
         """`runs` are (run_id, scenario, subject, started_at,
-        entries) tuples to archive."""
+        entries) tuples to archive. `manifests` optionally maps
+        a run_id to the retry lineage block its run_manifest
+        should carry."""
         self.archive_root = Path(archive_root)
         self.exit_code = exit_code
         self.runs = runs
+        self.manifests = manifests or {}
         self.calls = []
 
     def __call__(self, raw_suite, components, base_dir,
@@ -94,6 +111,9 @@ class FakeSuiteRunner:
                     entries) in enumerate(self.runs):
             write_summary(self.archive_root / run_id, run_id,
                           scenario, subject, started_at, entries)
+            if run_id in self.manifests:
+                write_manifest(self.archive_root / run_id,
+                               retry=self.manifests[run_id])
             elements.append({
                 "index": index, "run_id": run_id,
                 "scenario": scenario, "exit_code": 0,
@@ -166,6 +186,24 @@ class TestValidateLoop(LoopTestCase):
         with self.assertRaises(run_loop.LoopError):
             run_loop.validate_loop(raw, base_dir=str(self.root))
 
+    def test_suite_sha256_absent(self):
+        loop = run_loop.validate_loop(make_loop(),
+                                      base_dir=str(self.root))
+        self.assertIsNone(loop.suite_sha256)
+
+    def test_suite_sha256_accepted_and_normalized(self):
+        digest = "AB" * 32
+        loop = run_loop.validate_loop(
+            make_loop(suite_sha256=digest), base_dir=str(self.root))
+        self.assertEqual(loop.suite_sha256, digest.lower())
+
+    def test_suite_sha256_malformed(self):
+        for bad in ("abc", "g" * 64, "a" * 63, "a" * 65, 1234):
+            with self.assertRaises(run_loop.LoopError):
+                run_loop.validate_loop(
+                    make_loop(suite_sha256=bad),
+                    base_dir=str(self.root))
+
     def test_unknown_version(self):
         with self.assertRaises(run_loop.LoopError):
             run_loop.validate_loop(make_loop(format_version=9),
@@ -219,14 +257,39 @@ class TestLoadBaseline(LoopTestCase):
         self.assertEqual(entries[0]["status"], "pass")
         self.assertEqual(problems, [])
 
+    def test_attempt_comes_from_the_manifest_lineage(self):
+        self.write_baseline_runs([BASE_RUN])
+        entries, _ = run_loop.load_run_entries(["base-1"],
+                                               self.archive)
+        self.assertEqual([e["attempt"] for e in entries], [0, 0])
+        write_manifest(self.archive / "base-1",
+                       retry={"of_run_id": "base-0",
+                              "root_run_id": "base-0",
+                              "attempt": 2})
+        entries, _ = run_loop.load_run_entries(["base-1"],
+                                               self.archive)
+        self.assertEqual([e["attempt"] for e in entries], [2, 2])
+
+    def test_run_attempt_reading(self):
+        run_dir = self.archive / "run-x"
+        self.assertEqual(run_loop._run_attempt(run_dir), 0)
+        write_manifest(run_dir)
+        self.assertEqual(run_loop._run_attempt(run_dir), 0)
+        write_manifest(run_dir, retry={"of_run_id": "run-w",
+                                       "attempt": 3})
+        self.assertEqual(run_loop._run_attempt(run_dir), 3)
+        write_manifest(run_dir, retry={"of_run_id": "run-w"})
+        self.assertEqual(run_loop._run_attempt(run_dir), 1)
+
 
 class TestCompareAndDetect(unittest.TestCase):
     def view(self, run_id, scenario, kind, status, metrics=None,
-             started_at="2026-12-10T00:00:00+00:00", subject=SHA_A):
+             started_at="2026-12-10T00:00:00+00:00", subject=SHA_A,
+             attempt=0):
         return {"run_id": run_id, "scenario": scenario,
                 "subject": subject, "started_at": started_at,
                 "kind": kind, "status": status,
-                "metrics": metrics or {}}
+                "metrics": metrics or {}, "attempt": attempt}
 
     def test_pairing_missing_and_new(self):
         baseline = [self.view("b1", "plain", "mapping", "pass"),
@@ -284,6 +347,44 @@ class TestCompareAndDetect(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0]["type"], "metric_regression")
         self.assertAlmostEqual(findings[0]["delta"], -0.04)
+
+    def test_findings_carry_provenance(self):
+        rules = [{"kind": "mapping", "metric": "m",
+                  "direction": "higher_is_better",
+                  "max_regression": 0.02}]
+        baseline = [
+            self.view("b1", "plain", "mapping", "pass",
+                      {"m": 0.99}, subject=SHA_A, attempt=1),
+            self.view("b1", "plain", "arrival", "pass",
+                      subject=SHA_A, attempt=1)]
+        current = [
+            self.view("c1", "plain", "mapping", "fail",
+                      {"m": 0.90}, subject=SHA_B, attempt=2)]
+        cells, _ = run_loop.compare_entry_sets(baseline, current)
+        # Cells are sorted by (scenario, kind): arrival first.
+        self.assertEqual(cells[1]["baseline"]["attempt"], 1)
+        self.assertEqual(cells[1]["current"]["attempt"], 2)
+        findings, _ = run_loop.detect_regressions(cells, rules)
+        by_type = {}
+        for finding in findings:
+            by_type.setdefault(finding["type"], []).append(finding)
+        status = by_type["status_regression"][0]
+        self.assertEqual(status["cell_ref"], "/comparison/cells/1")
+        self.assertEqual(status["baseline_subject"], SHA_A)
+        self.assertEqual(status["current_subject"], SHA_B)
+        self.assertEqual(status["baseline_attempt"], 1)
+        self.assertEqual(status["current_attempt"], 2)
+        metric = by_type["metric_regression"][0]
+        self.assertEqual(metric["cell_ref"], "/comparison/cells/1")
+        self.assertEqual(metric["baseline_attempt"], 1)
+        self.assertEqual(metric["current_attempt"], 2)
+        missing = by_type["missing_entry"][0]
+        self.assertEqual(missing["cell_ref"],
+                         "/comparison/cells/0")
+        self.assertEqual(missing["baseline_subject"], SHA_A)
+        self.assertEqual(missing["baseline_attempt"], 1)
+        self.assertNotIn("current_subject", missing)
+        self.assertNotIn("current_attempt", missing)
 
     def test_metric_within_tolerance_and_improvement(self):
         rules = [{"kind": "mapping", "metric": "m",
@@ -357,6 +458,86 @@ class TestRunLoop(LoopTestCase):
         exit_code, report = self.run_loop(runner)
         self.assertEqual(exit_code, run_loop.EXIT_INVALID)
         self.assertEqual(runner.calls, [])
+
+    def suite_digest(self):
+        return hashlib.sha256(
+            (self.root / "suite.yaml").read_bytes()).hexdigest()
+
+    def test_suite_sha256_match_runs(self):
+        self.write_baseline_runs([BASE_RUN])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK,
+                                 [CUR_OK])
+        exit_code, report = self.run_loop(
+            runner, raw=make_loop(suite_sha256=self.suite_digest()))
+        self.assertEqual(exit_code, run_loop.EXIT_OK)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(report["suite"]["sha256"],
+                         {"declared": self.suite_digest(),
+                          "actual": self.suite_digest()})
+
+    def test_suite_sha256_mismatch_refuses_to_run(self):
+        self.write_baseline_runs([BASE_RUN])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK,
+                                 [CUR_OK])
+        declared = "0" * 64
+        exit_code, report = self.run_loop(
+            runner, raw=make_loop(suite_sha256=declared))
+        self.assertEqual(exit_code, run_loop.EXIT_INVALID)
+        self.assertEqual(report["result"], "invalid")
+        self.assertEqual(runner.calls, [])
+        self.assertIn("suite_sha256 mismatch", report["detail"])
+        self.assertEqual(report["suite"]["sha256"],
+                         {"declared": declared,
+                          "actual": self.suite_digest()})
+
+    def test_suite_actual_hash_recorded_when_undeclared(self):
+        self.write_baseline_runs([BASE_RUN])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK,
+                                 [CUR_OK])
+        exit_code, report = self.run_loop(runner)
+        self.assertEqual(exit_code, run_loop.EXIT_OK)
+        self.assertEqual(report["suite"]["sha256"],
+                         {"actual": self.suite_digest()})
+
+    def test_report_versions_recorded(self):
+        self.write_baseline_runs([BASE_RUN])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK,
+                                 [CUR_OK])
+        exit_code, report = self.run_loop(runner)
+        self.assertEqual(exit_code, run_loop.EXIT_OK)
+        self.assertEqual(report["report_format_version"],
+                         run_loop.REPORT_FORMAT_VERSION)
+        self.assertEqual(report["loop_format_version"], 1)
+
+    def test_finding_provenance_end_to_end(self):
+        self.write_baseline_runs([BASE_RUN])
+        write_manifest(self.archive / "base-1",
+                       retry={"of_run_id": "base-0",
+                              "root_run_id": "base-0",
+                              "attempt": 1})
+        cur = ("cur-1", "plain", SHA_B,
+               "2026-12-10T00:00:00+00:00",
+               [("mapping", "fail",
+                 {"wall_reproduction_min": 0.5}),
+                ("arrival", "pass", {"successes": 9})])
+        runner = FakeSuiteRunner(
+            self.archive, run_suite.EXIT_OK, [cur],
+            manifests={"cur-1": {"of_run_id": "cur-0",
+                                 "root_run_id": "cur-0",
+                                 "attempt": 2}})
+        exit_code, report = self.run_loop(runner)
+        self.assertEqual(exit_code, run_loop.EXIT_REGRESSIONS)
+        finding = report["findings"][0]
+        self.assertEqual(finding["type"], "status_regression")
+        self.assertEqual(finding["baseline_subject"], SHA_A)
+        self.assertEqual(finding["current_subject"], SHA_B)
+        self.assertEqual(finding["baseline_attempt"], 1)
+        self.assertEqual(finding["current_attempt"], 2)
+        cells = report["comparison"]["cells"]
+        index = int(finding["cell_ref"].rsplit("/", 1)[1])
+        self.assertEqual(cells[index]["scenario"],
+                         finding["scenario"])
+        self.assertEqual(cells[index]["kind"], finding["kind"])
 
     def test_summary_renders(self):
         self.write_baseline_runs([BASE_RUN])
