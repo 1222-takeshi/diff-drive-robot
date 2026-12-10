@@ -253,9 +253,20 @@ class ValidateDirective(unittest.TestCase):
                                   self.components)
 
     def test_invalid_run_id_refused(self):
-        with self.assertRaises(rs.DirectiveError):
-            rs.validate_directive(make_directive(run_id="../escape"),
-                                  self.components)
+        for run_id in ("abc\n", "a/b", "../escape", "a..b", "-abc", "",
+                       "abc\r", "abc\n\n"):
+            with self.subTest(run_id=run_id):
+                with self.assertRaisesRegex(rs.DirectiveError,
+                                            "^run_id: invalid run identifier"):
+                    rs.validate_directive(make_directive(run_id=run_id),
+                                          self.components)
+
+    def test_valid_run_id_preserved(self):
+        for run_id in ("i145-run-20261206", "20261206-run-a", "a.b_c-1", "r1"):
+            with self.subTest(run_id=run_id):
+                directive = rs.validate_directive(make_directive(run_id=run_id),
+                                                  self.components)
+                self.assertEqual(run_id, directive.run_id)
 
 
 def make_retry_directive(**overrides):
@@ -285,6 +296,13 @@ class ValidateRetryDirective(unittest.TestCase):
             {"of_run_id": "i187-run-20261206",
              "root_run_id": "i187-run-20261206",
              "reason": "invalid", "attempt": 1}, directive.retry)
+
+    def test_retry_run_id_with_trailing_newline_refused(self):
+        raw = make_retry_directive()
+        raw["retry"]["of_run_id"] = "abc\n"
+        with self.assertRaisesRegex(rs.DirectiveError,
+                                    "^run_id: invalid run identifier"):
+            rs.validate_directive(raw, self.components)
 
     def test_retry_block_in_v1_is_refused_not_dropped(self):
         raw = make_retry_directive(format_version=1)
