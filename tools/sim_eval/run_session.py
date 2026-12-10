@@ -130,7 +130,7 @@ from datetime import datetime
 from pathlib import Path
 
 from tools.sim_eval import (archive_run, deploy_target,
-                            player_control, scenario_def,
+                            player_control, run_id, scenario_def,
                             sim_occupancy, sweep_params, wall_clock)
 
 FORMAT_VERSION = 2
@@ -154,7 +154,6 @@ EXIT_INVALID = 2
 EXIT_INFRA = 3
 EXIT_ABORTED = 4
 
-_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _ISSUE_REF_RE = re.compile(r"#(\d+)")
 
 
@@ -242,12 +241,7 @@ def _validate_phases(raw):
 
 
 def _validate_run_id(raw):
-    if not isinstance(raw, str) or not _RUN_ID_RE.fullmatch(raw) \
-            or ".." in raw:
-        raise DirectiveError(
-            f"run_id: invalid run identifier {raw!r} (letters, digits, "
-            "'.', '_' and '-', not starting with a separator)")
-    return raw
+    return run_id.validate_run_id(raw, DirectiveError)
 
 
 def _validate_retry(raw, version):

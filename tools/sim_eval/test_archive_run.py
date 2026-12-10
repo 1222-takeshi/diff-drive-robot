@@ -83,18 +83,49 @@ class ArchiveRun(unittest.TestCase):
                 f"rus-ros-jazzy:/tmp/{RUN_ID}/.", argv[2])
 
     def test_summary_never_mentions_the_staging_path(self):
+        run_id = "a.b_c-1"
         with tempfile.TemporaryDirectory() as directory:
             root = make_root(directory)
             runner = FakeRunner(files={"arrival_result.json": ARRIVAL})
             archive_run.archive_run(
-                RUN_ID, archive_root=root, runner=runner)
-            dest = root / RUN_ID
+                run_id, archive_root=root, runner=runner)
+            dest = root / run_id
             text = (dest / "result_summary.json").read_text(
                 encoding="utf-8")
             self.assertNotIn("archive-partial", text)
             summary = json.loads(text)
-            for entry in summary["entries"]:
-                self.assertEqual(str(dest), entry["run"]["path"])
+            self.assertEqual(1, len(summary["entries"]))
+            run = summary["entries"][0]["run"]
+            self.assertEqual(str(dest), run["path"])
+            self.assertEqual(run_id, run["run_id"])
+
+    def test_invalid_run_ids_have_no_side_effects(self):
+        for run_id in ("abc\n", "../escape", "a/b", "/tmp/abc", "",
+                       "a..b", ".abc", 7, None, ["abc"], 0, False):
+            with self.subTest(run_id=run_id), \
+                    tempfile.TemporaryDirectory() as directory:
+                root = make_root(directory)
+                staging = root / ".abc\n.archive-partial"
+                staging.mkdir()
+                # The old code would replace staging for the newline ID
+                # and archive beside the outside marker for "../escape".
+                markers = (staging / "marker.txt", root / "marker.txt",
+                           root.parent / "marker.txt")
+                for marker in markers:
+                    marker.write_text("keep", encoding="utf-8")
+                before = set(root.parent.rglob("*"))
+                # Prevent a regression from publishing to an absolute path.
+                runner = FakeRunner(files={"arrival_result.json": ARRIVAL},
+                                    returncode=int(run_id == "/tmp/abc"))
+                with self.assertRaisesRegex(
+                        ArchiveError, "^run_id: invalid run identifier"):
+                    archive_run.archive_run(
+                        run_id, archive_root=root, runner=runner)
+                self.assertEqual([], runner.calls)
+                self.assertEqual(before, set(root.parent.rglob("*")))
+                for marker in markers:
+                    self.assertEqual("keep", marker.read_text(
+                        encoding="utf-8"))
 
     def test_refuses_existing_destination(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -157,6 +188,16 @@ class ArchiveRun(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
+    def test_main_refuses_invalid_run_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = FakeRunner(files={"arrival_result.json": ARRIVAL})
+            with mock.patch.object(archive_run, "SubprocessRunner",
+                                   return_value=runner):
+                self.assertEqual(2, archive_run.main(
+                    ["abc\n", "--archive-root", directory]))
+            self.assertEqual([], runner.calls)
+            self.assertEqual([], list(Path(directory).iterdir()))
+
     def test_main_success(self):
         record = {"run_id": RUN_ID, "summary_entries": 1}
         with mock.patch.object(archive_run, "archive_run",

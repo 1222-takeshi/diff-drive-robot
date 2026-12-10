@@ -1255,6 +1255,9 @@ it); nothing in it is modified. The tool is also usable on its
 own, to archive a run the runner did not produce (e.g. a manual
 run) the same way. Exit codes: 0 archived; 2 on an archive
 failure.
+The archive validates `run_id` using the same identifier rules
+as session directives before building any path or removing
+staging, and treats an invalid ID as an archive failure (exit 2).
 
 ```
 python3 -m tools.sim_eval.archive_run <run_id> \

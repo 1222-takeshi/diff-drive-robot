@@ -42,6 +42,7 @@ from datetime import datetime
 from pathlib import Path
 
 from tools.sim_eval import convert_result_summary
+from tools.sim_eval.run_id import validate_run_id
 
 DEFAULT_CONTAINER = "rus-ros-jazzy"
 DEFAULT_ARCHIVE_ROOT = Path.home() / "workspace" / "ddr-wt"
@@ -109,11 +110,11 @@ def archive_run(run_id, container=DEFAULT_CONTAINER,
 
     Copies the container's run directory (default /tmp/<run_id>)
     into archive_root/<run_id> and generates the result summary in
-    the archived copy. Raises ArchiveError when the destination
-    already exists, the copy fails, or the summary cannot be
-    generated; in every failure case nothing is left behind at the
-    destination.
+    the archived copy. Raises ArchiveError for an invalid run ID,
+    an existing destination, a failed copy, or a failed summary.
+    A failed archive leaves no new files at the destination.
     """
+    validate_run_id(run_id, ArchiveError)
     runner = runner or SubprocessRunner()
     archive_root = Path(archive_root).expanduser()
     dest = archive_root / run_id
