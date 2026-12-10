@@ -256,10 +256,14 @@ class ValidateDirective(unittest.TestCase):
         for run_id in ("abc\n", "a/b", "../escape", "a..b", "-abc", "",
                        "abc\r", "abc\n\n"):
             with self.subTest(run_id=run_id):
-                with self.assertRaisesRegex(rs.DirectiveError,
-                                            "^run_id: invalid run identifier"):
+                with self.assertRaises(rs.DirectiveError) as caught:
                     rs.validate_directive(make_directive(run_id=run_id),
                                           self.components)
+                self.assertEqual(
+                    f"run_id: invalid run identifier {run_id!r} "
+                    "(letters, digits, '.', '_' and '-', "
+                    "not starting with a separator)",
+                    str(caught.exception))
 
     def test_valid_run_id_preserved(self):
         for run_id in ("i145-run-20261206", "20261206-run-a", "a.b_c-1", "r1"):
