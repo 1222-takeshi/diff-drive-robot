@@ -21,6 +21,15 @@
 # is not overwritten; obstacles and house declare none and plain
 # has no YAML, so no dynamic recording is started for them, while
 # dynamic_clear's actor is recorded like the probes'.
+#
+# The /odom stream is also recorded for the whole phase, into
+# $RUN/arrival_odom.csv in the mapping phase's odom.csv shape
+# (Issue #368): the mapping recorders stop with that phase, so
+# until now no arrival record could show whether the driver
+# ever ticked with ENC silent (Issue #366). Observation only --
+# nothing here reads the file, and a recording failure is a
+# warning that never changes the driver's result or this
+# script's exit code.
 export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
@@ -85,9 +94,9 @@ for proc in "lib/ddr_base_driver/base_driver_node" \
   fi
 done
 # Refuse to start if the arrival phase is already running.
-if pgrep -f "lib/ddr_navigation/go_to_goal_node|tools.sim_eval.verify_arrival|tools.sim_eval.drive_arrival_probe|tools.sim_eval.record_dynamic" > /dev/null; then
-  echo "PREFLIGHT FAIL: go_to_goal / arrival driver / record_dynamic already running"
-  pgrep -af "lib/ddr_navigation/go_to_goal_node|tools.sim_eval.verify_arrival|tools.sim_eval.drive_arrival_probe|tools.sim_eval.record_dynamic"
+if pgrep -f "lib/ddr_navigation/go_to_goal_node|tools.sim_eval.verify_arrival|tools.sim_eval.drive_arrival_probe|tools.sim_eval.record_dynamic|tools.sim_eval.record_odom" > /dev/null; then
+  echo "PREFLIGHT FAIL: go_to_goal / arrival driver / record_dynamic / record_odom already running"
+  pgrep -af "lib/ddr_navigation/go_to_goal_node|tools.sim_eval.verify_arrival|tools.sim_eval.drive_arrival_probe|tools.sim_eval.record_dynamic|tools.sim_eval.record_odom"
   exit 1
 fi
 echo "preflight clean"
@@ -117,6 +126,43 @@ stop_dynamic_recording() {
   return $RECORDING_EXIT
 }
 
+# Stop the arrival phase's odom recorder: INT makes it write
+# its CSV, the wait is bounded, and a recorder that outlives it
+# is killed by PID so none is left behind (its CSV is then
+# missing, which later reading must treat as no record, never
+# as a clean one). Observation only (Issue #368): every failure
+# is a warning and the function always returns 0.
+PID_ODOM=""
+stop_odom_recording() {
+  if [ -z "$PID_ODOM" ]; then
+    return 0
+  fi
+  kill -INT $PID_ODOM 2>/dev/null
+  for _ in $(seq 1 15); do
+    kill -0 $PID_ODOM 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 $PID_ODOM 2>/dev/null; then
+    echo "warning: record_odom did not stop within 15 s of INT; killing it (arrival_odom.csv may be missing)"
+    kill -9 $PID_ODOM 2>/dev/null
+  fi
+  wait $PID_ODOM
+  ODOM_RECORDING_EXIT=$?
+  PID_ODOM=""
+  if [ "$ODOM_RECORDING_EXIT" != "0" ]; then
+    echo "warning: odom recording exited $ODOM_RECORDING_EXIT (see $RUN/record_odom_arrival.log)"
+  fi
+  return 0
+}
+
+# The odom recording starts before go_to_goal, whose startup
+# sleep gives discovery its time before any trial. The
+# mapping phase's odom.csv is a different file and stays as it
+# was.
+python3 -m tools.sim_eval.record_odom $RUN/arrival_odom.csv > $RUN/record_odom_arrival.log 2>&1 &
+PID_ODOM=$!
+echo "odom recording to $RUN/arrival_odom.csv (pid $PID_ODOM)"
+
 # The dynamic recording starts before the arrival driver, so the
 # whole phase is covered. scenario.yaml goes into the recording
 # directory too, which is what summarize_dynamic.py reads first.
@@ -129,6 +175,7 @@ if [ "$DYNAMIC_RECORDING" = "1" ]; then
   if ! kill -0 $PID_DYNAMIC 2>/dev/null; then
     echo "PREFLIGHT FAIL: record_dynamic exited at startup (see $RUN/record_dynamic_arrival.log)"
     cat $RUN/record_dynamic_arrival.log
+    stop_odom_recording
     exit 1
   fi
   echo "dynamic recording to $RUN/arrival_dynamic (pid $PID_DYNAMIC)"
@@ -143,6 +190,7 @@ if [ "$NGTG" != "1" ]; then
   echo "PREFLIGHT FAIL: expected exactly one go_to_goal_node"
   kill $PID_GTG 2>/dev/null
   stop_dynamic_recording
+  stop_odom_recording
   exit 1
 fi
 
@@ -171,6 +219,10 @@ if ! stop_dynamic_recording; then
     RESULT=1
   fi
 fi
+# After the dynamic recording, so the odom record also covers
+# whatever the driver left behind it. Warning only: $RESULT
+# above is the driver's, unchanged.
+stop_odom_recording
 # Record the phase exit code in $RUN/phase_results.json, next to the
 # mapping phase's record (Issue #249). The exit code is auxiliary
 # only -- the driver's result JSON stays authoritative -- and
