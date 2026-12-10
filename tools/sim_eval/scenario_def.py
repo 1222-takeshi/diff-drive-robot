@@ -1,6 +1,14 @@
-"""Load and validate scenario YAML and detect dynamic features (Issues #294/#295)."""
+"""Load and validate scenario YAML and detect dynamic features (Issues #294/#295).
+
+CLI: python3 -m tools.sim_eval.scenario_def --is-dynamic <scenario.yaml>
+exits 0 when the scenario declares dynamic features, 1 when it
+declares none and 2 on usage or input errors (Issue #329, so
+run_mapping.sh can key the dynamic recording on the declaration
+instead of the scenario name).
+"""
 
 import math
+import sys
 
 
 def load(path):
@@ -241,3 +249,21 @@ def unsupported_features(doc):
 
 def is_dynamic(doc):
     return bool(dynamic_features(doc))
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) != 2 or argv[0] != "--is-dynamic":
+        print("usage: scenario_def.py --is-dynamic <scenario.yaml>",
+              file=sys.stderr)
+        return 2
+    try:
+        doc = load(argv[1])
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0 if is_dynamic(doc) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

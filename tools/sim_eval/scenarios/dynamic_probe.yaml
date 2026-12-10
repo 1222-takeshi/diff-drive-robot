@@ -1,0 +1,110 @@
+# Probe scenario for the dynamic features no run has exercised yet
+# (Issue #329, docs/psim-lsim-dynamic-scenarios-plan.md section 2):
+# a triggered once actor with a segment speed, a dwell and a fixed
+# yaw, a hidden loop actor shown and hidden again, a door panel
+# opened and closed, and a repeating time event. This scenario is
+# outside registered evaluation and has no registered pass/fail
+# criteria; the recordings are observed with summarize_dynamic.py.
+# Coordinates are in the map frame (m / rad). The room and the
+# mapping route are the dynamic scenario's. The Unity mirror is
+# robots-unity-sim DiffDriveScenario.cs. Update both together.
+scenario: dynamic_probe
+
+room:
+  inner_width: 4.0
+  inner_depth: 4.0
+  wall_thickness: 0.05
+  wall_height: 1.0
+
+objects:
+  # Already visible: E_REPEAT shows it again, an idempotent action.
+  - name: B1
+    kind: box
+    center: [-0.55, -0.55]
+    size: [0.20, 0.20]
+    height: 0.40
+    initially_hidden: false
+
+actors:
+  - name: T1
+    kind: box
+    size: [0.20, 0.20]
+    height: 0.40
+    waypoints:
+      - [0.55, -0.55]
+      - {at: [0.55, 0.0], speed: 0.10, dwell: 3.0}
+      - [0.55, 0.55]
+    speed: 0.20
+    mode: once
+    initial_yaw: 0.7
+    face_motion: false
+    start:
+      type: triggered
+      trigger: {type: ego_within, center: [1.2, 0.0], radius: 0.25}
+  - name: H1
+    kind: box
+    size: [0.20, 0.20]
+    height: 0.40
+    waypoints:
+      - [-0.65, 0.65]
+      - [-0.25, 0.65]
+      - [-0.25, 0.25]
+      - [-0.65, 0.25]
+    speed: 0.20
+    mode: loop
+    start: {type: hidden}
+  # Door panel of D1: the first waypoint is the closed position,
+  # the second the open one; set_door moves it.
+  - name: DP1
+    kind: box
+    size: [0.40, 0.06]
+    height: 1.0
+    waypoints:
+      - [0.0, -0.65]
+      - [0.45, -0.65]
+    speed: 0.15
+    mode: once
+    start: {type: at_start}
+
+doorways:
+  - name: D1
+    rect: [-0.20, -0.68, 0.20, -0.62]
+    panel: DP1
+
+# One action per event, so the recorded event name identifies the
+# target. The ego_within circles sit on the mapping route's
+# corners; the route passes each of them once per lap.
+events:
+  - name: E_SHOW_H1
+    trigger: {type: ego_within, center: [1.2, 1.2], radius: 0.25}
+    actions:
+      - {type: show, target: H1}
+  - name: E_OPEN_D1
+    trigger: {type: ego_within, center: [-1.2, 1.2], radius: 0.25}
+    actions:
+      - {type: set_door, doorway: D1, open: true}
+  - name: E_HIDE_H1
+    trigger: {type: ego_within, center: [-1.2, -1.2], radius: 0.25}
+    actions:
+      - {type: hide, target: H1}
+  - name: E_CLOSE_D1
+    trigger: {type: ego_within, center: [1.2, -1.2], radius: 0.25}
+    actions:
+      - {type: set_door, doorway: D1, open: false}
+  - name: E_REPEAT
+    # Same startup margin as dynamic.yaml's E1, then every 30 s.
+    trigger: {type: time, at: 120.0}
+    repeat_every: 30.0
+    actions:
+      - {type: show, target: B1}
+
+mapping_route:
+  lap_waypoints:
+    - [1.2, 0.0]
+    - [1.2, 1.2]
+    - [-1.2, 1.2]
+    - [-1.2, -1.2]
+    - [1.2, -1.2]
+    - [1.2, 0.0]
+    - [0.0, 0.0]
+  laps: 2

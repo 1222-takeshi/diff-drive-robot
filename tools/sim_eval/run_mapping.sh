@@ -10,9 +10,16 @@
 # (see docs/sim-cam-arrival-verification.md).
 #
 # SCENARIO selects the environment the (separately built) player
-# shows: plain (default), obstacles, house or dynamic. The
-# registered scenarios are in docs/sim-cam-extra-scenarios.md
-# (Issue #182). Dynamic verifies actor and event recording (Issue #295).
+# shows: plain (default), obstacles, house, dynamic or
+# dynamic_probe. The registered scenarios are in
+# docs/sim-cam-extra-scenarios.md (Issue #182). Dynamic verifies
+# actor and event recording (Issue #295) and dynamic_probe probes
+# the dynamic features no run has exercised yet (Issue #329);
+# neither has registered criteria. The dynamic recording starts
+# when the scenario YAML declares dynamic features
+# (scenario_def.py dynamic_features), not by scenario name: the
+# registered scenarios declare none and plain has no YAML, so
+# their runs are unchanged.
 # SCENARIO also picks the drive_mapping route (house drives its registered
 # 14-point lap; obstacles drives its registered route -- the
 # square circuit plus a reverse lap, as amended on 2026-11-29)
@@ -39,12 +46,20 @@ case "$SCENARIO" in
   obstacles) ROUTE_ARG="--route obstacles" ;;
   house) ROUTE_ARG="--route house" ;;
   dynamic) ROUTE_ARG="--route dynamic" ;;
-  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles, house or dynamic)"; exit 2 ;;
+  dynamic_probe) ROUTE_ARG="--route dynamic_probe" ;;
+  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles, house, dynamic or dynamic_probe)"; exit 2 ;;
 esac
 echo "scenario: $SCENARIO"
 echo "$SCENARIO" > $RUN/scenario.txt
+DYNAMIC_RECORDING=0
 if [ "$SCENARIO" != "plain" ]; then
   cp tools/sim_eval/scenarios/$SCENARIO.yaml $RUN/scenario.yaml
+  python3 -m tools.sim_eval.scenario_def --is-dynamic $RUN/scenario.yaml
+  case $? in
+    0) DYNAMIC_RECORDING=1 ;;
+    1) ;;
+    *) echo "cannot read the scenario YAML: $RUN/scenario.yaml"; exit 2 ;;
+  esac
 fi
 
 # Supplied parameter files (Issue #293): the session runner copies
@@ -106,7 +121,7 @@ PID_R4=$!
 python3 -m tools.sim_eval.record_map_pose $RUN/map_pose.csv > $RUN/record_map_pose.log 2>&1 &
 PID_R5=$!
 PID_R6=""
-if [ "$SCENARIO" = "dynamic" ]; then
+if [ "$DYNAMIC_RECORDING" = "1" ]; then
   python3 -m tools.sim_eval.record_dynamic $RUN/scenario.yaml $RUN > $RUN/record_dynamic.log 2>&1 &
   PID_R6=$!
 fi
