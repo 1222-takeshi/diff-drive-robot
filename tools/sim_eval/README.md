@@ -718,8 +718,8 @@ as JSON, optionally written with `--report`). With
 finished run is classified by `retry_policy.py` and re-run while
 the decision allows, keeping the same suite membership; without
 it, no element is retried (the runner holds no limit of its
-own). The suite aggregation table is a separate split item
-(Issue #291).
+own). The suite aggregation table is
+aggregate_suite.py (Issue #291, next section).
 
 Exit codes: 0 every element's final session completed with exit
 code 0; 1 aborted (an element was refused); 2 the suite
@@ -750,6 +750,44 @@ sessions:
     run_id: i290-suite-20261210-p1
   - directive: directives/house.yaml
     target: {commit: <another commit>}
+```
+
+## aggregate_suite.py — the suite aggregation and comparison tables (Issue #291)
+
+The aggregation layer of stage-3 design 1: it gathers the
+`result_summary.json` files (result summary format version 1)
+of a suite's runs into two tables owned by the 2-wheel side.
+The aggregation table is a run × evaluation-kind matrix of
+statuses plus the counts (runs counted, passes, ...) taken
+over the canonical entries only, following the canonical-file
+rules of the format's section 7: non-canonical entries stay
+visible but are never counted, and a run/kind whose canonical
+file cannot be determined is counted nowhere. The
+version-comparison table groups the counted entries of one
+scenario and kind by the subject version (`subject.git_sha`,
+the session's target.commit) and puts the status and the main
+metrics side by side. Neither table judges anything: statuses
+and metrics are copies of the tools' recorded results, and
+the comparison never says which version is better. Cross-track
+aggregation stays with the base side (S0 agreement).
+
+Inputs mix run directories (a directory without
+`result_summary.json` is converted in memory with
+`convert_result_summary.py`, writing nothing), summary files,
+and suite reports (`run_suite.py --report`): a suite report
+contributes each element's final run from the archive root.
+The canonical flag is the converter's; an older summary entry
+without the flag has its canonical file re-derived from the
+run's manifest and the group's source files with the same
+rules. The tables are printed as JSON (or written with
+`--out`), and `--markdown` renders them as Markdown tables.
+
+```
+python3 -m tools.sim_eval.aggregate_suite \
+    [<run_dir or result_summary.json> ...] \
+    [--suite-report <suite-report.json>] \
+    [--archive-root ~/workspace/ddr-wt] \
+    [--out tables.json] [--markdown]
 ```
 
 ## retry_policy.py — retries of error and invalid runs (Issue #266)
