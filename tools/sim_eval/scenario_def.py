@@ -10,7 +10,8 @@ def load(path):
     try:
         with open(path, encoding="utf-8") as source:
             doc = yaml.safe_load(source)
-    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+    except (OSError, yaml.YAMLError, ValueError, KeyError, AttributeError,
+            OverflowError) as exc:
         raise ValueError(f"{path}: cannot load scenario YAML: {exc}") from exc
     if not isinstance(doc, dict):
         raise ValueError(f"{path}: scenario YAML must contain a mapping")

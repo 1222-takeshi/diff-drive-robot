@@ -1,5 +1,6 @@
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from tools.sim_eval import scenario_def
 
@@ -7,6 +8,17 @@ SCENARIOS = Path(__file__).parent / "scenarios"
 
 
 class ScenarioDefinition(unittest.TestCase):
+    def test_load_reports_source_for_unreadable_and_invalid_yaml(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "scenario.yaml"
+            with self.assertRaisesRegex(ValueError, "scenario.yaml"):
+                scenario_def.load(path)
+            for content in ("[", "[]", "scenario: !!bool nope"):
+                with self.subTest(content=content):
+                    path.write_text(content, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "scenario.yaml"):
+                        scenario_def.load(path)
+
     def test_scenario_files(self):
         for name, features in (
             ("dynamic", {"actors", "events", "hidden_objects"}),
