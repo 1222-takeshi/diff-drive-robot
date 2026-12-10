@@ -32,7 +32,9 @@ actors:
 
 events:
   - name: E1
-    trigger: {type: time, at: 30.0}
+    # Leave startup margin after player launch so deploy, recorders, and
+    # driving are active before E1 fires (observed: truth ~39 s, driving ~73 s).
+    trigger: {type: time, at: 120.0}
     actions:
       - {type: show, target: B1}
 

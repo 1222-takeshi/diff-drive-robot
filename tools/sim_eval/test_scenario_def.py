@@ -32,6 +32,12 @@ class ScenarioDefinition(unittest.TestCase):
                 self.assertEqual(scenario_def.is_dynamic(doc), bool(features))
                 self.assertEqual(scenario_def.unsupported_features(doc), set())
 
+    def test_dynamic_scenario_e1_trigger_time(self):
+        doc = scenario_def.load(SCENARIOS / "dynamic.yaml")
+        e1_events = [event for event in doc["events"] if event["name"] == "E1"]
+        self.assertEqual(len(e1_events), 1)
+        self.assertEqual(e1_events[0]["trigger"], {"type": "time", "at": 120.0})
+
     def test_feature_detection_requires_an_actor_list(self):
         doc = {"scenario": "test", "actors": {"name": "A"},
                "objects": None, "doorways": None}
