@@ -13,8 +13,9 @@ the read side, and retry handling stays inside the suite runner
 fail is never retried, the limit comes from the F-4
 pre-registration via --max-retries).
 
-The loop directive is a YAML file (format_version 1, the only
-version; the design document is the format's canonical record):
+The loop directive is a YAML file (format_version 1 for an
+executed round, or 2 when the directive names its mode; the
+design document is the format's canonical record):
 
     format_version: 1
     loop_id: i301-loop-20261210        # optional
@@ -46,6 +47,25 @@ directive's directory. The baseline definition is a JSON file
 form the baseline side. Registering or replacing a baseline is
 manual work by design: the loop never updates it, whatever the
 outcome.
+
+Format version 2 also admits a read-only replay, which is not
+an executed round: no suite runs, and the current side is a
+named set of archived runs compared retrospectively with the
+same reading, pairing and detection code.
+
+    format_version: 2
+    mode: replay
+    loop_id: i301-loop-replay-20261210
+    baseline: baselines/plain3.json
+    replay:
+      current_runs: [i290-suite3-20261210-plain]
+
+A replay directive carries no ``suite`` or ``suite_sha256``.
+Its report carries ``mode: replay`` and a ``replay`` block
+stating that nothing was executed, together with the path and
+SHA-256 of the directive (when the CLI supplies it), the
+baseline definition, and each side's result summary and run
+manifest. The archived runs and the baseline are never changed.
 
 Comparison follows the contract in the design document: entries
 are paired by (scenario, kind); when one side holds several
@@ -97,7 +117,8 @@ from tools.sim_eval import run_suite
 from tools.sim_eval import sim_occupancy
 
 FORMAT_VERSION = 1
-KNOWN_FORMAT_VERSIONS = (1,)
+KNOWN_FORMAT_VERSIONS = (1, 2)
+MODES = ("execute", "replay")
 BASELINE_FORMAT = "loop-baseline"
 BASELINE_VERSION = 1
 SUMMARY_FORMAT = "result-summary"
@@ -128,7 +149,8 @@ class Loop:
     rule dicts (kind / metric / direction / max_regression).
     `suite_sha256` is the declared SHA-256 of the suite
     directive file (lowercase hex), or None when the directive
-    does not declare one.
+    does not declare one. A replay has no suite path; its
+    `replay_current_runs` names the archived current side.
     """
 
     format_version: int
@@ -138,6 +160,8 @@ class Loop:
     baseline_path: Path
     metric_rules: list
     suite_sha256: str = None
+    mode: str = "execute"
+    replay_current_runs: list = None
 
 
 def file_sha256(path):
@@ -240,18 +264,51 @@ def validate_loop(raw, base_dir="."):
                         f"known loop directive version "
                         f"{KNOWN_FORMAT_VERSIONS}")
     base = Path(base_dir)
+    if version == 1 and ("mode" in raw or "replay" in raw):
+        raise LoopError("mode/replay: format_version 2 is "
+                        "required; version 1 is an executed round")
+    mode = raw.get("mode", "execute")
+    if mode not in MODES:
+        raise LoopError(f"mode: one of {MODES}; got {mode!r}")
+    replay = raw.get("replay")
     suite = raw.get("suite")
-    if not isinstance(suite, str) or not suite:
-        raise LoopError("suite: the suite directive path (a "
-                        "string) is required")
     suite_sha256 = raw.get("suite_sha256")
-    if suite_sha256 is not None:
-        if not isinstance(suite_sha256, str) \
-                or not _SHA256_RE.fullmatch(suite_sha256.strip()):
-            raise LoopError("suite_sha256: a SHA-256 hex digest "
-                            "(64 hexadecimal characters) is "
-                            f"required; got {suite_sha256!r}")
-        suite_sha256 = suite_sha256.strip().lower()
+    suite_path = None
+    replay_current_runs = None
+    if mode == "replay":
+        if suite is not None or suite_sha256 is not None:
+            raise LoopError("replay: suite and suite_sha256 must "
+                            "be absent; a replay executes nothing")
+        if not isinstance(replay, dict):
+            raise LoopError("replay: a mapping holding "
+                            "current_runs is required")
+        current_runs = replay.get("current_runs")
+        if not isinstance(current_runs, list) or not current_runs \
+                or not all(isinstance(r, str) and r
+                           for r in current_runs):
+            raise LoopError("replay.current_runs: a non-empty "
+                            "list of run_id strings is required")
+        if len(set(current_runs)) != len(current_runs):
+            raise LoopError("replay.current_runs: run_id values "
+                            "must not repeat")
+        replay_current_runs = list(current_runs)
+    else:
+        if replay is not None:
+            raise LoopError("replay: only mode replay may carry "
+                            "a replay block")
+        if not isinstance(suite, str) or not suite:
+            raise LoopError("suite: the suite directive path (a "
+                            "string) is required")
+        if suite_sha256 is not None:
+            if not isinstance(suite_sha256, str) \
+                    or not _SHA256_RE.fullmatch(
+                        suite_sha256.strip()):
+                raise LoopError(
+                    "suite_sha256: a SHA-256 hex digest "
+                    "(64 hexadecimal characters) is required; "
+                    f"got {suite_sha256!r}")
+            suite_sha256 = suite_sha256.strip().lower()
+        suite_path = base / suite
     baseline = raw.get("baseline")
     if not isinstance(baseline, str) or not baseline:
         raise LoopError("baseline: the baseline definition path "
@@ -267,9 +324,10 @@ def validate_loop(raw, base_dir="."):
     elif not isinstance(loop_id, str) or not loop_id:
         raise LoopError("loop_id: a non-empty string is required")
     return Loop(format_version=version, loop_id=loop_id,
-                memo=memo, suite_path=base / suite,
+                memo=memo, suite_path=suite_path,
                 baseline_path=base / baseline, metric_rules=rules,
-                suite_sha256=suite_sha256)
+                suite_sha256=suite_sha256, mode=mode,
+                replay_current_runs=replay_current_runs)
 
 
 # --- Reading result summaries -------------------------------------------
@@ -554,6 +612,41 @@ def detect_regressions(cells, metric_rules):
     return findings, notes
 
 
+def _input_ref(role, path, run_id=None):
+    """One replay input's provenance: its path and SHA-256.
+
+    A missing file keeps its path with a null hash; the reading
+    problems in the report say what its absence meant."""
+    path = Path(path)
+    ref = {"role": role}
+    if run_id is not None:
+        ref["run_id"] = run_id
+    ref["path"] = str(path)
+    ref["sha256"] = file_sha256(path) if path.is_file() else None
+    return ref
+
+
+def _replay_inputs(loop, baseline, current_ids, archive_root,
+                   directive_path=None):
+    """The files a replay read, in reading order."""
+    inputs = []
+    if directive_path is not None:
+        inputs.append(_input_ref("loop_directive", directive_path))
+    inputs.append(_input_ref("baseline_definition",
+                             loop.baseline_path))
+    for role, run_ids in (("baseline", baseline["runs"]),
+                          ("current", current_ids)):
+        for run_id in run_ids:
+            run_dir = Path(archive_root) / run_id
+            inputs.append(_input_ref(f"{role}_summary",
+                                     run_dir / SUMMARY_NAME,
+                                     run_id=run_id))
+            inputs.append(_input_ref(f"{role}_manifest",
+                                     run_dir / MANIFEST_NAME,
+                                     run_id=run_id))
+    return inputs
+
+
 # --- The round -------------------------------------------------------------
 
 
@@ -579,12 +672,15 @@ def _current_run_ids(suite_report):
 def run_loop(raw_loop, components, base_dir=".",
              max_retries=None,
              expected_minutes=rs.DEFAULT_EXPECTED_MINUTES,
-             archive_root=None, suite_runner=None, log=None):
-    """Run one round of the loop; return (exit_code, report).
+             archive_root=None, suite_runner=None, log=None,
+             directive_path=None):
+    """Run one round, or one replay; return (exit_code, report).
 
     `suite_runner` is the connection point the unit tests
     substitute; it defaults to run_suite.run_suite over the
-    suite directive the loop directive names."""
+    suite directive the loop directive names. A replay never
+    calls it: the current side comes from the archived runs the
+    directive names."""
     log = log or (lambda line: print(line, file=sys.stderr))
     suite_runner = suite_runner or _default_suite_runner
     if archive_root is None:
@@ -604,7 +700,8 @@ def run_loop(raw_loop, components, base_dir=".",
     report["loop_format_version"] = loop.format_version
     if loop.memo is not None:
         report["memo"] = loop.memo
-    report["max_retries"] = max_retries
+    if loop.mode == "execute":
+        report["max_retries"] = max_retries
 
     try:
         baseline = load_baseline(loop.baseline_path, archive_root)
@@ -624,59 +721,73 @@ def run_loop(raw_loop, components, base_dir=".",
         report["finished_at"] = rs.now_iso()
         return EXIT_INVALID, report
 
-    suite_info = {"directive": str(loop.suite_path)}
-    actual_sha256 = None
-    try:
-        actual_sha256 = file_sha256(loop.suite_path)
-    except OSError as e:
-        if loop.suite_sha256 is not None:
+    aborted = False
+    if loop.mode == "replay":
+        report["mode"] = "replay"
+        current_ids = list(loop.replay_current_runs)
+        report["replay"] = {
+            "executed": False,
+            "description": ("read-only retrospective comparison "
+                            "of archived records; no suite was "
+                            "executed"),
+            "current_runs": current_ids,
+            "inputs": _replay_inputs(
+                loop, baseline, current_ids, archive_root,
+                directive_path=directive_path)}
+    else:
+        suite_info = {"directive": str(loop.suite_path)}
+        actual_sha256 = None
+        try:
+            actual_sha256 = file_sha256(loop.suite_path)
+        except OSError as e:
+            if loop.suite_sha256 is not None:
+                report["suite"] = suite_info
+                report["result"] = "invalid"
+                report["detail"] = (f"suite directive: cannot read "
+                                    f"{loop.suite_path} to verify "
+                                    f"suite_sha256: {e}")
+                report["finished_at"] = rs.now_iso()
+                return EXIT_INVALID, report
+        if actual_sha256 is not None:
+            sha256_block = {"actual": actual_sha256}
+            if loop.suite_sha256 is not None:
+                sha256_block["declared"] = loop.suite_sha256
+            suite_info["sha256"] = sha256_block
+        if loop.suite_sha256 is not None \
+                and actual_sha256 != loop.suite_sha256:
             report["suite"] = suite_info
             report["result"] = "invalid"
-            report["detail"] = (f"suite directive: cannot read "
-                                f"{loop.suite_path} to verify "
-                                f"suite_sha256: {e}")
+            report["detail"] = (
+                f"suite_sha256 mismatch: the loop directive "
+                f"declares {loop.suite_sha256} but the suite "
+                f"directive file hashes to {actual_sha256}; "
+                f"the suite was not run")
             report["finished_at"] = rs.now_iso()
             return EXIT_INVALID, report
-    if actual_sha256 is not None:
-        sha256_block = {"actual": actual_sha256}
-        if loop.suite_sha256 is not None:
-            sha256_block["declared"] = loop.suite_sha256
-        suite_info["sha256"] = sha256_block
-    if loop.suite_sha256 is not None \
-            and actual_sha256 != loop.suite_sha256:
+        try:
+            raw_suite = run_suite.load_suite(loop.suite_path)
+        except run_suite.SuiteError as e:
+            report["suite"] = suite_info
+            report["result"] = "invalid"
+            report["detail"] = f"suite directive: {e}"
+            report["finished_at"] = rs.now_iso()
+            return EXIT_INVALID, report
+        suite_exit, suite_report = suite_runner(
+            raw_suite, components, str(loop.suite_path.parent),
+            max_retries, expected_minutes, archive_root)
+        suite_info["exit_code"] = suite_exit
+        suite_info["report"] = suite_report
         report["suite"] = suite_info
-        report["result"] = "invalid"
-        report["detail"] = (
-            f"suite_sha256 mismatch: the loop directive "
-            f"declares {loop.suite_sha256} but the suite "
-            f"directive file hashes to {actual_sha256}; "
-            f"the suite was not run")
-        report["finished_at"] = rs.now_iso()
-        return EXIT_INVALID, report
-    try:
-        raw_suite = run_suite.load_suite(loop.suite_path)
-    except run_suite.SuiteError as e:
-        report["suite"] = suite_info
-        report["result"] = "invalid"
-        report["detail"] = f"suite directive: {e}"
-        report["finished_at"] = rs.now_iso()
-        return EXIT_INVALID, report
-    suite_exit, suite_report = suite_runner(
-        raw_suite, components, str(loop.suite_path.parent),
-        max_retries, expected_minutes, archive_root)
-    suite_info["exit_code"] = suite_exit
-    suite_info["report"] = suite_report
-    report["suite"] = suite_info
-    if suite_exit == run_suite.EXIT_INVALID:
-        report["result"] = "invalid"
-        report["detail"] = ("the suite directive was refused by "
-                            "the suite runner")
-        report["finished_at"] = rs.now_iso()
-        return EXIT_INVALID, report
-    aborted = suite_exit in (run_suite.EXIT_REFUSED,
-                             run_suite.EXIT_INFRA_ABORT)
+        if suite_exit == run_suite.EXIT_INVALID:
+            report["result"] = "invalid"
+            report["detail"] = ("the suite directive was refused by "
+                                "the suite runner")
+            report["finished_at"] = rs.now_iso()
+            return EXIT_INVALID, report
+        aborted = suite_exit in (run_suite.EXIT_REFUSED,
+                                 run_suite.EXIT_INFRA_ABORT)
 
-    current_ids = _current_run_ids(suite_report)
+        current_ids = _current_run_ids(suite_report)
     current_entries, current_problems = load_run_entries(
         current_ids, archive_root)
     report["current"] = {"runs": current_ids,
@@ -711,6 +822,10 @@ def render_summary(report):
     lines.append(f"- 結果: {report.get('result')}")
     if report.get("detail"):
         lines.append(f"- 詳細: {report['detail']}")
+    if report.get("mode") == "replay":
+        lines.append("- 実行形態: replay（保管済み記録の"
+                     "読み取り専用比較。スイートは実行して"
+                     "いない）")
     suite = report.get("suite") or {}
     inner = suite.get("report") or {}
     if inner.get("suite_id"):
@@ -780,7 +895,7 @@ def main(argv=None):
                     "suite, a baseline comparison and regression "
                     "detection (Issue #301).")
     parser.add_argument("loop",
-                        help="loop directive YAML (format_version 1)")
+                        help="loop directive YAML (format_version 1 or 2)")
     parser.add_argument("--max-retries", type=int, default=None,
                         help="retry limit per suite element, as "
                              "fixed by the F-4 pre-registration; "
@@ -844,7 +959,8 @@ def main(argv=None):
     exit_code, report = run_loop(
         raw, components, base_dir=str(Path(args.loop).parent),
         max_retries=args.max_retries,
-        expected_minutes=args.expected_minutes)
+        expected_minutes=args.expected_minutes,
+        directive_path=Path(args.loop))
     if args.report:
         Path(args.report).write_text(
             json.dumps(report, ensure_ascii=False, indent=2) + "\n",
