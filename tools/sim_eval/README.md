@@ -493,8 +493,8 @@ python3 -m tools.sim_eval.deploy_target <commit> [--container rus-ros-jazzy] [--
 The component the stage-2 session runner uses for the player phase
 (docs/psim-lsim-stage2-design.md, design 4). The player's scenario
 is fixed at build time by `DD_SCENARIO`, so plain / obstacles /
-house / dynamic are separate builds, and the build always runs the scene
-generation (`DiffDriveProjectSetup.BuildScene`) before the player
+house / dynamic / dynamic_probe are separate builds, and the build
+always runs the scene generation (`DiffDriveProjectSetup.BuildScene`) before the player
 build (`BuildMacPlayer`), which does not regenerate an existing
 scene. A build is skipped when the previous build record shows the
 same robots-unity-sim commit and scenario and the app still exists;
@@ -622,18 +622,31 @@ sim-base side's F-4).
 Exit codes: 0 on success, 1 when the current occupancy state
 refuses the operation, 2 on usage or file errors.
 
-## Dynamic scenario verification (Issue #295)
+## Dynamic scenario verification (Issues #295, #329)
 
 - `scenarios/dynamic.yaml` defines the verification scenario for dynamic
-  actors and events. It has no registered evaluation criteria. Keep it
-  in sync with `DiffDriveScenario.cs` in robots-unity-sim. For a
-  verification directive, select `phases: [player, deploy, mapping, cleanup, archive]`.
+  actors and events, and `scenarios/dynamic_probe.yaml` the probe for
+  the features no run has exercised yet (a triggered once actor, a
+  hidden loop actor, a door panel, a repeating time event;
+  `docs/psim-lsim-dynamic-scenarios-plan.md` section 2). Neither has
+  registered evaluation criteria. Keep both in sync with
+  `DiffDriveScenario.cs` in robots-unity-sim. For a verification
+  directive, select `phases: [player, deploy, mapping, cleanup, archive]`.
 - `scenario_def.py` validates scenario YAML and detects dynamic features.
   `run_session.py` uses it to refuse invalid declarations and features
-  the player does not support.
+  the player does not support. Its `--is-dynamic` CLI exits 0 when a
+  scenario declares dynamic features and 1 when it declares none.
 - `record_dynamic.py <scenario.yaml> <out_dir>` records actor truth to
   `actor_<name>.csv` and fired events to `events.jsonl` on shutdown.
-  `run_mapping.sh` starts this recorder when `SCENARIO=dynamic`.
+  `run_mapping.sh` starts this recorder when the scenario YAML declares
+  dynamic features, not by scenario name; the registered scenarios
+  declare none and plain has no YAML, so their runs are unchanged.
+- `summarize_dynamic.py <run_dir>` writes `dynamic_result.json` from a
+  run's recordings: event firing times, per-actor samples, ranges,
+  intervals and waypoint approaches, and the saved grid's occupied
+  cells near each actor's recorded path, in each doorway rect and in
+  each object's footprint. Observation only -- no verdict, and a
+  missing optional recording is named in `missing_files`.
 
 ## run_session.py — the batch session runner (Issue #264)
 
