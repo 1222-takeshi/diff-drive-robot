@@ -139,6 +139,37 @@ python3 -m tools.sim_eval.eval_odom --odom odom.csv --truth truth.csv [--out res
   JUDGED`. Exit code is 0 (all given checks passed, or aggregation
   only), 1 (a given check failed), or 2 (usage or input error).
 
+## drive_scenario.py — S01–S04 odometry trials (Issue #298)
+
+Drives one straight, forward/reverse, turn-return, or forward/turn
+scenario using `/odom` feedback and `/cmd_vel`. A drive segment
+measures signed displacement projected onto its starting heading and
+corrects yaw toward that heading. A turn segment rotates in place and
+measures signed rotation using unwrapped yaw.
+
+```
+python3 -m tools.sim_eval.drive_scenario [--scenario S01] [--direction ccw] \
+    [--turn-mode return] [--speed 0.15] scenario_record.json
+```
+
+Run in a ROS 2 environment with the sim stack running. The defaults are
+shown above. Direction is `ccw` or `cw`. Use `--turn-mode return` or
+`--turn-mode same` for S03 only. The linear speed setting must be
+greater than 0 and at most 0.20 m/s. The controller uses a minimum
+magnitude of 0.03 m/s until a drive segment reaches its target.
+
+The JSON records `scenario`, `direction`, `speed`, and, for S03,
+`turn_mode`. The `run_start` and `run_end` fields are in simulation
+seconds. Each completed entry in `segments` has a zero-based `index`,
+a `segment` such as `["drive", 1.0]`, and an `end` in simulation
+seconds. A timeout or interruption after the run starts preserves
+the completed entries. Exit codes are 0 for completion, 1 for a
+startup or segment timeout or interruption, and 2 for invalid CLI
+arguments or missing ROS dependencies.
+
+See [Real scenario correspondence](../../docs/real-scenario-correspondence.md)
+for the per-trial recording and odometry aggregation procedure.
+
 ## verify_nav2.py — Nav2 autonomous driving (Issue #115)
 
 Drives the Unity simulator through a sequence of `NavigateToPose`
