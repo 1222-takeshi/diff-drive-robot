@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -165,6 +166,24 @@ class TestValidateLoop(LoopTestCase):
         del raw["suite"]
         with self.assertRaises(run_loop.LoopError):
             run_loop.validate_loop(raw, base_dir=str(self.root))
+
+    def test_suite_sha256_absent(self):
+        loop = run_loop.validate_loop(make_loop(),
+                                      base_dir=str(self.root))
+        self.assertIsNone(loop.suite_sha256)
+
+    def test_suite_sha256_accepted_and_normalized(self):
+        digest = "AB" * 32
+        loop = run_loop.validate_loop(
+            make_loop(suite_sha256=digest), base_dir=str(self.root))
+        self.assertEqual(loop.suite_sha256, digest.lower())
+
+    def test_suite_sha256_malformed(self):
+        for bad in ("abc", "g" * 64, "a" * 63, "a" * 65, 1234):
+            with self.assertRaises(run_loop.LoopError):
+                run_loop.validate_loop(
+                    make_loop(suite_sha256=bad),
+                    base_dir=str(self.root))
 
     def test_unknown_version(self):
         with self.assertRaises(run_loop.LoopError):
@@ -357,6 +376,45 @@ class TestRunLoop(LoopTestCase):
         exit_code, report = self.run_loop(runner)
         self.assertEqual(exit_code, run_loop.EXIT_INVALID)
         self.assertEqual(runner.calls, [])
+
+    def suite_digest(self):
+        return hashlib.sha256(
+            (self.root / "suite.yaml").read_bytes()).hexdigest()
+
+    def test_suite_sha256_match_runs(self):
+        self.write_baseline_runs([BASE_RUN])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK,
+                                 [CUR_OK])
+        exit_code, report = self.run_loop(
+            runner, raw=make_loop(suite_sha256=self.suite_digest()))
+        self.assertEqual(exit_code, run_loop.EXIT_OK)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(report["suite"]["sha256"],
+                         {"declared": self.suite_digest(),
+                          "actual": self.suite_digest()})
+
+    def test_suite_sha256_mismatch_refuses_to_run(self):
+        self.write_baseline_runs([BASE_RUN])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK,
+                                 [CUR_OK])
+        declared = "0" * 64
+        exit_code, report = self.run_loop(
+            runner, raw=make_loop(suite_sha256=declared))
+        self.assertEqual(exit_code, run_loop.EXIT_INVALID)
+        self.assertEqual(report["result"], "invalid")
+        self.assertEqual(runner.calls, [])
+        self.assertIn("suite_sha256 mismatch", report["detail"])
+        self.assertEqual(report["suite"]["sha256"],
+                         {"declared": declared,
+                          "actual": self.suite_digest()})
+
+    def test_no_suite_sha256_in_report_when_undeclared(self):
+        self.write_baseline_runs([BASE_RUN])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK,
+                                 [CUR_OK])
+        exit_code, report = self.run_loop(runner)
+        self.assertEqual(exit_code, run_loop.EXIT_OK)
+        self.assertNotIn("sha256", report["suite"])
 
     def test_summary_renders(self):
         self.write_baseline_runs([BASE_RUN])
