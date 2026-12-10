@@ -26,10 +26,13 @@
 # $RUN/arrival_odom.csv in the mapping phase's odom.csv shape
 # (Issue #368): the mapping recorders stop with that phase, so
 # until now no arrival record could show whether the driver
-# ever ticked with ENC silent (Issue #366). Observation only --
-# nothing here reads the file, and a recording failure is a
+# ever ticked with ENC silent (Issue #366). Observation only:
+# after the cleanup below, its coverage of the truth range and
+# the trial intervals is saved to $RUN/arrival_odom_coverage.json
+# (Issue #376), and a recording or coverage failure is a
 # warning that never changes the driver's result or this
-# script's exit code.
+# script's exit code. The coverage file is not phase-recorded
+# and stays out of the manifest.
 export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
@@ -155,6 +158,32 @@ stop_odom_recording() {
   return 0
 }
 
+# Save the odom coverage observation (Issue #376) for the run:
+# arrival_odom_coverage reads the finished arrival_odom.csv,
+# the driver's truth CSV and result JSON (the probe names in
+# probe mode) and prints JSON; missing inputs are reported as
+# absent, not an error. Observation only, with no timeout --
+# the inputs are small local files. The JSON lands through a
+# temporary file; any failure removes it and any stale coverage
+# JSON and leaves only a warning and the log, and the function
+# always returns 0. It is never phase-recorded: the result
+# converter takes a phase's recorded file as canonical, so
+# coverage must not become the arrival record.
+write_odom_coverage() {
+  COVERAGE_TMP="$RUN/.arrival_odom_coverage.json.tmp"
+  if python3 -m tools.sim_eval.arrival_odom_coverage "$RUN" \
+       --truth "$DRIVER_TRUTH_FILE" --result "$DRIVER_RESULT_FILE" \
+       > "$COVERAGE_TMP" 2> "$RUN/arrival_odom_coverage.log" \
+     && mv "$COVERAGE_TMP" "$RUN/arrival_odom_coverage.json" \
+          2>> "$RUN/arrival_odom_coverage.log"; then
+    echo "odom coverage: $RUN/arrival_odom_coverage.json"
+  else
+    rm -f "$COVERAGE_TMP" "$RUN/arrival_odom_coverage.json"
+    echo "warning: odom coverage failed (see $RUN/arrival_odom_coverage.log)"
+  fi
+  return 0
+}
+
 # The odom recording starts before go_to_goal, whose startup
 # sleep gives discovery its time before any trial. The
 # mapping phase's odom.csv is a different file and stays as it
@@ -197,6 +226,7 @@ fi
 if [ "$ARRIVAL_MODE" = "probe" ]; then
   DRIVER_TOOL=tools.sim_eval.drive_arrival_probe
   DRIVER_RESULT_FILE=arrival_probe_result.json
+  DRIVER_TRUTH_FILE=arrival_probe_truth.csv
   DRIVER_COMMAND="python3 -m $DRIVER_TOOL $RUN/scenario.yaml $RUN/arrival_probe_result.json --truth-csv $RUN/arrival_probe_truth.csv"
   python3 -m tools.sim_eval.drive_arrival_probe $RUN/scenario.yaml \
     $RUN/arrival_probe_result.json \
@@ -204,6 +234,7 @@ if [ "$ARRIVAL_MODE" = "probe" ]; then
 else
   DRIVER_TOOL=tools.sim_eval.verify_arrival
   DRIVER_RESULT_FILE=arrival_result.json
+  DRIVER_TRUTH_FILE=arrival_truth.csv
   DRIVER_COMMAND="python3 -m $DRIVER_TOOL $RUN/arrival_result.json --summary $RUN/arrival_result.txt --truth-csv $RUN/arrival_truth.csv $SCENARIO_ARG"
   # $SCENARIO_ARG is intentionally unquoted: it is empty or
   # "--scenario <name>".
@@ -246,6 +277,10 @@ python3 -m tools.sim_eval.write_run_manifest $RUN \
 pkill -9 -f "lib/ddr_navigation/go_to_goal_node" 2>/dev/null
 pkill -9 -f "ros2 launch ddr_navigation go_to_goal_sim.launch.py" 2>/dev/null
 sleep 2
+# Every input is final and the phase record and manifest are
+# already written, so the observation cannot feed back into
+# either. A non-zero driver still reaches here.
+write_odom_coverage
 ls -la $RUN
 echo RUN-DONE
 exit $RESULT
