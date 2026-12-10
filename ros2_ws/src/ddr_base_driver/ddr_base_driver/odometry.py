@@ -223,6 +223,22 @@ class EncoderOdometry:
         self.y += ds * math.sin(self.theta + dtheta / 2.0)
         self.theta = _wrap(self.theta + dtheta)
 
+    def flush_pending_gyro(self, now):
+        """Apply gyro integrated since the last ENC line to theta (#364).
+
+        The caller decides that ENC has been silent long enough (the node's
+        integer-nanosecond timeout decision); this only applies the pending
+        amount. take_gyro() makes that amount count once, which is not an
+        episode latch: IMU lines arriving during the silence integrate a new
+        amount that a later call applies on its own. Gyro only, never before
+        the first ENC line (or after reset), and a stale IMU leaves both
+        theta and the pending amount untouched. No extrapolation past the
+        last IMU line, and x/y, velocities and diagnostics do not move.
+        """
+        if self.yaw_source != 'gyro' or self._last_enc_time is None or not self.imu.fresh(now):
+            return
+        self.theta = _wrap(self.theta + self.imu.take_gyro())
+
     def twist(self, now):
         """(linear, angular) velocity; zero once ENC has been silent too long (no state change)."""
         if self._last_enc_time is None or now - self._last_enc_time >= self.p.encoder_timeout_sec:

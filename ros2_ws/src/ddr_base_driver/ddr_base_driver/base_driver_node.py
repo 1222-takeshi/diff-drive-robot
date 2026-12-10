@@ -368,6 +368,10 @@ class BaseDriverNode(Node):
             now = self.get_clock().now()
             timeout_ns = round(self.odom.p.encoder_timeout_sec * 1e9)  # one integer-ns decision
             silent = self.last_enc_time is None or now.nanoseconds - self.last_enc_time.nanoseconds >= timeout_ns
+            if silent:
+                # #364: ENC may stop while IMU lines continue (gyro yaw would
+                # otherwise keep the last integrated amount unapplied forever)
+                self.odom.flush_pending_gyro(now.nanoseconds / 1e9)
             stamp = now if silent else self.odom_stamp
             v_linear, v_angular = (0.0, 0.0) if silent else self.odom.velocity(now.nanoseconds / 1e9)
 

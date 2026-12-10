@@ -701,5 +701,45 @@ class ClockRestartStamp(unittest.TestCase):
         self.assertEqual([m.header.stamp for m in node.tf_sent], [2 * TICK_NS, 3 * TICK_NS])
 
 
+class GyroFlushOnEncSilence(unittest.TestCase):
+    """#364: the integer-ns silence decision also flushes pending gyro, so
+    the first silent /odom (and its TF) already carries the final yaw."""
+
+    def test_timeout_boundary_tf_and_resumption(self):
+        node = make_node(yaw_source='gyro', **ENCODER)
+
+        def at(ns, line=None):
+            CLOCK_NS[0] = ns
+            if line is not None:
+                node.parse_line(line)
+                return None
+            node.odom_timer_callback()
+            return node.pubs['odom'].msgs[-1]
+
+        def yaw(msg):
+            o = msg.pose.pose.orientation
+            return 2.0 * math.atan2(o.z, o.w)
+
+        at(1_000_000_000, 'IMU 0.00 0.00 0.00 0.00 0.00 0.00')
+        at(1_100_000_000, 'ENC 20.00 20.00')  # last ENC line
+        at(1_100_000_000, 'IMU 0.00 0.00 0.00 0.00 0.00 27.998')  # 2.7998 deg
+        at(1_200_000_000, 'IMU 0.00 0.00 0.00 0.00 0.00 9.210')   # 0.9210 deg tail
+        running = at(1_399_999_999)  # 1 ns before the timeout: not flushed
+        self.assertEqual((running.header.stamp, yaw(running)), (1_100_000_000, 0.0))
+        self.assertGreater(running.twist.twist.linear.x, 0.0)
+        silent = at(1_400_000_000)   # exactly the timeout: flushed, now, zero twist
+        self.assertEqual(silent.header.stamp, 1_400_000_000)
+        self.assertAlmostEqual(yaw(silent), math.radians(3.7208), places=12)
+        self.assertEqual((silent.twist.twist.linear.x, silent.twist.twist.angular.z), (0.0, 0.0))
+        tf = node.tf_sent[-1]
+        self.assertEqual(tf.header.stamp, silent.header.stamp)
+        o, r = silent.pose.pose.orientation, tf.transform.rotation
+        self.assertEqual((r.z, r.w), (o.z, o.w))
+        at(1_500_000_000, 'ENC 20.00 20.00')  # resumption: nothing counted twice
+        resumed = at(1_500_000_000)
+        self.assertEqual(resumed.header.stamp, 1_500_000_000)
+        self.assertAlmostEqual(yaw(resumed), math.radians(3.7208), places=12)
+
+
 if __name__ == '__main__':
     unittest.main()
