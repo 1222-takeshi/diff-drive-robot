@@ -13,8 +13,7 @@
 # shows: plain (default), obstacles, house or dynamic. The
 # registered scenarios are in docs/sim-cam-extra-scenarios.md
 # (Issue #182). Dynamic verifies actor and event recording (Issue #295).
-# SCENARIO also
-# picks the drive_mapping route (house drives its registered
+# SCENARIO also picks the drive_mapping route (house drives its registered
 # 14-point lap; obstacles drives its registered route -- the
 # square circuit plus a reverse lap, as amended on 2026-11-29)
 # and is recorded in the run directory for the evaluation.

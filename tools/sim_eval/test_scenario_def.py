@@ -20,6 +20,11 @@ class ScenarioDefinition(unittest.TestCase):
                 self.assertEqual(scenario_def.is_dynamic(doc), bool(features))
                 self.assertEqual(scenario_def.unsupported_features(doc), set())
 
+    def test_feature_detection_requires_an_actor_list(self):
+        doc = {"scenario": "test", "actors": {"name": "A"},
+               "objects": None, "doorways": None}
+        self.assertEqual(scenario_def.dynamic_features(doc), set())
+
     def test_unimplemented_declarations(self):
         fault = {"name": "F1", "target": "sonar", "kind": "drop",
                  "trigger": {"type": "time", "at": 0}}

@@ -2,11 +2,11 @@
 
 import math
 
-import yaml
-
 
 def load(path):
     """Read a scenario mapping or raise ValueError with the source path."""
+    import yaml
+
     try:
         with open(path, encoding="utf-8") as source:
             doc = yaml.safe_load(source)
@@ -202,15 +202,24 @@ def validate(doc):
     return errors
 
 
+def _mappings(doc, key):
+    entries = doc.get(key)
+    if isinstance(entries, list):
+        yield from (entry for entry in entries if isinstance(entry, dict))
+
+
 def dynamic_features(doc):
-    """Return the dynamic features declared by a validated scenario."""
-    features = {key for key in ("actors", "events", "faults", "environment")
-                if doc.get(key)}
-    if any("panel" in door for door in doc.get("doorways", [])):
+    """Return the dynamic features declared by a scenario mapping."""
+    features = {key for key in ("events", "faults", "environment") if doc.get(key)}
+    actors = doc.get("actors")
+    if isinstance(actors, list) and actors:
+        features.add("actors")
+    if any("panel" in door for door in _mappings(doc, "doorways")):
         features.add("door_panels")
-    if (any(obj.get("initially_hidden") is True for obj in doc.get("objects", []))
-            or any(actor.get("start", {}).get("type") == "hidden"
-                   for actor in doc.get("actors", []))):
+    actor_starts = (actor.get("start") for actor in _mappings(doc, "actors"))
+    if (any(obj.get("initially_hidden") is True for obj in _mappings(doc, "objects"))
+            or any(isinstance(start, dict) and start.get("type") == "hidden"
+                   for start in actor_starts)):
         features.add("hidden_objects")
     return features
 

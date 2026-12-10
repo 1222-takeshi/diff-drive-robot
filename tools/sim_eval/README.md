@@ -626,7 +626,8 @@ refuses the operation, 2 on usage or file errors.
 
 - `scenarios/dynamic.yaml` defines the verification scenario for dynamic
   actors and events. It has no registered evaluation criteria. Keep it
-  in sync with `DiffDriveScenario.cs` in robots-unity-sim.
+  in sync with `DiffDriveScenario.cs` in robots-unity-sim. For a
+  verification directive, select `phases: [player, deploy, mapping, cleanup, archive]`.
 - `scenario_def.py` validates scenario YAML and detects dynamic features.
   `run_session.py` uses it to refuse invalid declarations and features
   the player does not support.
