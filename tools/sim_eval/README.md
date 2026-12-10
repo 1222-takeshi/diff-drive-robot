@@ -763,6 +763,82 @@ python3 -m tools.sim_eval.archive_run <run_id> \
     [--container-run-dir /tmp/<run_id>]
 ```
 
+## reconstruct_grid.py — the synthetic grid, rebuilt offline (Issue #297)
+
+Rebuilds a run's synthetic grid offline from the run's own records
+— the offline counterpart of `synthetic_grid_node`, tooling the
+one-off reconstruction of the Issue #198 diagnosis. The composition
+is not reimplemented: the tool reuses `grid_core.SyntheticGrid` and
+the node's placement functions (`sensor_pose`,
+`project_sonar_range`) from `ros2_ws/src/ddr_navigation`, so the
+offline grid is built by the same code as the live one. The inputs
+are the sonar placement record (`sonar_stamps.csv`) and one pose
+series per `--pose-source`: `odom` (odometry composed with the
+recorded map -> odom correction — the live-equivalent source,
+because the node placed readings with the online TF, which is that
+composition; the default), `map` (the graph-optimized pose series
+of `map_pose.csv`, a post-hoc series the live composition did not
+use) and `truth` (`truth.csv`). `--until STAMP` restricts the
+rebuild to the readings up to a stamp (the mapping phase's
+`run_end`, for a like-for-like rebuild: the sonar record continues
+into the arrival phase while the saved grid is the mapping-end
+snapshot). The cloud layer of the live grid cannot be rebuilt from
+the log unit (its points are not recorded); `--cloud-points` feeds
+a points CSV (`x,y,z` header) when one is available. Outputs are
+`synthetic_grid.pgm` / `.yaml` in the eval_mapping grid format and
+`reconstruction.json` with the run's inputs and counts, including
+the agreement and occupied-cell IoU against the run's saved grid
+when one is present.
+
+### Run
+
+```
+python3 -m tools.sim_eval.reconstruct_grid <run_dir> --out-dir <dir> \
+    [--pose-source odom|map|truth] [--params <params.yaml>] \
+    [--hit-weight W] [--boundary-tolerance M] [--until SECONDS] \
+    [--cloud-points <points.csv>] [--live-grid <grid.pgm>]
+```
+
+### Test
+
+```
+python3 -m unittest tools.sim_eval.test_reconstruct_grid -v
+```
+
+## reevaluate_run.py — the standard mapping re-evaluation (Issue #297)
+
+The standard re-evaluation driver for a recorded run: it rebuilds
+the run's synthetic grid with `reconstruct_grid.py` (restricted to
+the mapping phase's `run_end`), re-judges the rebuilt grid with
+`eval_mapping.py` under the run's registered criteria, and records
+the outcome as a new run record in the output directory — a
+`run_manifest.json` with a `reevaluation` provenance block (source
+run, tool, placement pose source, parameter overrides) and a
+result summary in the common format version 1 — plus a
+`reeval_result.json` with the step exit codes and the overall
+verdict. The source run directory is never modified and its
+recorded verdict is not rewritten: a re-evaluation is a new record
+of its own. This is the mapping member of the standard
+re-evaluation set (the odometry member is `replay_odom_yaw.py`,
+the database member is the `rtabmap-reprocess` flow); the log-unit
+definition and the full procedure are in
+`docs/sim-eval-reevaluation.md`.
+
+### Run
+
+```
+python3 -m tools.sim_eval.reevaluate_run <run_dir> --out-dir <dir> \
+    [--pose-source odom|map|truth] [--params <params.yaml>] \
+    [--hit-weight W] [--boundary-tolerance M] [--max-range M] \
+    [--cloud-points <points.csv>] [--scenario NAME]
+```
+
+### Test
+
+```
+python3 -m unittest tools.sim_eval.test_reevaluate_run -v
+```
+
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
