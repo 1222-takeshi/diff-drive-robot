@@ -1486,9 +1486,20 @@ Result content that cannot be used as a trial interval is listed with a
 reason in `result_trial_diagnostics`; truth ranges are used only when no
 result interval is usable. A candidate
 can also be recording loss, a reset or stamp clamping; this is never a
-verdict or an eligibility condition, and nothing is written. Probe
-files are selected with `--truth` and `--result`; `--odom odom.csv`
-checks a mapping recording the same way.
+verdict or an eligibility condition, and the tool itself writes
+nothing. Probe files are selected with `--truth` and `--result`;
+`--odom odom.csv` checks a mapping recording the same way.
+
+Since Issue #376, `run_arrival.sh` runs it once after its cleanup —
+scored and probe names alike, a non-zero driver included — and saves
+the JSON to `arrival_odom_coverage.json` in the run directory, with
+stderr in `arrival_odom_coverage.log`. Warning only: a failure leaves
+no stale coverage JSON and never changes the script's exit code, and
+the file is not phase-recorded and stays out of `phase_results.json`
+and the manifest, so the result converter never takes it as the
+arrival record. There is no timeout; the inputs are small local
+files. Live coverage is still unconfirmed: it is checked from the
+next separately-purposed run, not by a run made for this.
 
 ```
 python3 -m tools.sim_eval.arrival_odom_coverage RUN_DIR
