@@ -259,6 +259,35 @@ class ValidateRetryDirective(unittest.TestCase):
         self.assertEqual("1", env["DDR_RETRY_ATTEMPT"])
 
 
+class SuiteMembershipSession(unittest.TestCase):
+    """run_session's suite supply (Issue #290, stage-3 design 1)."""
+
+    def setUp(self):
+        self.components = FakeComponents()
+
+    def test_suite_is_reported_and_supplied_to_the_manifest(self):
+        suite = {"id": "i290-suite-20261210", "index": 1}
+        exit_code, report = run(make_directive(), self.components,
+                                suite=suite)
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        self.assertEqual(suite, report["suite"])
+        env = self.components.mapping_env
+        self.assertEqual("i290-suite-20261210", env["DDR_SUITE_ID"])
+        self.assertEqual("1", env["DDR_SUITE_INDEX"])
+
+    def test_standalone_session_has_no_suite(self):
+        exit_code, report = run(make_directive(), self.components)
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        self.assertNotIn("suite", report)
+        self.assertNotIn("DDR_SUITE_ID", self.components.mapping_env)
+
+    def test_malformed_suite_is_a_caller_error(self):
+        for bad in ({"index": 0}, {"id": "x", "index": -1},
+                    {"id": "x", "index": "0"}, "i290-suite-20261210"):
+            with self.assertRaises(ValueError):
+                run(make_directive(), self.components, suite=bad)
+
+
 class GenerateRunId(unittest.TestCase):
     def test_prefix_from_memo_issue_reference(self):
         run_id = rs.generate_run_id(

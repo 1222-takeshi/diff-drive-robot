@@ -68,6 +68,22 @@ DDR_RETRY_REASON / DDR_RETRY_ATTEMPT), from this module's
 --retry-* options, or from the existing manifest, which a
 refresh preserves. The retry limit itself is a yardstick fixed
 by the F-4 pre-registration and is never recorded here.
+
+A run executed as one element of a suite (stage-3 design 1,
+Issue #290) carries one more top-level item, ``suite``:
+
+    "suite": {"id": "i290-suite-20261210", "index": 0}
+
+``id`` is the suite directive's identifier and ``index`` the
+element's zero-based position in the suite's session list. The
+block is present only on suite runs; a standalone session's
+manifest has no ``suite`` key. The values come from the suite
+runner through the session runner's environment (DDR_SUITE_ID /
+DDR_SUITE_INDEX), from this module's --suite-* options, or from
+the existing manifest, which a refresh preserves. This is a
+2-wheel-side record only: it does not change the result summary
+format (version 1), whose canonical keys the converter reads are
+unaffected.
 """
 
 import argparse
@@ -219,17 +235,54 @@ def _retry_from_env():
     })
 
 
+def _suite_block(value):
+    """Normalize a suite membership block (None when not a suite run).
+
+    Keeps the two recorded keys; anything that does not name the
+    suite is not a membership record and is dropped. ``index`` is
+    the element's zero-based position in the suite's session
+    list; a missing or malformed index makes the record unusable
+    (the position is the point of the record), so it is dropped
+    too.
+    """
+    if not isinstance(value, dict):
+        return None
+    suite_id = _clean(value.get("id"))
+    if suite_id is None:
+        return None
+    index = value.get("index")
+    if isinstance(index, bool) or not isinstance(index, int) \
+            or index < 0:
+        return None
+    return {"id": suite_id, "index": index}
+
+
+def _suite_from_env():
+    """The suite block the suite runner supplies via the environment."""
+    suite_id = os.environ.get("DDR_SUITE_ID")
+    if _clean(suite_id) is None:
+        return None
+    index = os.environ.get("DDR_SUITE_INDEX")
+    try:
+        index = int(index) if index is not None else None
+    except ValueError:
+        index = None
+    return _suite_block({"id": suite_id, "index": index})
+
+
 def build_manifest(run_dir, scenario=None, phases=(), started_at=None,
                    finished_at=None, target_commit=None, player=None,
                    environment=None, existing=None, repo_dir=None,
-                   retry=None):
+                   retry=None, suite=None):
     """Assemble the manifest dict for run_dir.
 
     Explicit arguments win, then values already in the existing
     manifest, then what the run directory itself records. Anything
     still unknown stays None. The retry lineage block follows the
     same order (explicit argument, the runner's environment, the
-    existing manifest) and is included only for a retry run.
+    existing manifest) and is included only for a retry run. The
+    suite membership block follows the same order again and is
+    included only for a suite run.
     """
     run_dir = Path(run_dir)
     existing = existing if existing is not None else load_manifest(run_dir)
@@ -267,6 +320,9 @@ def build_manifest(run_dir, scenario=None, phases=(), started_at=None,
     retry_block = _retry_block(retry) or _retry_from_env() \
         or _retry_block(existing.get("retry"))
 
+    suite_block = _suite_block(suite) or _suite_from_env() \
+        or _suite_block(existing.get("suite"))
+
     manifest = {
         "run_id": run_dir.name,
         "scenario": {"name": scenario_name, "definition": definition},
@@ -302,6 +358,8 @@ def build_manifest(run_dir, scenario=None, phases=(), started_at=None,
     }
     if retry_block is not None:
         manifest["retry"] = retry_block
+    if suite_block is not None:
+        manifest["suite"] = suite_block
     return manifest
 
 
@@ -357,6 +415,16 @@ def main(argv=None):
     parser.add_argument("--retry-attempt", type=int,
                         help="this retry's ordinal in the chain "
                              "(1 for the first retry)")
+    parser.add_argument("--suite-id",
+                        help="identifier of the suite this run is an "
+                             "element of (Issue #290; default: "
+                             "DDR_SUITE_ID, else the existing "
+                             "manifest's value)")
+    parser.add_argument("--suite-index", type=int,
+                        help="this element's zero-based position in "
+                             "the suite's session list (default: "
+                             "DDR_SUITE_INDEX, else the existing "
+                             "manifest's value)")
     args = parser.parse_args(argv)
     player = {"scenario": args.player_scenario, "commit": args.player_commit,
               "unity_version": args.player_unity_version,
@@ -369,13 +437,16 @@ def main(argv=None):
                  "root_run_id": args.retry_root,
                  "reason": args.retry_reason,
                  "attempt": args.retry_attempt}
+    suite = None
+    if args.suite_id is not None:
+        suite = {"id": args.suite_id, "index": args.suite_index}
     try:
         write_manifest(args.run_dir, scenario=args.scenario,
                        phases=args.phase, started_at=args.started_at,
                        finished_at=args.finished_at,
                        target_commit=args.target_commit, player=player,
                        environment=environment, repo_dir=Path.cwd(),
-                       retry=retry)
+                       retry=retry, suite=suite)
     except (OSError, ValueError) as e:
         print(f"write_run_manifest: {e}", file=sys.stderr)
         return 2
