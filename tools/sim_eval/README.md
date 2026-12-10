@@ -718,6 +718,29 @@ scripts' manifest writing through the environment
 the lineage. A `retry` block in a format_version 1 directive is
 refused rather than silently dropped.
 
+`format_version` 2 also adds the supply fields (Issue #293):
+`player.profile` (a host path to an individual profile YAML,
+handed to the player as its `-profile` argument) and `params`
+(a mapping of parameter-file kind — `base_driver`, `rtabmap`,
+`synthetic_grid`, `go_to_goal` — to a host path). Before the
+mapping phase the runner copies the supplied files into the
+container's run directory (`/tmp/<run_id>/params/`, archived
+with the run's records) and passes their container paths to
+the run scripts through the environment (`DDR_PARAMS_*`); the
+scripts forward them to the launches' `params_file` arguments,
+and `sim.launch.py` takes its `params_file` default from
+`DDR_PARAMS_BASE_DRIVER`. The deployed target tree is never
+rewritten, unsupplied kinds keep the registered defaults, and
+a supply failure is an infrastructure failure rather than a
+silent run on the defaults. Like `retry`, the fields in a
+format_version 1 directive are refused rather than dropped.
+When the suite runner runs the session as one grid point of a
+sweep, it also passes a `sweep` argument (`{id, point,
+parameters}`), recorded in the report and supplied to the
+manifest writing through the environment (`DDR_SWEEP_*`), so
+the run's `run_manifest.json` carries a `sweep` block with the
+point's parameter values.
+
 ## run_suite.py — the suite runner (Issue #290)
 
 The stage-3 suite runner (design 1 in
@@ -751,6 +774,39 @@ the decision allows, keeping the same suite membership; without
 it, no element is retried (the runner holds no limit of its
 own). The suite aggregation table is
 aggregate_suite.py (Issue #291, next section).
+
+A suite directive may carry a `sweep` block (stage-3 design 2,
+Issue #293): the suite then runs a parameter sweep. The block's
+`parameters` maps sweep parameter names to their value lists
+(the grid is the Cartesian product, in declaration order) and
+its `combinations` lists explicit assignments appended after
+the product points; `id` defaults to the suite id. Every
+element is run once per grid point: the runner derives variant
+files from the base files at the element's own commits (never
+rewriting the target's contents), writes them under
+`<archive-root>/<suite_id>-supply/`, and hands them to the
+session through the supply fields (so the concrete elements
+are format_version 2 and their `run_id` gains the point's
+identifier — `g1`, `g2`, ... — as a suffix). A sweep element
+must state its `run_id` explicitly, and a retry element cannot
+be swept. Each point's `run_manifest.json` carries the `sweep`
+block; the grid's values are yardsticks fixed per execution by
+a pre-registration, and the runner holds no values of its own.
+
+```yaml
+format_version: 1
+suite_id: i293-suite-20261210
+memo: "wheel diameter sweep, #293"
+sweep:
+  id: i293-sweep-20261210
+  parameters:
+    profile.vehicle.wheel_diameter_m: [0.067183, 0.063824]
+sessions:
+  - scenario: plain
+    run_id: i293-sweep-20261210
+    target: {commit: main}
+    player: {commit: main, scenario: plain}
+```
 
 Exit codes: 0 every element's final session completed with exit
 code 0; 1 aborted (an element was refused); 2 the suite
@@ -820,6 +876,25 @@ python3 -m tools.sim_eval.aggregate_suite \
     [--archive-root ~/workspace/ddr-wt] \
     [--out tables.json] [--markdown]
 ```
+
+## sweep_params.py — sweep parameter names and variants (Issue #293)
+
+The parameter layer of the sweep (stage-3 design 2): it parses
+sweep parameter names (`<kind>.<key>` — `profile.<dotted path>`
+for the individual profile's values under the `/**` node's
+`ros__parameters`, and `base_driver` / `rtabmap` /
+`synthetic_grid` / `go_to_goal` for the flat `ros__parameters`
+keys of the sim parameter files), expands a suite directive's
+`sweep` block into grid points (the Cartesian product of the
+`parameters` lists, then the explicit `combinations`), and
+derives variant files: a full copy of a base file with a point's
+values applied. The base files are read at the session's own
+commits with `git show` (the profile from the player repo, the
+parameter files from the target repo), and a name whose key
+does not exist in the base is refused, so a typo cannot
+silently sweep nothing. The inventory of what can be swept is
+`docs/psim-lsim-sweep-parameter-inventory.md` (Issue #292);
+this module holds no parameter values of its own.
 
 ## retry_policy.py — retries of error and invalid runs (Issue #266)
 

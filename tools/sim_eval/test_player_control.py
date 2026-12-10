@@ -164,6 +164,35 @@ class LaunchAndStop(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 pc.launch_player(repo, popen=lambda argv, **kw: FakeProcess(1))
 
+    def test_launch_passes_a_supplied_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = make_repo(directory)
+            make_app(repo)
+            launched = []
+
+            def popen(argv, **kwargs):
+                launched.append(list(argv))
+                return FakeProcess(4242)
+
+            pc.launch_player(repo, profile="/tmp/profiles/unit-2.yaml",
+                             popen=popen)
+            self.assertEqual(
+                [[str(pc.player_binary(repo)), "-profile",
+                  "/tmp/profiles/unit-2.yaml"]], launched)
+
+    def test_launch_without_a_profile_keeps_the_plain_argv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = make_repo(directory)
+            make_app(repo)
+            launched = []
+
+            def popen(argv, **kwargs):
+                launched.append(list(argv))
+                return FakeProcess(4242)
+
+            pc.launch_player(repo, popen=popen)
+            self.assertEqual([[str(pc.player_binary(repo))]], launched)
+
     def test_stop_kills_recorded_pid_and_clears_file(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = make_repo(directory)

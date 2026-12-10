@@ -101,6 +101,17 @@
 - 合否の物差しは登録済み基準のまま変えない。スイープは「基準に対する結果の分布を見る」ための仕組みであり、スイープ結果をもって基準を緩めることはしない。
 - 格子の値そのものは物差しに当たるため本書には置かず、実施ごとに事前登録で確定する。
 
+#### 確定した形式（分割案 E の実装で確定）
+
+スイープの指定と供給経路は次のとおり確定した（実装は tools/sim_eval/run_suite.py、sweep_params.py、run_session.py）。
+
+- スイート指示に任意項目 `sweep` を置く。`sweep.parameters` はパラメータ名から値の列挙への対応で、格子は宣言順の直積とする。`sweep.combinations` は組み合わせの列挙（パラメータ名から値への対応の列）で、直積の点の後に続ける。`sweep.id` は任意で、省略時はスイート ID を使う。格子点の識別子は g1、g2、…（展開順）とする。
+- パラメータ名は `<種別>.<キー>` の形とする。種別は `profile`（個体プロファイルの値。キーは `/**` の ros__parameters からのドット区切りの経路）と、パラメータファイル側の `base_driver`／`rtabmap`／`synthetic_grid`／`go_to_goal`（キーは各ファイルの ros__parameters の平坦なキーそのもの）の5種である。対象にできるのは棚卸し（docs/psim-lsim-sweep-parameter-inventory.md）で確定した項目のみで、基底ファイルに存在しないキーは受け付けない。
+- 差し替えはスイートランナー側で行う。格子点ごとに、要素自身の target.commit／player.commit における基底ファイルから差し替え済みの写し（バリアント）を導出し、保管ルート配下の `<suite_id>-supply/` へ書き出す。被検証対象の版の内容そのものは書き換えない。スイープの要素は run_id の明記を必須とし、格子点の識別子を run_id の接尾辞とする。再実行（retry）の要素はスイープできない。
+- セッションへの供給は、実行指示（format_version 2）の供給項目で行う。個体プロファイルは `player.profile`（ホスト上のファイルのパス。プレイヤーへ `-profile` で渡す）、パラメータファイルは `params`（種別からホスト上のファイルのパスへの対応）で表す。format_version 1 でこれらの項目を書いた場合は、黙って落とさず受け付けない（retry 項目と同じ扱い）。指定しない種別は従来どおりの既定が効く。
+- セッションランナーはマッピングフェーズの前に、供給されたファイルをコンテナの run ディレクトリ（/tmp/<run_id>/params/）へコピーし（run の記録と一緒に保管される）、そのコンテナ内パスを実行スクリプトへ環境変数（DDR_PARAMS_BASE_DRIVER／DDR_PARAMS_RTABMAP／DDR_PARAMS_SYNTHETIC_GRID／DDR_PARAMS_GO_TO_GOAL）で渡す。実行スクリプトは各 launch の params_file 引数へ渡し、base_driver については sim.launch.py の params_file 引数（既定は DDR_PARAMS_BASE_DRIVER、無ければ従来の params_sim.yaml）が受け口になる。供給に失敗したセッションは、既定値で黙って続行せず実行基盤側の失敗とする。
+- 記録は run_manifest.json の `sweep` ブロック（{id, point, parameters}）とし、結果サマリ様式の版変更は伴わない。供給経路のうちプレイヤー側の適用（プロファイルの全項目）とパラメータファイル側の params_file 受け口は既存のものであり、本確定で新しく作った形式はスイート指示の `sweep` 項目と実行指示の供給項目のみである。
+
 ## 設計3：動的シナリオの表現拡張（優先①）
 
 ### 表現の拡張方針

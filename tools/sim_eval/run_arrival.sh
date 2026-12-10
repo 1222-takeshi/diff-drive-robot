@@ -28,6 +28,17 @@ case "$SCENARIO" in
 esac
 echo "scenario: $SCENARIO"
 
+# Supplied parameter file (Issue #293): the session runner copies
+# a run's replacement go_to_goal parameters into $RUN/params/ and
+# names the copy through DDR_PARAMS_GO_TO_GOAL; when it is unset,
+# the launch uses its registered default, exactly as before.
+# GTG_PARAMS_ARG is intentionally unquoted at the use site: it is
+# empty or one params_file:=... argument.
+GTG_PARAMS_ARG=""
+if [ -n "${DDR_PARAMS_GO_TO_GOAL:-}" ]; then
+  GTG_PARAMS_ARG="params_file:=$DDR_PARAMS_GO_TO_GOAL"
+fi
+
 # Pre-flight: the mapping-phase stack must be alive, exactly once
 # each; a missing or duplicated process means the session is not
 # the one the mapping phase left behind.
@@ -49,7 +60,7 @@ if pgrep -f "lib/ddr_navigation/go_to_goal_node|tools.sim_eval.verify_arrival" >
 fi
 echo "preflight clean"
 
-ros2 launch ddr_navigation go_to_goal_sim.launch.py > $RUN/go_to_goal_launch.log 2>&1 &
+ros2 launch ddr_navigation go_to_goal_sim.launch.py $GTG_PARAMS_ARG > $RUN/go_to_goal_launch.log 2>&1 &
 PID_GTG=$!
 sleep 8
 NGTG=$(pgrep -fc "lib/ddr_navigation/go_to_goal_node" || true)
