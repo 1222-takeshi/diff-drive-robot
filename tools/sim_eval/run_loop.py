@@ -36,7 +36,10 @@ rules). When it is present, the driver hashes the file before
 running and refuses to run on a mismatch: the round ends
 invalid and the report records the declared and actual hashes.
 When it is absent, no check is made and the driver behaves as
-before. ``suite`` and ``baseline`` are read relative to the loop
+before. Either way, the report records the actual hash of the
+suite directive file the round used, so a report stands as
+provenance for the round's inputs. ``suite`` and ``baseline``
+are read relative to the loop
 directive's directory. The baseline definition is a JSON file
 ({"format": "loop-baseline", "version": 1, "runs": [<run_id>,
 ...], ...}) naming archived runs whose canonical summary entries
@@ -62,6 +65,15 @@ against the baseline. Findings are:
 - missing_entry: a cell present in the baseline is absent now.
 
 New cells and improvements are reported as notes, not findings.
+
+The report carries its own format version
+(report_format_version) and the loop directive's
+format_version. Each finding also carries the provenance the
+cross-track next-step proposal records draw from the report:
+both sides' subjects and retry attempts (the attempt ordinal
+of each run's retry lineage in its run_manifest.json; 0 for an
+original run), and a cell_ref JSON Pointer to the finding's
+cell in the report's comparison.
 
 Exit codes: 0 the round completed with no findings; 1 the
 round completed with findings; 2 the loop directive or the
@@ -90,6 +102,8 @@ BASELINE_FORMAT = "loop-baseline"
 BASELINE_VERSION = 1
 SUMMARY_FORMAT = "result-summary"
 SUMMARY_NAME = "result_summary.json"
+MANIFEST_NAME = "run_manifest.json"
+REPORT_FORMAT_VERSION = 1
 
 DIRECTIONS = ("higher_is_better", "lower_is_better")
 
@@ -281,6 +295,35 @@ def _entry_view(entry):
     return view
 
 
+def _run_attempt(run_dir):
+    """The run's retry ordinal, from its manifest's retry
+    lineage.
+
+    Mirrors retry_policy's reading of run_manifest.json: a run
+    produced by a retry records a ``retry`` block holding its
+    attempt ordinal, and an original run records no block.
+    Returns the recorded ordinal for a retry run and 0 for an
+    original run; a missing or unreadable manifest also reads
+    as 0. The attempt is report provenance, never a detection
+    input, so an unreadable manifest is not a problem entry."""
+    try:
+        data = json.loads(
+            (Path(run_dir) / MANIFEST_NAME).read_text(
+                encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 0
+    if not isinstance(data, dict):
+        return 0
+    block = data.get("retry")
+    if not isinstance(block, dict) or not block.get("of_run_id"):
+        return 0
+    attempt = block.get("attempt")
+    if isinstance(attempt, bool) or not isinstance(attempt, int) \
+            or attempt < 1:
+        return 1
+    return attempt
+
+
 def load_run_entries(run_ids, archive_root):
     """Read the canonical entries of the named archived runs.
 
@@ -288,7 +331,8 @@ def load_run_entries(run_ids, archive_root):
     every canonical entry found; problems records, per run, why
     a run contributed nothing (missing or unreadable summary).
     A problem never aborts the round by itself; the caller
-    decides what an empty side means."""
+    decides what an empty side means. Each view also carries
+    the run's retry attempt ordinal (see _run_attempt)."""
     entries = []
     problems = []
     for run_id in run_ids:
@@ -309,6 +353,7 @@ def load_run_entries(run_ids, archive_root):
             problems.append({"run_id": run_id,
                              "problem": "unexpected_format"})
             continue
+        attempt = _run_attempt(Path(archive_root) / run_id)
         found = 0
         for entry in data.get("entries") or []:
             if not isinstance(entry, dict) \
@@ -319,6 +364,7 @@ def load_run_entries(run_ids, archive_root):
                 problems.append({"run_id": run_id,
                                  "problem": "malformed_entry"})
                 continue
+            view["attempt"] = attempt
             entries.append(view)
             found += 1
         if found == 0:
@@ -377,8 +423,8 @@ def compare_entry_sets(baseline_entries, current_entries):
 
     Returns (cells, superseded): cells are keyed by (scenario,
     kind), each holding the baseline and current representatives
-    ({"run_id", "subject", "status", "metrics"}) or None for a
-    side that has no such cell; superseded lists the views that
+    ({"run_id", "subject", "attempt", "status", "metrics"}) or
+    None for a side that has no such cell; superseded lists the views that
     lost the representative choice, per side. This is the
     minimal pairing the regression detection consumes; the
     presentation tables over the same contract are Issue #291's
@@ -403,6 +449,7 @@ def compare_entry_sets(baseline_entries, current_entries):
                 rep, rest = _representative(groups[key])
                 cell[side] = {"run_id": rep["run_id"],
                               "subject": rep["subject"],
+                              "attempt": rep.get("attempt", 0),
                               "status": rep["status"],
                               "metrics": rep["metrics"]}
                 superseded[side].extend(
@@ -428,18 +475,32 @@ def _metric_value(metrics, dotted):
     return node
 
 
+def _finding_provenance(cell, index):
+    """The provenance a finding carries: a JSON Pointer to its
+    cell in the report's comparison, and each present side's
+    subject and retry attempt."""
+    provenance = {"cell_ref": f"/comparison/cells/{index}"}
+    for side in ("baseline", "current"):
+        view = cell[side]
+        if view is not None:
+            provenance[f"{side}_subject"] = view["subject"]
+            provenance[f"{side}_attempt"] = view.get("attempt", 0)
+    return provenance
+
+
 def detect_regressions(cells, metric_rules):
     """Apply the loop's yardstick to the paired cells.
 
     Returns (findings, notes). The yardstick is the loop's own,
     separate from the registered pass criteria: findings never
-    rewrite a recorded verdict."""
+    rewrite a recorded verdict. Every finding carries the
+    provenance of _finding_provenance."""
     findings = []
     notes = []
     rules_by_kind = {}
     for rule in metric_rules:
         rules_by_kind.setdefault(rule["kind"], []).append(rule)
-    for cell in cells:
+    for index, cell in enumerate(cells):
         base = {"scenario": cell["scenario"], "kind": cell["kind"]}
         baseline = cell["baseline"]
         current = cell["current"]
@@ -447,14 +508,17 @@ def detect_regressions(cells, metric_rules):
             notes.append({**base, "type": "new_entry",
                           "current_status": current["status"]})
             continue
+        provenance = _finding_provenance(cell, index)
         if current is None:
-            findings.append({**base, "type": "missing_entry",
+            findings.append({**base, **provenance,
+                             "type": "missing_entry",
                              "baseline_status": baseline["status"],
                              "baseline_run_id": baseline["run_id"]})
             continue
         if baseline["status"] == "pass" \
                 and current["status"] != "pass":
-            findings.append({**base, "type": "status_regression",
+            findings.append({**base, **provenance,
+                             "type": "status_regression",
                              "from_status": baseline["status"],
                              "to_status": current["status"],
                              "baseline_run_id": baseline["run_id"],
@@ -477,7 +541,8 @@ def detect_regressions(cells, metric_rules):
                 else delta > 0
             if worsened and abs(delta) > rule["max_regression"]:
                 findings.append({
-                    **base, "type": "metric_regression",
+                    **base, **provenance,
+                    "type": "metric_regression",
                     "metric": rule["metric"],
                     "direction": rule["direction"],
                     "baseline_value": before,
@@ -526,6 +591,7 @@ def run_loop(raw_loop, components, base_dir=".",
         archive_root = getattr(components, "archive_root",
                                rs.DEFAULT_ARCHIVE_ROOT)
     report = {"tool": "tools.sim_eval.run_loop",
+              "report_format_version": REPORT_FORMAT_VERSION,
               "started_at": rs.now_iso(), "result": None}
     try:
         loop = validate_loop(raw_loop, base_dir=base_dir)
@@ -535,6 +601,7 @@ def run_loop(raw_loop, components, base_dir=".",
         report["finished_at"] = rs.now_iso()
         return EXIT_INVALID, report
     report["loop_id"] = loop.loop_id
+    report["loop_format_version"] = loop.format_version
     if loop.memo is not None:
         report["memo"] = loop.memo
     report["max_retries"] = max_retries
@@ -558,10 +625,11 @@ def run_loop(raw_loop, components, base_dir=".",
         return EXIT_INVALID, report
 
     suite_info = {"directive": str(loop.suite_path)}
-    if loop.suite_sha256 is not None:
-        try:
-            actual_sha256 = file_sha256(loop.suite_path)
-        except OSError as e:
+    actual_sha256 = None
+    try:
+        actual_sha256 = file_sha256(loop.suite_path)
+    except OSError as e:
+        if loop.suite_sha256 is not None:
             report["suite"] = suite_info
             report["result"] = "invalid"
             report["detail"] = (f"suite directive: cannot read "
@@ -569,18 +637,22 @@ def run_loop(raw_loop, components, base_dir=".",
                                 f"suite_sha256: {e}")
             report["finished_at"] = rs.now_iso()
             return EXIT_INVALID, report
-        suite_info["sha256"] = {"declared": loop.suite_sha256,
-                                "actual": actual_sha256}
-        if actual_sha256 != loop.suite_sha256:
-            report["suite"] = suite_info
-            report["result"] = "invalid"
-            report["detail"] = (
-                f"suite_sha256 mismatch: the loop directive "
-                f"declares {loop.suite_sha256} but the suite "
-                f"directive file hashes to {actual_sha256}; "
-                f"the suite was not run")
-            report["finished_at"] = rs.now_iso()
-            return EXIT_INVALID, report
+    if actual_sha256 is not None:
+        sha256_block = {"actual": actual_sha256}
+        if loop.suite_sha256 is not None:
+            sha256_block["declared"] = loop.suite_sha256
+        suite_info["sha256"] = sha256_block
+    if loop.suite_sha256 is not None \
+            and actual_sha256 != loop.suite_sha256:
+        report["suite"] = suite_info
+        report["result"] = "invalid"
+        report["detail"] = (
+            f"suite_sha256 mismatch: the loop directive "
+            f"declares {loop.suite_sha256} but the suite "
+            f"directive file hashes to {actual_sha256}; "
+            f"the suite was not run")
+        report["finished_at"] = rs.now_iso()
+        return EXIT_INVALID, report
     try:
         raw_suite = run_suite.load_suite(loop.suite_path)
     except run_suite.SuiteError as e:
@@ -765,6 +837,7 @@ def main(argv=None):
         raw = load_loop(args.loop)
     except LoopError as e:
         report = {"tool": "tools.sim_eval.run_loop",
+                  "report_format_version": REPORT_FORMAT_VERSION,
                   "result": "invalid", "detail": str(e)}
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return EXIT_INVALID
