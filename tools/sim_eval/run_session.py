@@ -52,6 +52,13 @@ Connection points left for the follow-up split items:
   lineage (design 6). A ``retry`` block in a format_version 1
   directive is refused: the field belongs to version 2, and
   silently dropping lineage would lose the record.
+- bag recording (#296): when the operator sets DDR_RECORD_BAG=1
+  in the runner's own environment, the mapping phase also records
+  a rosbag2 (MCAP) bag into RUN_DIR/bag (passed through to
+  run_mapping.sh as RECORD_BAG=1). The directive format is
+  unchanged, and so are the CSV recording and the judgement
+  flow; bag_to_eval_input.py converts a recorded bag back into
+  the evaluation inputs.
 
 Failure handling (design 6): a failure in the player or deploy
 step is an infrastructure-side failure -- the session is not
@@ -80,6 +87,7 @@ evaluation tools.
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -460,6 +468,12 @@ class RealComponents:
         env = {"RUN_DIR": f"/tmp/{run_id}", "SCENARIO": scenario,
                "KEEP_STACK": "1"}
         env.update(manifest_env)
+        if os.environ.get("DDR_RECORD_BAG") == "1":
+            # Opt-in rosbag2 (MCAP) recording of the mapping phase
+            # (Issue #296): an operator-side switch in the runner's
+            # environment, passed through to the run script. The
+            # directive format is unchanged.
+            env["RECORD_BAG"] = "1"
         return self._run_script("run_mapping.sh", env)
 
     def run_arrival(self, run_id, scenario):
