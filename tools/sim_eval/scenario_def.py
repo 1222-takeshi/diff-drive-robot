@@ -4,7 +4,10 @@ CLI: python3 -m tools.sim_eval.scenario_def --is-dynamic <scenario.yaml>
 exits 0 when the scenario declares dynamic features, 1 when it
 declares none and 2 on usage or input errors (Issue #329, so
 run_mapping.sh can key the dynamic recording on the declaration
-instead of the scenario name).
+instead of the scenario name). --arrival-mode <scenario.yaml>
+validates the declaration and prints scored (a registered
+``arrival`` block), probe (an unscored ``arrival_probe`` block)
+or none, exiting 2 on usage or input errors (Issue #331).
 """
 
 import math
@@ -158,6 +161,29 @@ def _event(event, path, names, doors, errors):
             errors.append(f"{action_path}.type: expected show, hide, set_door or set_environment")
 
 
+def _arrival_probe(doc, errors):
+    if "arrival" in doc and "arrival_probe" in doc:
+        errors.append("arrival_probe: mutually exclusive with arrival")
+    if "arrival_probe" not in doc:
+        return
+    probe = doc["arrival_probe"]
+    if not isinstance(probe, dict):
+        errors.append("arrival_probe: expected a mapping")
+        return
+    goals = probe.get("goals")
+    if not isinstance(goals, list) or not goals:
+        errors.append("arrival_probe.goals: expected a non-empty list")
+        return
+    for index, goal in enumerate(goals):
+        path = f"arrival_probe.goals[{index}]"
+        if not isinstance(goal, dict):
+            errors.append(f"{path}: expected a mapping")
+            continue
+        _check(goal, path, "name", _name, "a non-empty string", errors)
+        for key in ("x", "y", "yaw"):
+            _check(goal, path, key, _number, "a number", errors)
+
+
 def validate(doc):
     """Return all declaration errors found in a scenario mapping."""
     if not isinstance(doc, dict):
@@ -208,6 +234,7 @@ def validate(doc):
         _trigger(fault.get("trigger"), f"{path}.trigger", errors)
     _check(doc, "document", "environment", lambda value: isinstance(value, dict),
            "a mapping", errors, optional=True)
+    _arrival_probe(doc, errors)
     return errors
 
 
@@ -251,18 +278,42 @@ def is_dynamic(doc):
     return bool(dynamic_features(doc))
 
 
+def arrival_mode(doc):
+    """Return scored, probe or none for a scenario declaration.
+
+    A registered ``arrival`` block is scored by verify_arrival.py;
+    an ``arrival_probe`` block is only observed, with no criteria.
+    Declaring both is a validation error, so it is refused here
+    rather than silently preferring one of them.
+    """
+    if "arrival" in doc and "arrival_probe" in doc:
+        raise ValueError("arrival_probe: mutually exclusive with arrival")
+    if "arrival" in doc:
+        return "scored"
+    if "arrival_probe" in doc:
+        return "probe"
+    return "none"
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if len(argv) != 2 or argv[0] != "--is-dynamic":
-        print("usage: scenario_def.py --is-dynamic <scenario.yaml>",
-              file=sys.stderr)
+    if len(argv) != 2 or argv[0] not in ("--is-dynamic", "--arrival-mode"):
+        print("usage: scenario_def.py --is-dynamic|--arrival-mode "
+              "<scenario.yaml>", file=sys.stderr)
         return 2
     try:
         doc = load(argv[1])
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    return 0 if is_dynamic(doc) else 1
+    if argv[0] == "--is-dynamic":
+        return 0 if is_dynamic(doc) else 1
+    errors = validate(doc)
+    if errors:
+        print(f"error: {argv[1]}: " + "; ".join(errors), file=sys.stderr)
+        return 2
+    print(arrival_mode(doc))
+    return 0
 
 
 if __name__ == "__main__":

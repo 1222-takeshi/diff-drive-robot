@@ -8,10 +8,18 @@
 # running.
 #
 # SCENARIO must match the mapping phase's: plain (default) runs
-# the registered G1/G2/G3 verification; obstacles and house run
-# the additional scenarios of docs/sim-cam-extra-scenarios.md
-# (Issue #182) with their goal sequences from the scenario
-# definitions.
+# the registered G1/G2/G3 verification. A non-plain scenario is
+# read from its declaration, the $RUN/scenario.yaml the mapping
+# phase copied (copied from the scenario definition here when it
+# is missing): a registered arrival block runs verify_arrival.py
+# (obstacles and house, docs/sim-cam-extra-scenarios.md, Issue
+# #182), an arrival_probe block runs the unscored observation
+# driver drive_arrival_probe.py, and a declaration with neither
+# is refused (Issue #331). When the declaration has dynamic
+# features, record_dynamic also runs for the arrival phase, into
+# $RUN/arrival_dynamic/ so the mapping phase's recording in $RUN
+# is not overwritten; the registered scenarios declare none and
+# plain has no YAML, so their runs are unchanged.
 export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
@@ -22,11 +30,34 @@ cd /tmp/i145
 
 SCENARIO=${SCENARIO:-plain}
 case "$SCENARIO" in
-  plain) SCENARIO_ARG="" ;;
-  obstacles|house) SCENARIO_ARG="--scenario $SCENARIO" ;;
-  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles or house)"; exit 2 ;;
+  plain|obstacles|house|dynamic|dynamic_probe) ;;
+  *) echo "unknown SCENARIO: $SCENARIO (expected plain, obstacles, house, dynamic or dynamic_probe)"; exit 2 ;;
 esac
 echo "scenario: $SCENARIO"
+ARRIVAL_MODE="scored"
+DYNAMIC_RECORDING=0
+SCENARIO_ARG=""
+if [ "$SCENARIO" != "plain" ]; then
+  if [ ! -f $RUN/scenario.yaml ]; then
+    cp tools/sim_eval/scenarios/$SCENARIO.yaml $RUN/scenario.yaml
+  fi
+  if ! ARRIVAL_MODE=$(python3 -m tools.sim_eval.scenario_def --arrival-mode $RUN/scenario.yaml); then
+    echo "cannot read the scenario YAML: $RUN/scenario.yaml"
+    exit 2
+  fi
+  if [ "$ARRIVAL_MODE" = "none" ]; then
+    echo "scenario $SCENARIO declares neither arrival nor arrival_probe: refusing the arrival phase"
+    exit 2
+  fi
+  python3 -m tools.sim_eval.scenario_def --is-dynamic $RUN/scenario.yaml
+  case $? in
+    0) DYNAMIC_RECORDING=1 ;;
+    1) ;;
+    *) echo "cannot read the scenario YAML: $RUN/scenario.yaml"; exit 2 ;;
+  esac
+  SCENARIO_ARG="--scenario $SCENARIO"
+fi
+echo "arrival mode: $ARRIVAL_MODE"
 
 # Supplied parameter file (Issue #293): the session runner copies
 # a run's replacement go_to_goal parameters into $RUN/params/ and
@@ -53,12 +84,54 @@ for proc in "lib/ddr_base_driver/base_driver_node" \
   fi
 done
 # Refuse to start if the arrival phase is already running.
-if pgrep -f "lib/ddr_navigation/go_to_goal_node|tools.sim_eval.verify_arrival" > /dev/null; then
-  echo "PREFLIGHT FAIL: go_to_goal / verify_arrival already running"
-  pgrep -af "lib/ddr_navigation/go_to_goal_node|tools.sim_eval.verify_arrival"
+if pgrep -f "lib/ddr_navigation/go_to_goal_node|tools.sim_eval.verify_arrival|tools.sim_eval.drive_arrival_probe|tools.sim_eval.record_dynamic" > /dev/null; then
+  echo "PREFLIGHT FAIL: go_to_goal / arrival driver / record_dynamic already running"
+  pgrep -af "lib/ddr_navigation/go_to_goal_node|tools.sim_eval.verify_arrival|tools.sim_eval.drive_arrival_probe|tools.sim_eval.record_dynamic"
   exit 1
 fi
 echo "preflight clean"
+
+# Stop the arrival phase's dynamic recorder, if one was started:
+# INT makes it write its recording, the wait is bounded, and the
+# recorder's own exit code is returned.
+PID_DYNAMIC=""
+stop_dynamic_recording() {
+  if [ -z "$PID_DYNAMIC" ]; then
+    return 0
+  fi
+  kill -INT $PID_DYNAMIC 2>/dev/null
+  for _ in $(seq 1 15); do
+    kill -0 $PID_DYNAMIC 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 $PID_DYNAMIC 2>/dev/null; then
+    echo "record_dynamic did not stop within 15 s of INT"
+    kill -9 $PID_DYNAMIC 2>/dev/null
+    PID_DYNAMIC=""
+    return 1
+  fi
+  wait $PID_DYNAMIC
+  RECORDING_EXIT=$?
+  PID_DYNAMIC=""
+  return $RECORDING_EXIT
+}
+
+# The dynamic recording starts before the arrival driver, so the
+# whole phase is covered. scenario.yaml goes into the recording
+# directory too, which is what summarize_dynamic.py reads first.
+if [ "$DYNAMIC_RECORDING" = "1" ]; then
+  mkdir -p $RUN/arrival_dynamic
+  cp $RUN/scenario.yaml $RUN/arrival_dynamic/scenario.yaml
+  python3 -m tools.sim_eval.record_dynamic $RUN/arrival_dynamic/scenario.yaml $RUN/arrival_dynamic > $RUN/record_dynamic_arrival.log 2>&1 &
+  PID_DYNAMIC=$!
+  sleep 3
+  if ! kill -0 $PID_DYNAMIC 2>/dev/null; then
+    echo "PREFLIGHT FAIL: record_dynamic exited at startup (see $RUN/record_dynamic_arrival.log)"
+    cat $RUN/record_dynamic_arrival.log
+    exit 1
+  fi
+  echo "dynamic recording to $RUN/arrival_dynamic (pid $PID_DYNAMIC)"
+fi
 
 ros2 launch ddr_navigation go_to_goal_sim.launch.py $GTG_PARAMS_ARG > $RUN/go_to_goal_launch.log 2>&1 &
 PID_GTG=$!
@@ -68,24 +141,43 @@ echo "go_to_goal processes: $NGTG"
 if [ "$NGTG" != "1" ]; then
   echo "PREFLIGHT FAIL: expected exactly one go_to_goal_node"
   kill $PID_GTG 2>/dev/null
+  stop_dynamic_recording
   exit 1
 fi
 
-# $SCENARIO_ARG is intentionally unquoted: it is empty or
-# "--scenario <name>".
-python3 -m tools.sim_eval.verify_arrival $RUN/arrival_result.json \
-  --summary $RUN/arrival_result.txt \
-  --truth-csv $RUN/arrival_truth.csv $SCENARIO_ARG
+if [ "$ARRIVAL_MODE" = "probe" ]; then
+  DRIVER_TOOL=tools.sim_eval.drive_arrival_probe
+  DRIVER_RESULT_FILE=arrival_probe_result.json
+  DRIVER_COMMAND="python3 -m $DRIVER_TOOL $RUN/scenario.yaml $RUN/arrival_probe_result.json --truth-csv $RUN/arrival_probe_truth.csv"
+  python3 -m tools.sim_eval.drive_arrival_probe $RUN/scenario.yaml \
+    $RUN/arrival_probe_result.json \
+    --truth-csv $RUN/arrival_probe_truth.csv
+else
+  DRIVER_TOOL=tools.sim_eval.verify_arrival
+  DRIVER_RESULT_FILE=arrival_result.json
+  DRIVER_COMMAND="python3 -m $DRIVER_TOOL $RUN/arrival_result.json --summary $RUN/arrival_result.txt --truth-csv $RUN/arrival_truth.csv $SCENARIO_ARG"
+  # $SCENARIO_ARG is intentionally unquoted: it is empty or
+  # "--scenario <name>".
+  python3 -m tools.sim_eval.verify_arrival $RUN/arrival_result.json \
+    --summary $RUN/arrival_result.txt \
+    --truth-csv $RUN/arrival_truth.csv $SCENARIO_ARG
+fi
 RESULT=$?
-echo "verify_arrival exit: $RESULT"
+echo "$DRIVER_TOOL exit: $RESULT"
+if ! stop_dynamic_recording; then
+  echo "dynamic recording failed (see $RUN/record_dynamic_arrival.log)"
+  if [ "$RESULT" = "0" ]; then
+    RESULT=1
+  fi
+fi
 # Record the phase exit code in $RUN/phase_results.json, next to the
 # mapping phase's record (Issue #249). The exit code is auxiliary
-# only -- arrival_result.json stays authoritative -- and recording
-# must never change this script's exit code.
+# only -- the driver's result JSON stays authoritative -- and
+# recording must never change this script's exit code.
 python3 -m tools.sim_eval.record_phase_result $RUN/phase_results.json \
-  --phase arrival --tool tools.sim_eval.verify_arrival \
-  --command "python3 -m tools.sim_eval.verify_arrival $RUN/arrival_result.json --summary $RUN/arrival_result.txt --truth-csv $RUN/arrival_truth.csv $SCENARIO_ARG" \
-  --exit-code $RESULT --result-file arrival_result.json \
+  --phase arrival --tool $DRIVER_TOOL \
+  --command "$DRIVER_COMMAND" \
+  --exit-code $RESULT --result-file $DRIVER_RESULT_FILE \
   || echo "warning: phase result recording failed"
 
 # Refresh the run manifest (Issue #250) with the arrival phase
