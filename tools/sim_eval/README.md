@@ -1473,6 +1473,24 @@ identical entries and 1 for differences. Both exit 2 on input, validation,
 or I/O errors. Fingerprints report observed differences and cannot determine
 record correctness or explain why something changed.
 
+## arrival_odom_coverage.py — arrival odom coverage (Issue #370)
+
+Observation-only JSON on stdout for a run's `arrival_odom.csv`: presence,
+rows, stamp range and monotonicity, distinct-stamp gaps at least the
+0.300 s encoder timeout default (sustained timer-rate follow-up is a
+`silent_candidate`, anything shorter or irregular is `indeterminate`),
+and odom coverage of the truth range and each trial interval from
+`arrival_result.json` timing (or per-trial truth ranges). A candidate
+can also be recording loss, a reset or stamp clamping; this is never a
+verdict or an eligibility condition, and nothing is written. Probe
+files are selected with `--truth` and `--result`; `--odom odom.csv`
+checks a mapping recording the same way.
+
+```
+python3 -m tools.sim_eval.arrival_odom_coverage RUN_DIR
+python3 -m unittest tools.sim_eval.test_arrival_odom_coverage -v
+```
+
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
