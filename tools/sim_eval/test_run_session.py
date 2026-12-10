@@ -187,6 +187,17 @@ class ValidateDirective(unittest.TestCase):
             with self.assertRaisesRegex(rs.DirectiveError, "unsupported.*faults"):
                 rs.validate_directive(raw, FakeComponents())
 
+    def test_scenario_with_set_environment_action_refused(self):
+        raw = make_directive(scenario="dynamic",
+                             player={"commit": "main", "scenario": "dynamic"})
+        doc = {"scenario": "dynamic", "events": [
+            {"name": "E1", "trigger": {"type": "time", "at": 0},
+             "actions": [{"type": "set_environment", "key": "lighting", "value": 1}]},
+        ]}
+        with patch("tools.sim_eval.scenario_def.load", return_value=doc):
+            with self.assertRaisesRegex(rs.DirectiveError, "unsupported.*environment"):
+                rs.validate_directive(raw, FakeComponents())
+
     def test_scenario_mismatch_refused(self):
         raw = make_directive()
         raw["player"] = {"commit": "main", "scenario": "obstacles"}

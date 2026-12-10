@@ -209,9 +209,18 @@ def _mappings(doc, key):
         yield from (entry for entry in entries if isinstance(entry, dict))
 
 
+def _event_actions(doc):
+    for event in _mappings(doc, "events"):
+        actions = event.get("actions")
+        if isinstance(actions, list):
+            yield from (action for action in actions if isinstance(action, dict))
+
+
 def dynamic_features(doc):
     """Return the dynamic features declared by a scenario mapping."""
     features = {key for key in ("events", "faults", "environment") if doc.get(key)}
+    if any(action.get("type") == "set_environment" for action in _event_actions(doc)):
+        features.add("environment")
     actors = doc.get("actors")
     if isinstance(actors, list) and actors:
         features.add("actors")

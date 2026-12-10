@@ -53,6 +53,15 @@ class ScenarioDefinition(unittest.TestCase):
                 self.assertEqual(scenario_def.dynamic_features(doc), {key})
                 self.assertEqual(scenario_def.unsupported_features(doc), {key})
 
+    def test_set_environment_action_is_unsupported(self):
+        doc = {"scenario": "test", "events": [
+            {"name": "E1", "trigger": {"type": "time", "at": 0},
+             "actions": [{"type": "set_environment", "key": "lighting", "value": 1}]},
+        ]}
+        self.assertEqual(scenario_def.validate(doc), [])
+        self.assertEqual(scenario_def.dynamic_features(doc), {"events", "environment"})
+        self.assertEqual(scenario_def.unsupported_features(doc), {"environment"})
+
     def test_invalid_declarations(self):
         actor = {"name": "A", "kind": "box", "size": [1, 1],
                  "height": 1, "waypoints": [[0, 0]]}
