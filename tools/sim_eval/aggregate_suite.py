@@ -55,6 +55,7 @@ from pathlib import Path
 
 from tools.sim_eval import convert_result_summary as crs
 from tools.sim_eval import run_session as rs
+from tools.sim_eval.run_id import validate_run_id
 
 FORMAT_NAME = "result-summary"
 FORMAT_VERSION = 1
@@ -132,8 +133,10 @@ def entries_from_suite_report(path, archive_root):
         if not isinstance(element, dict):
             continue
         run_id = element.get("final_run_id")
-        if not run_id:
+        if run_id is None or run_id == "":
             continue
+        # A report's final run ID must be a single archive path component.
+        validate_run_id(run_id, AggregateError)
         run_dir = Path(archive_root) / run_id
         if not run_dir.is_dir():
             raise AggregateError(
