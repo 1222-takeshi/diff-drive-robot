@@ -126,6 +126,31 @@ CONTROLLER_ACTIVE_STATES = ("align", "drive", "final_align",
                             "blocked", "estop")
 CONTROLLER_TERMINAL_STATES = ("done", "timeout")
 
+# /go_to_goal/status is an unstamped std_msgs/String. Transition
+# records therefore carry the latest /sim/truth header stamp the
+# driver had received when the status callback ran: the same sim
+# time base as the trial, but an observation time, not the
+# controller's exact internal transition time. No truth stamp yet
+# means null; wall and node clocks are never substituted.
+STATUS_TRANSITION_TIME_SOURCE = (
+    "latest /sim/truth header stamp received before the "
+    "/go_to_goal/status callback; null when none had been received")
+
+
+def collapse_status_transitions(messages):
+    """Transition records from (state, sim_time) receipt pairs.
+
+    Consecutive repeats of one state are one transition, timed by
+    its first message, so the states match the existing name-only
+    status history exactly.
+    """
+    transitions = []
+    for state, sim_time in messages:
+        if transitions and transitions[-1]["state"] == state:
+            continue
+        transitions.append({"state": state, "sim_time": sim_time})
+    return transitions
+
 
 @dataclass(frozen=True)
 class Goal:
@@ -499,6 +524,7 @@ class TrialResult:
     constraint: bool = False
     constraint_established: Optional[bool] = None
     status_history: list = field(default_factory=list)
+    status_transitions: list = field(default_factory=list)
 
     def to_dict(self):
         return {
@@ -524,6 +550,10 @@ class TrialResult:
             "constraint": self.constraint,
             "constraint_established": self.constraint_established,
             "status_history": list(self.status_history),
+            "status_transitions": [dict(t)
+                                   for t in self.status_transitions],
+            "status_transition_time_source":
+                STATUS_TRANSITION_TIME_SOURCE,
         }
 
 
@@ -562,7 +592,8 @@ def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
                 path_length_m=0.0, start_pose=None,
                 contact_events=(), truth_samples=0, errors=(),
                 timeout_s=GOAL_TIMEOUT_S, timing_invalid=None,
-                timing=None, constraint=False, status_history=()):
+                timing=None, constraint=False, status_history=(),
+                status_transitions=()):
     """Judge one trial's raw measurements against the criteria.
 
     Only the fixed criteria decide success: the controller must
@@ -599,7 +630,8 @@ def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
             reasons=[f"measurement invalid: {timing_invalid}"],
             valid=False, timing=timing, constraint=constraint,
             constraint_established=False if constraint else None,
-            status_history=list(status_history))
+            status_history=list(status_history),
+            status_transitions=[dict(t) for t in status_transitions])
     if constraint:
         established, reasons = judge_constraint_trial(status, contact)
         return TrialResult(
@@ -611,7 +643,8 @@ def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
             truth_samples=truth_samples, errors=list(errors),
             success=False, reasons=reasons, timing=timing,
             constraint=True, constraint_established=established,
-            status_history=list(status_history))
+            status_history=list(status_history),
+            status_transitions=[dict(t) for t in status_transitions])
     reasons = []
     if status != STATUS_DONE:
         reasons.append(
@@ -643,7 +676,8 @@ def judge_trial(goal, status, duration_s, final_pose, min_sonar_m,
         contact=contact, contact_events=list(contact_events),
         truth_samples=truth_samples, errors=list(errors),
         success=not reasons, reasons=reasons, timing=timing,
-        status_history=list(status_history))
+        status_history=list(status_history),
+        status_transitions=[dict(t) for t in status_transitions])
 
 
 @dataclass
@@ -915,7 +949,7 @@ def main(argv=None):
             self.tf_listener = tf2_ros.TransformListener(
                 self.tf_buffer, self)
             self.status = None
-            self._status_messages = 0
+            self._status_messages = []
             self.last_truth_pose = None
             self._last_truth_stamp_s = None
             self._truth_wall = None
@@ -964,7 +998,8 @@ def main(argv=None):
 
         def _on_status(self, msg):
             self.status = msg.data
-            self._status_messages += 1
+            self._status_messages.append(
+                (msg.data, self._last_truth_stamp_s))
 
         # -- helpers -----------------------------------------------
         def tf_pose(self):
@@ -1024,7 +1059,6 @@ def main(argv=None):
             self.sonar.reset()
             self.truth.reset()
             errors = []
-            history = []
             self._tracking = True
             try:
                 # The trial's time base is the ground-truth
@@ -1043,7 +1077,7 @@ def main(argv=None):
                 # Only status messages received after this publish
                 # describe the new goal; count them to tell the
                 # fresh states from the stale latched one.
-                baseline = self._status_messages
+                baseline = len(self._status_messages)
                 self._publish_goal(goal)
                 accepted = False
                 republished = 0
@@ -1054,7 +1088,7 @@ def main(argv=None):
                 deadline = wall0 + timeout_s + 10.0
                 while time.monotonic() < deadline:
                     rclpy.spin_once(self, timeout_sec=0.05)
-                    if self._status_messages == baseline:
+                    if len(self._status_messages) == baseline:
                         if (republished < 3
                                 and time.monotonic() - wall0
                                 > 3.0 * (republished + 1)):
@@ -1065,8 +1099,6 @@ def main(argv=None):
                             republished += 1
                         continue
                     status = self.status
-                    if not history or history[-1] != status:
-                        history.append(status)
                     if status in CONTROLLER_ACTIVE_STATES:
                         accepted = True
                     elif status == "done":
@@ -1075,6 +1107,9 @@ def main(argv=None):
                     elif status == "timeout":
                         terminal = STATUS_TIMEOUT
                         break
+                transitions = collapse_status_transitions(
+                    self._status_messages[baseline:])
+                history = [t["state"] for t in transitions]
                 if terminal is None:
                     if not accepted:
                         terminal = "NOT_ACCEPTED"
@@ -1113,7 +1148,8 @@ def main(argv=None):
                     errors=errors, timeout_s=timeout_s,
                     timing_invalid=timing.invalid_reason,
                     timing=timing.to_dict(), constraint=constraint,
-                    status_history=history)
+                    status_history=history,
+                    status_transitions=transitions)
             finally:
                 self._tracking = False
 

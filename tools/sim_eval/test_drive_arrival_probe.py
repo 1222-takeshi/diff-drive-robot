@@ -70,7 +70,12 @@ class ProbeRecord(unittest.TestCase):
         trial = drive_arrival_probe.trial_record(
             1, Goal("P1", 1.2, 0.0, 0.0), "timeout",
             ["align", "drive", "blocked", "timeout"],
-            330.0, 342.5, truth)
+            330.0, 342.5, truth,
+            status_transitions=[
+                {"state": "align", "sim_time": None},
+                {"state": "drive", "sim_time": 331.0},
+                {"state": "blocked", "sim_time": 335.5},
+                {"state": "timeout", "sim_time": 342.5}])
         return drive_arrival_probe.build_payload(
             "dynamic_probe", [trial],
             {"controller_status_at_start": "idle"})
@@ -80,6 +85,13 @@ class ProbeRecord(unittest.TestCase):
         self.assertEqual(trial["controller_status"], "timeout")
         self.assertEqual(trial["controller_status_history"],
                          ["align", "drive", "blocked", "timeout"])
+        self.assertEqual(
+            [t["state"] for t in trial["controller_status_transitions"]],
+            trial["controller_status_history"])
+        self.assertIsNone(
+            trial["controller_status_transitions"][0]["sim_time"])
+        self.assertIn("null when none",
+                      trial["controller_status_transition_time_source"])
         self.assertEqual(trial["start_sim_time"], 330.0)
         self.assertEqual(trial["end_sim_time"], 342.5)
         self.assertEqual(trial["duration_sim_sec"], 12.5)

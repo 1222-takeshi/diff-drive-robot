@@ -16,6 +16,7 @@ from verify_arrival import (  # noqa: E402
     TruthTrack,
     arrival_plan,
     build_payload,
+    collapse_status_transitions,
     contact_seen,
     dump_results,
     dump_truth_csv,
@@ -573,6 +574,59 @@ class ConstraintTrial(unittest.TestCase):
         text = format_summary(payload)
         self.assertIn("constraint check C1: ESTABLISHED", text)
         self.assertIn("CONSTR-OK", text)
+
+
+class StatusTransitionTimes(unittest.TestCase):
+    def test_first_message_times_each_transition_and_none_stays_none(self):
+        self.assertEqual(
+            [{"state": "align", "sim_time": None},
+             {"state": "drive", "sim_time": 10.0},
+             {"state": "estop", "sim_time": 12.5},
+             {"state": "drive", "sim_time": 14.0},
+             {"state": "estop", "sim_time": 15.0},
+             {"state": "done", "sim_time": 18.0}],
+            collapse_status_transitions([
+                ("align", None), ("align", 9.0), ("drive", 10.0),
+                ("estop", 12.5), ("drive", 14.0), ("estop", 15.0),
+                ("done", 18.0)]))
+
+    def test_record_does_not_change_judgement_summary_or_tables(self):
+        from tools.sim_eval import aggregate_suite, convert_result_summary
+        history = ["align", "drive", "estop", "drive", "done"]
+        transitions = collapse_status_transitions([
+            ("align", 10.0), ("drive", 11.0), ("estop", 13.0),
+            ("drive", 15.0), ("done", 20.0)])
+
+        def payload(recorded):
+            first = ok_trial(
+                status_history=history,
+                status_transitions=transitions if recorded else ())
+            trials = [first] + [ok_trial() for _ in range(8)]
+            return build_payload(trials, judge_run(trials))
+
+        plain, timed = payload(False), payload(True)
+        self.assertEqual(plain["criteria"], timed["criteria"])
+        self.assertEqual(plain["overall"], timed["overall"])
+        self.assertEqual(history, timed["trials"][0]["status_history"])
+        self.assertEqual(transitions,
+                         timed["trials"][0]["status_transitions"])
+        for before, after in zip(plain["trials"], timed["trials"]):
+            before = {k: v for k, v in before.items()
+                      if k != "status_transitions"}
+            after = {k: v for k, v in after.items()
+                     if k != "status_transitions"}
+            self.assertEqual(before, after)
+        run = {"run_id": "r1", "path": "/archive/r1",
+               "started_at": "2026-12-10T00:00:00+09:00",
+               "scenario": {"name": "plain"},
+               "subject": {"git_sha": "a" * 40}}
+        entries = [convert_result_summary.build_entry(
+            run, "arrival", "arrival_result.json", item, True, 0,
+            "/nonexistent") for item in (plain, timed)]
+        self.assertEqual(entries[0], entries[1])
+        self.assertEqual(
+            aggregate_suite.build_tables([entries[0]], "fixed"),
+            aggregate_suite.build_tables([entries[1]], "fixed"))
 
 
 if __name__ == "__main__":
