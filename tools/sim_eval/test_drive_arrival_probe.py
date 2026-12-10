@@ -40,6 +40,12 @@ class ProbeDeclaration(unittest.TestCase):
             Goal("P4", -1.2, -1.2, -1.5708),
         ])
 
+    def test_dynamic_crossing_probe_goal(self):
+        doc, goals = drive_arrival_probe.load_probe(
+            SCENARIOS / "dynamic_crossing_probe.yaml")
+        self.assertEqual(doc["scenario"], "dynamic_crossing_probe")
+        self.assertEqual(goals, [Goal("C1", 1.2, 1.2, 0.7854)])
+
     def test_scenarios_without_a_probe_are_refused(self):
         # A registered arrival is verify_arrival.py's, and dynamic
         # declares no arrival: the observation driver takes
@@ -104,8 +110,8 @@ class ProbeRecord(unittest.TestCase):
 class RunArrivalWiring(unittest.TestCase):
     def test_declaration_keys_the_driver_and_the_recording(self):
         script = (HERE / "run_arrival.sh").read_text(encoding="utf-8")
-        self.assertIn("plain|obstacles|house|dynamic|dynamic_probe",
-                      script)
+        self.assertIn("plain|obstacles|house|dynamic|dynamic_probe|"
+                      "dynamic_crossing_probe", script)
         # plain has no YAML: scored, and no dynamic recording.
         self.assertIn('ARRIVAL_MODE="scored"', script)
         self.assertIn("DYNAMIC_RECORDING=0", script)
@@ -115,6 +121,8 @@ class RunArrivalWiring(unittest.TestCase):
                       script)
         self.assertNotIn('"$SCENARIO" = "dynamic"', script)
         self.assertNotIn('"$SCENARIO" = "dynamic_probe"', script)
+        self.assertNotIn('"$SCENARIO" = "dynamic_crossing_probe"',
+                         script)
         # A declaration with neither block is refused outright.
         self.assertRegex(
             script,
