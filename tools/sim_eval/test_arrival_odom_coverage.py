@@ -39,6 +39,74 @@ class ArrivalOdomCoverageTest(unittest.TestCase):
                 self.assertIsNone(odom["first_stamp_s"])
                 self.assertEqual(odom["gaps_at_least_timeout"], [])
 
+    def result(self, data):
+        (self.root / "arrival_result.json").write_text(data, encoding="utf-8")
+
+    def test_missing_and_empty_odom_leave_terminal_indeterminate(self):
+        self.csv("arrival_truth.csv", [0, 100], [1, 1])
+        self.result('{"trials": [{"timing": {"start_stamp_s": 0, "end_stamp_s": 1}}]}')
+        for present in (False, True):
+            if present:
+                self.odom()
+            with self.subTest(present=present):
+                report = observe(self.root)
+                self.assertIs(report["odom"]["present"], present)
+                trial, = report["trials"]
+                for interval in (report["truth"]["range"], trial):
+                    self.assertTrue(interval["indeterminate_terminal"])
+                    self.assertEqual(interval["odom_rows_within"], 0)
+
+    def test_skipped_result_trials_keep_usable_intervals(self):
+        self.odom(0, 100, 200)
+        self.csv("arrival_truth.csv", [0, 200], [9, 9])
+        cases = [
+            ("7", "trial_not_object"),
+            ('{}', "timing_missing_or_not_object"),
+            ('{"timing": []}', "timing_missing_or_not_object"),
+            ('{"timing": {"start_stamp_s": 0}}', "stamp_missing_or_not_number"),
+            ('{"timing": {"start_stamp_s": "0", "end_stamp_s": 1}}',
+             "stamp_missing_or_not_number"),
+            ('{"timing": {"start_stamp_s": false, "end_stamp_s": 1}}',
+             "stamp_missing_or_not_number"),
+            ('{"timing": {"start_stamp_s": 2, "end_stamp_s": 1}}', "start_after_end"),
+            ('{"timing": {"start_stamp_s": 0, "end_stamp_s": 1e9999}}',
+             "stamp_not_finite"),
+            ('{"timing": {"start_stamp_s": -1e999999999, "end_stamp_s": 1}}',
+             "stamp_not_finite"),
+        ]
+        usable = '{"index": 4, "timing": {"start_stamp_s": 0, "end_stamp_s": 0.1}}'
+        self.result('{"trials": [%s]}' % ", ".join([usable] + [c[0] for c in cases]))
+        report = observe(self.root)
+        self.assertEqual([t["index"] for t in report["trials"]], [4])
+        self.assertEqual(report["result_trial_diagnostics"], [
+            {"position": position, "index": position, "reason": reason}
+            for position, (_, reason) in enumerate(cases, 1)
+        ])
+
+    def test_all_result_trials_skipped_falls_back_to_truth(self):
+        self.csv("arrival_truth.csv", [0, 200], [9, 9])
+        self.result('{"trials": [{"index": 4}]}')
+        report = observe(self.root)
+        self.assertEqual([t["index"] for t in report["trials"]], [9])
+        self.assertEqual(report["result_trial_diagnostics"], [
+            {"position": 0, "index": 4, "reason": "timing_missing_or_not_object"},
+        ])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main([str(self.root)]), 0)
+
+    def test_unexpected_result_structure(self):
+        self.assertEqual(observe(self.root)["result_trial_diagnostics"], [])
+        self.result('{"trials": []}')
+        self.assertEqual(observe(self.root)["result_trial_diagnostics"], [])
+        for data, reason in (("[]", "data_not_object"),
+                             ("{}", "trials_missing_or_not_list"),
+                             ('{"trials": {}}', "trials_missing_or_not_list")):
+            with self.subTest(data=data):
+                self.result(data)
+                self.assertEqual(observe(self.root)["result_trial_diagnostics"], [
+                    {"position": None, "index": None, "reason": reason},
+                ])
+
     def test_coverage_with_result_timing(self):
         self.odom(0, 100, 100, 200, 300)
         self.csv("arrival_truth.csv", [25, 350], [9, 9])
@@ -99,7 +167,11 @@ class ArrivalOdomCoverageTest(unittest.TestCase):
         self.odom(10, 20, 35)
         self.csv("arrival_truth.csv", [30, 5, 25, 40], [2, 1, 1, 2])
         (self.root / "arrival_result.json").write_text('{"trials": [{}]}')
-        trials = {trial["index"]: trial for trial in observe(self.root)["trials"]}
+        report = observe(self.root)
+        self.assertEqual(report["result_trial_diagnostics"], [
+            {"position": 0, "index": 0, "reason": "timing_missing_or_not_object"},
+        ])
+        trials = {trial["index"]: trial for trial in report["trials"]}
         self.assertEqual((trials[1]["start_s"], trials[1]["end_s"]), (0.005, 0.025))
         self.assertEqual(trials[1]["odom_rows_within"], 2)
         self.assertEqual(trials[2]["odom_rows_within"], 1)
@@ -108,6 +180,7 @@ class ArrivalOdomCoverageTest(unittest.TestCase):
     def test_truth_without_trial_and_no_judgement_keys(self):
         self.odom(0, 300)
         self.csv("probe.csv", [0, 300])
+        self.result('{"trials": [{}]}')
         report = observe(self.root, truth=self.root / "probe.csv")
         self.assertEqual(report["trials"], [])
         self.assertEqual(report["truth"]["range"]["odom_rows_within"], 2)
