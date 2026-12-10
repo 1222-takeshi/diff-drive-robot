@@ -130,14 +130,118 @@ python3 -m tools.sim_eval.eval_odom --odom odom.csv --truth truth.csv [--out res
   from `t_mono`/`t_virt`). The `record_truth.py` format has no
   wall-clock column, so `--rtf-tolerance` with it is an error.
 - The report gives the sample counts and the position / yaw error
-  max, RMS, mean and final values. The AC-B-2..4 limits live in the
-  requirements document (requirements.md v1.2.1 §5.2, outside this
-  repository), so thresholds are CLI parameters with no defaults
-  (`--max-pos-error`, `--rms-pos-error`, `--final-pos-error`, and
-  the yaw counterparts); a check line is printed only for the
-  thresholds given, and with none the tool reports `OVERALL: NOT
-  JUDGED`. Exit code is 0 (all given checks passed, or aggregation
-  only), 1 (a given check failed), or 2 (usage or input error).
+  max, RMS, mean and final values. Thresholds are CLI parameters
+  with no defaults (`--max-pos-error`, `--rms-pos-error`,
+  `--final-pos-error`, and the yaw counterparts); a check line is
+  printed only for the thresholds given, and with none the tool
+  reports `OVERALL: NOT JUDGED`. Exit code is 0 (all given checks
+  passed, or aggregation only), 1 (a given check failed), or 2
+  (usage or input error).
+- The mock odometry criteria AC-B-2..4 are not judged with these
+  thresholds. Use `eval_mock_odom.py` below.
+
+## eval_mock_odom.py — mock odometry AC-B-2..4 (Issue #358)
+
+**Mock-only calculation check. Not to be reused for Unity S01-S04,
+mapping/arrival, or real-robot criteria.**
+
+Judges mock_pico runs against requirements v1.3.24 §1 and §3.6 (outside
+this repository).
+
+```sh
+python3 -m tools.sim_eval.eval_mock_odom --condition ac-b-2-quantize-off \
+  --driver-params driver_effective.yaml \
+  --mock-params mock_effective.yaml \
+  run1 run2 run3 --out result.json
+```
+
+Each run directory holds `odom.csv` (`record_odom.py`) plus the
+mock_pico `--log-dir` files `truth.csv`, `proto.csv` and `events.csv`.
+Record **at least 1 s at rest at both ends**: start both recordings,
+wait 1 s or more, drive, stop, and wait 1 s or more after the robot has
+stopped before ending them. Keep the driver connected until they end (a
+watchdog event, even while idle, invalidates the trial). `--out` must not
+be one of the input files.
+
+Pass the **effective** parameters of the runs: if a CLI option or launch
+argument overrode a value, pass a file that contains the overridden
+value. These files are the only record of the parameters used. Only
+`key: value` lines are parsed.
+
+- The driver file must contain `odom_source: encoder`; the node default
+  is `command`, so a missing key is an input error too.
+- The driver file must contain the condition's `yaw_source`: `encoder`
+  for AC-B-2, AC-B-4 and `ac-b-3-encoder-*`, `imu` for `ac-b-3-imu`,
+  `gyro` for `ac-b-3-gyro`. `params_sim.yaml` has `yaw_source: imu`, so
+  for the encoder conditions run the driver with a copy that says
+  `encoder`, and pass that copy.
+- The mock file must contain `quantize`. It must agree with a
+  `-quantize-on` / `-quantize-off` condition; for imu/gyro either value
+  is accepted and recorded.
+- Firmware-derived constants (requirements §1) are fixed:
+  `firmware_encoder_slits` 24, `target_rpm_max_fw` 50,
+  `ramp_rpm_per_step` 5, `ctrl_period` 0.1.
+
+| `--condition` | VEL | Passes when (per valid trial) |
+|---|---|---|
+| `ac-b-2-quantize-off` | L = R | \|d_odom − (d_true − δ_tail)\| ≤ 0.2% d_true |
+| `ac-b-2-quantize-on` | L = R | same, ≤ 2πr/P + 0.2% d_true |
+| `ac-b-3-encoder-quantize-off` | L = −R | \|Δ_odom − Δ_exp\| ≤ 0.2% \|Δ_true\| |
+| `ac-b-3-encoder-quantize-on` | L = −R | same, ≤ 2·2πr/(P·b) + 0.2% \|Δ_true\| |
+| `ac-b-3-imu` | L = −R | \|Δ_odom − Δ_true\| ≤ 1° |
+| `ac-b-3-gyro` | L = −R | \|Δ_odom − Δ_true\| ≤ 2° |
+| `ac-b-4-quantize-off` | L = R | d_odom/d_true within ±0.2% of 24/20·(1 − δ_tail/d_true) |
+
+- d is the distance between the start and end positions, Δ the change of
+  the unwrapped yaw (truth `yaw_unwrapped` is used as recorded). Δ_exp = Δ_true − sign(Δ_true)·δθ_tail. r, P, b are
+  driver parameters. Lateral deviation is not judged.
+- Endpoints are the first and last samples, without time matching. Both
+  ends need at least 2 identical poses spanning at least 0.5 s (odom
+  stamps, truth `t_virt`), and the truth ramps must be 0 at both ends.
+  Driver stamps keep advancing at rest (FR-B-12), so a recording with
+  1 s of rest passes; a republished pose between `ENC` updates or a
+  cropped recording does not.
+- The truth must move. An odometry that stays constant over the whole
+  recording (0.5 s or more) is a **valid** trial and fails on its
+  measured value.
+- Tail, from the last non-zero VEL: R_ss = |VEL|·target_rpm_max_fw/255,
+  R_last = R_ss − step·(⌈R_ss/step⌉ − 1), δ_tail =
+  2π·r_true/60·R_last·F/P_true·ctrl_period,
+  δθ_tail = (δ_tail,L + δ_tail,R)/b_true.
+- The received `VEL` lines must form one constant motion segment: zeros,
+  then one repeated identical non-zero `VEL`, then zeros. The tail and
+  ENC count formulas assume that single command.
+- The stop is the first received `VEL 0 0` after the last non-zero VEL.
+  `ENC` lines after it in `proto.csv` **file order** count as after-stop
+  (timestamps are not compared): the mock logs a command when it applies
+  it, so an ENC from a cycle that reflected the stop is logged later.
+  This matches requirements v1.3.23, where ENC in the same step as the
+  stop counts as after-stop.
+- An `ENC` row is logged once the line is sent. If a blocked TCP send
+  ever moves an `ENC` row across the stop row, the count no longer
+  matches, the trial is INVALID and it is rerun (conservative, by
+  design).
+- A trial is INVALID, and stays in the report with its reasons, on: a
+  watchdog event; different non-zero `VEL` values; a non-zero `VEL` after
+  the stop; an after-stop ENC count other than ⌈R_ss/step⌉ − 1;
+  truth `rampL`/`rampR` last non-zero value differing from R_last by more
+  than 0.01 rpm; missing stationary endpoints; no stop command; the wrong
+  VEL shape; or zero true motion.
+- Verdict: `FAIL` if any valid trial is out of limits; otherwise `PASS`
+  with at least 3 valid trials, else `INCOMPLETE`. Exit code is 0 (PASS),
+  1 (FAIL or INCOMPLETE) or 2 (usage or input error).
+- Input errors: driver `odom_source` is not `encoder` or is missing;
+  `yaw_source` is missing or does not match the condition; a firmware
+  constant has another value; F or the control period differs between
+  driver and mock; radius or separation differs; P ≠ P_true (AC-B-4 instead needs
+  P_true = 24 and P = 20); mock `quantize` is missing or contradicts the
+  condition; `--out` is an input file;
+  `truth.csv` is not the mock format or `t_virt` goes backwards; the
+  same run directory is given twice.
+- **Not checkable from the logs**, confirm separately: that the driver
+  build integrates with a fixed dt (FR-B-4).
+
+Test: `python3 -m unittest tools.sim_eval.test_eval_mock_odom -v`
 
 ## drive_scenario.py — S01–S04 odometry trials (Issue #298)
 
@@ -1329,9 +1433,9 @@ record correctness or explain why something changed.
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
 (Issue #115) and `check_qos` (AC-Q-1) are implemented. `eval_odom`
 from #68 is implemented as aggregation plus parameterised
-judgement: the AC-B-2..4 limits themselves live in the requirements
-document outside this repository, so they are passed as CLI
-thresholds and no verdict is printed without them. The judges read the
+judgement, with no verdict unless thresholds are given. The mock
+odometry criteria AC-B-2..4 have a dedicated judge, `eval_mock_odom`
+(Issue #358), which covers the mock only. The judges read the
 recording files, not bags: record the samples with
 `record_tf.py` first — or convert a recorded bag with
 `bag_to_eval_input.py` (Issue #296) — then judge them here. The mapping verification set above (Issue #145) and its
