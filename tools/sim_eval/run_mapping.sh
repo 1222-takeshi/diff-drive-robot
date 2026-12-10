@@ -146,6 +146,36 @@ ros2 topic hz /sim/truth --window 50 > $RUN/truth_hz.txt 2>&1 &
 PID_HZ=$!
 sleep 8
 kill $PID_HZ 2>/dev/null
+# The fixed startup sleeps above are the whole wait: by here a
+# healthy stack has long processed synchronized odom/camera input
+# (0.8-16.1 s after RTAB-Map set up its callbacks in the 61 normal
+# run records checked for Issue #338, against at least 28 s of
+# sleeps here).  In Issue #337 r2 it never did during mapping, so
+# no map -> odom TF existed and driving only produced an unusable
+# record plus a late arrival-phase TF failure.  Stop before the
+# drive instead, keeping the input endpoints as diagnostics; this
+# neither extends the wait nor retries the run.
+if ! python3 -m tools.sim_eval.check_rtabmap_started $RUN/rtabmap_launch.log; then
+  echo "PREFLIGHT FAIL: RTAB-Map processed no synchronized input during startup (see $RUN/rtabmap_launch.log)"
+  for topic in /camera/image_raw /camera/camera_info /odom /rtabmap/info /tf; do
+    echo "=== $topic"
+    ros2 topic info -v $topic
+    # One header per RTAB-Map input, when one arrives within the
+    # timeout: endpoints alone cannot tell "not published" from
+    # "published with stamps the approximate sync never matches".
+    case $topic in
+      /camera/image_raw|/camera/camera_info|/odom)
+        echo "--- one header (8 s timeout)"
+        timeout 8 ros2 topic echo --once --field header $topic || echo "(none received)"
+        ;;
+    esac
+  done > $RUN/rtabmap_startup_diagnostics.txt 2>&1 || true
+  kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 $PID_R6 2>/dev/null
+  sleep 3
+  cleanup_nodes
+  sleep 2
+  exit 1
+fi
 echo "=== starting drive"
 # $ROUTE_ARG is intentionally unquoted: it is empty or a --route option.
 python3 -m tools.sim_eval.drive_mapping $RUN/phases.json $ROUTE_ARG > $RUN/drive.log 2>&1
