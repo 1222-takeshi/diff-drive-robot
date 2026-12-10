@@ -730,6 +730,23 @@ refuses the operation, 2 on usage or file errors.
   output path. The observer rejects `dynamic_result.json`,
   `result_summary.json`, their aliases and multiply hard-linked targets.
 
+- `encounter_observation.py <run_dir>` writes the separate
+  `encounter_observation.json` for candidate B preparation. It
+  keeps declared anchors (actors, event triggers and actions,
+  arrival-probe goals) apart from observations (event firings,
+  actor truth motion, sampled centre distances, trials and
+  controller state history, transition observed times when
+  recorded, and the footprint observation), and adds offsets
+  from each event firing to those recorded times. It has no
+  proximity threshold, encounter boolean, validity, denominator
+  or verdict: those definitions, the session count and the
+  treatment of footprint separation remain undecided. Transition
+  times are not exact internal times or a stop cause, and the
+  footprint section is not continuous checking or physical
+  contact. Missing files, empty trials and old records without
+  transition times stay distinct. Protected result names are
+  refused as outputs.
+
 ## run_session.py — the batch session runner (Issue #264)
 
 The stage-2 session runner (designs 2, 3 and 6 in
