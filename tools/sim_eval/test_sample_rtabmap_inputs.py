@@ -47,8 +47,8 @@ class SampleRtabmapInputsTest(unittest.TestCase):
         # Run run_mapping.sh's gate-failure block with stubbed commands.
         script = (Path(__file__).resolve().parent
                   / "run_mapping.sh").read_text()
-        start = script.index(
-            "if ! python3 -m tools.sim_eval.check_rtabmap_started")
+        gate = script.index("tools.sim_eval.check_rtabmap_started $RUN")
+        start = script.rindex("\n", 0, gate) + 1
         block = script[start:script.index("\nfi\n", start) + 4]
         stubs = """
             python3() {
