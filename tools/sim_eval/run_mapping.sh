@@ -45,6 +45,23 @@ if [ "$SCENARIO" != "plain" ]; then
   cp tools/sim_eval/scenarios/$SCENARIO.yaml $RUN/scenario.yaml
 fi
 
+# Supplied parameter files (Issue #293): the session runner copies
+# a run's replacement parameter files into $RUN/params/ and names
+# them through DDR_PARAMS_*; when a variable is unset, the
+# launches use their registered defaults, exactly as before. The
+# base_driver file is read by sim.launch.py itself from
+# DDR_PARAMS_BASE_DRIVER. The *_PARAMS_ARG variables are
+# intentionally unquoted at the use sites: each is empty or one
+# params_file:=... argument.
+RTABMAP_PARAMS_ARG=""
+if [ -n "${DDR_PARAMS_RTABMAP:-}" ]; then
+  RTABMAP_PARAMS_ARG="params_file:=$DDR_PARAMS_RTABMAP"
+fi
+GRID_PARAMS_ARG=""
+if [ -n "${DDR_PARAMS_SYNTHETIC_GRID:-}" ]; then
+  GRID_PARAMS_ARG="params_file:=$DDR_PARAMS_SYNTHETIC_GRID"
+fi
+
 cleanup_nodes() {
   pkill -9 -f "lib/ddr_base_driver/base_driver_node" 2>/dev/null
   pkill -9 -f "lib/rtabmap_slam/rtabmap" 2>/dev/null
@@ -93,10 +110,10 @@ if [ "${RECORD_BAG:-0}" = "1" ]; then
   echo "rosbag2 (MCAP) recording to $RUN/bag (pid $PID_BAG)"
 fi
 sleep 3
-ros2 launch ddr_navigation rtabmap_sim.launch.py database_path:=$RUN/rtabmap.db > $RUN/rtabmap_launch.log 2>&1 &
+ros2 launch ddr_navigation rtabmap_sim.launch.py database_path:=$RUN/rtabmap.db $RTABMAP_PARAMS_ARG > $RUN/rtabmap_launch.log 2>&1 &
 PID_RTAB=$!
 sleep 10
-ros2 launch ddr_navigation synthetic_grid_sim.launch.py > $RUN/grid_launch.log 2>&1 &
+ros2 launch ddr_navigation synthetic_grid_sim.launch.py $GRID_PARAMS_ARG > $RUN/grid_launch.log 2>&1 &
 PID_GRID=$!
 sleep 10
 ros2 topic list > $RUN/topics.txt 2>&1

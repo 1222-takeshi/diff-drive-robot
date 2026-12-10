@@ -287,6 +287,74 @@ class SuiteMembership(unittest.TestCase):
             self.assertEqual(self.SUITE, manifest["suite"])
 
 
+class SweepBlock(unittest.TestCase):
+    """The manifest sweep block (Issue #293, stage-3 design 2)."""
+
+    SWEEP = {"id": "i293-sweep-20261210", "point": "g2",
+             "parameters": {"profile.vehicle.wheel_diameter_m": 0.063824,
+                            "base_driver.wheel_radius": 0.031912}}
+
+    def test_no_sweep_block_for_an_ordinary_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                manifest = build_manifest(run_dir)
+            self.assertNotIn("sweep", manifest)
+
+    def test_sweep_block_from_explicit_argument(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                manifest = build_manifest(run_dir, sweep=self.SWEEP)
+            self.assertEqual(self.SWEEP, manifest["sweep"])
+
+    def test_sweep_block_from_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            env = {"DDR_SWEEP_ID": "i293-sweep-20261210",
+                   "DDR_SWEEP_POINT": "g2",
+                   "DDR_SWEEP_PARAMETERS": json.dumps(
+                       self.SWEEP["parameters"])}
+            with mock.patch.dict(os.environ, env, clear=True):
+                manifest = build_manifest(run_dir)
+            self.assertEqual(self.SWEEP, manifest["sweep"])
+
+    def test_sweep_block_preserved_on_refresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                write_manifest(run_dir, phases=["drive"],
+                               sweep=self.SWEEP)
+                manifest = build_manifest(run_dir, phases=["arrival"])
+            self.assertEqual(self.SWEEP, manifest["sweep"])
+
+    def test_malformed_sweep_block_is_dropped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            for bad in ({"id": "i293-sweep-20261210"},
+                        {"point": "g2", "parameters": {"a.b": 1}},
+                        {"id": "i293-sweep-20261210", "point": "g2",
+                         "parameters": {}},
+                        {"id": "i293-sweep-20261210", "point": "g2",
+                         "parameters": {"a.b": [1]}}):
+                with mock.patch.dict(os.environ, {}, clear=True):
+                    manifest = build_manifest(run_dir, sweep=bad)
+                self.assertNotIn("sweep", manifest)
+
+    def test_sweep_block_via_main_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_run_dir(directory)
+            code = main([str(run_dir), "--phase", "drive",
+                         "--sweep-id", "i293-sweep-20261210",
+                         "--sweep-point", "g2",
+                         "--sweep-parameters", json.dumps(
+                             self.SWEEP["parameters"])])
+            self.assertEqual(0, code)
+            manifest = json.loads(
+                (run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(self.SWEEP, manifest["sweep"])
+
+
 class DetectTargetCommit(unittest.TestCase):
     def test_non_repository_is_none(self):
         with tempfile.TemporaryDirectory() as directory:
