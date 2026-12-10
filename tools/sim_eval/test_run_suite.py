@@ -1,3 +1,4 @@
+import copy
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,10 +62,11 @@ class FakeSessionRunner:
         self.calls = []
 
     def __call__(self, raw, components, mapping_eval_hook=None,
-                 archive_hook=None, expected_minutes=None, suite=None):
+                 archive_hook=None, expected_minutes=None, suite=None,
+                 sweep=None):
         run_id = raw["run_id"]
         self.calls.append({"run_id": run_id, "suite": suite,
-                           "raw": raw})
+                           "sweep": sweep, "raw": raw})
         exit_code, result, failure_class = self.outcomes[run_id]
         (self.archive_root / run_id).mkdir(parents=True,
                                            exist_ok=True)
@@ -376,6 +378,137 @@ class RunSuiteRetries(unittest.TestCase):
         self.assertEqual(run_suite.EXIT_OK, code)
         self.assertEqual(1, len(runner.calls))
         self.assertFalse(report["elements"][0]["retries"][0]["allowed"])
+
+
+SWEEP_BASES = {
+    "profile": {"/**": {"ros__parameters": {
+        "vehicle": {"wheel_diameter_m": 0.067183}}}},
+    "base_driver": {"base_driver": {"ros__parameters": {
+        "wheel_radius": 0.0335915}}},
+    "go_to_goal": {"/go_to_goal": {"ros__parameters": {
+        "max_linear_speed": 0.20}}},
+}
+
+
+def fake_base_loader(kind, target_repo, target_commit, player_repo,
+                     player_commit):
+    return copy.deepcopy(SWEEP_BASES[kind])
+
+
+def make_sweep_suite(**sweep_overrides):
+    sweep = {"id": "i293-sweep-20261210",
+             "parameters": {
+                 "profile.vehicle.wheel_diameter_m": [0.067183,
+                                                      0.063824],
+                 "base_driver.wheel_radius": [0.0335915]}}
+    sweep.update(sweep_overrides)
+    return make_suite([make_element("i293-sweep")], sweep=sweep)
+
+
+class SweepExpansion(unittest.TestCase):
+    """The sweep block of a suite directive (Issue #293)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.components = FakeComponents(self.tmp.name)
+
+    def validate(self, raw):
+        return run_suite.validate_suite(
+            raw, self.components, base_loader=fake_base_loader)
+
+    def test_the_grid_expands_into_supplied_elements(self):
+        suite = self.validate(make_sweep_suite())
+        self.assertEqual(["i293-sweep-g1", "i293-sweep-g2"],
+                         [e["run_id"] for e in suite.elements])
+        self.assertEqual(
+            [{"id": "i293-sweep-20261210", "point": "g1",
+              "parameters": {
+                  "profile.vehicle.wheel_diameter_m": 0.067183,
+                  "base_driver.wheel_radius": 0.0335915}},
+             {"id": "i293-sweep-20261210", "point": "g2",
+              "parameters": {
+                  "profile.vehicle.wheel_diameter_m": 0.063824,
+                  "base_driver.wheel_radius": 0.0335915}}],
+            suite.sweeps)
+        for element, diameter in zip(suite.elements,
+                                     (0.067183, 0.063824)):
+            self.assertEqual(2, element["format_version"])
+            profile = yaml.safe_load(
+                Path(element["player"]["profile"]).read_text(
+                    encoding="utf-8"))
+            params = profile["/**"]["ros__parameters"]
+            self.assertEqual(diameter,
+                             params["vehicle"]["wheel_diameter_m"])
+            base_driver = yaml.safe_load(
+                Path(element["params"]["base_driver"]).read_text(
+                    encoding="utf-8"))
+            self.assertEqual(
+                0.0335915,
+                base_driver["base_driver"]["ros__parameters"]
+                ["wheel_radius"])
+            self.assertTrue(element["player"]["profile"].startswith(
+                str(Path(self.tmp.name) / "i290-suite-20261210-supply")))
+
+    def test_combinations_become_points(self):
+        raw = make_sweep_suite()
+        del raw["sweep"]["parameters"]
+        raw["sweep"]["combinations"] = [
+            {"go_to_goal.max_linear_speed": 0.12}]
+        suite = self.validate(raw)
+        self.assertEqual(["i293-sweep-g1"],
+                         [e["run_id"] for e in suite.elements])
+        element = suite.elements[0]
+        self.assertIn("go_to_goal", element["params"])
+        self.assertNotIn("profile", element["player"])
+
+    def test_a_sweep_element_needs_an_explicit_run_id(self):
+        raw = make_sweep_suite()
+        del raw["sessions"][0]["run_id"]
+        with self.assertRaises(run_suite.SuiteError):
+            self.validate(raw)
+
+    def test_a_retry_element_cannot_be_swept(self):
+        raw = make_sweep_suite()
+        raw["sessions"][0]["format_version"] = 2
+        raw["sessions"][0]["retry"] = {"of_run_id": "i293-earlier",
+                                       "reason": "error"}
+        with self.assertRaises(run_suite.SuiteError):
+            self.validate(raw)
+
+    def test_an_unknown_parameter_fails_the_suite(self):
+        raw = make_sweep_suite(parameters={
+            "profile.vehicle.weight_kg": [1.0]})
+        with self.assertRaises(run_suite.SuiteError):
+            self.validate(raw)
+
+    def test_the_sweep_id_defaults_to_the_suite_id(self):
+        raw = make_sweep_suite()
+        del raw["sweep"]["id"]
+        suite = self.validate(raw)
+        self.assertEqual("i290-suite-20261210",
+                         suite.sweeps[0]["id"])
+
+    def test_points_run_with_their_membership(self):
+        raw = make_sweep_suite()
+        outcomes = {"i293-sweep-g1": OK, "i293-sweep-g2": OK}
+        runner = FakeSessionRunner(outcomes, self.tmp.name)
+        code, report = run_suite.run_suite(
+            raw, self.components, archive_root=self.tmp.name,
+            session_runner=runner, base_loader=fake_base_loader,
+            log=lambda line: None)
+        self.assertEqual(run_suite.EXIT_OK, code)
+        self.assertEqual(
+            [{"id": "i293-sweep-20261210", "point": "g1",
+              "parameters": {
+                  "profile.vehicle.wheel_diameter_m": 0.067183,
+                  "base_driver.wheel_radius": 0.0335915}},
+             {"id": "i293-sweep-20261210", "point": "g2",
+              "parameters": {
+                  "profile.vehicle.wheel_diameter_m": 0.063824,
+                  "base_driver.wheel_radius": 0.0335915}}],
+            [call["sweep"] for call in runner.calls])
+        self.assertEqual("g2", report["elements"][1]["sweep"]["point"])
 
 
 if __name__ == "__main__":

@@ -84,6 +84,27 @@ the existing manifest, which a refresh preserves. This is a
 2-wheel-side record only: it does not change the result summary
 format (version 1), whose canonical keys the converter reads are
 unaffected.
+
+A run executed as one grid point of a parameter sweep (stage-3
+design 2, Issue #293) carries one more top-level item, ``sweep``:
+
+    "sweep": {"id": "i293-sweep-20261210", "point": "g2",
+              "parameters": {"profile.vehicle.wheel_diameter_m":
+                             0.063824}}
+
+``id`` is the sweep's identifier, ``point`` the grid point's
+identifier (also the suffix of the run_id), and ``parameters``
+the point's parameter values -- the record of which values the
+run ran with, which the substituted files in the run directory's
+params/ folder corroborate. The block is present only on sweep
+runs. The values come from the suite runner through the session
+runner's environment (DDR_SWEEP_ID / DDR_SWEEP_POINT /
+DDR_SWEEP_PARAMETERS, the last a JSON object), from this
+module's --sweep-* options, or from the existing manifest, which
+a refresh preserves. The grid's values are yardsticks fixed by
+the sweep's pre-registration; they are recorded here, never
+decided here. Like the suite block, this is a 2-wheel-side
+record only and does not change the result summary format.
 """
 
 import argparse
@@ -270,10 +291,51 @@ def _suite_from_env():
     return _suite_block({"id": suite_id, "index": index})
 
 
+def _sweep_block(value):
+    """Normalize a sweep block (None when not a sweep run).
+
+    Keeps the three recorded keys; a block that does not name
+    the sweep and the grid point, or whose parameters are not a
+    mapping of names to scalar values, is not a sweep record
+    and is dropped.
+    """
+    if not isinstance(value, dict):
+        return None
+    sweep_id = _clean(value.get("id"))
+    point = _clean(value.get("point"))
+    parameters = value.get("parameters")
+    if sweep_id is None or point is None \
+            or not isinstance(parameters, dict) or not parameters:
+        return None
+    cleaned = {}
+    for name, item in parameters.items():
+        if isinstance(item, bool) \
+                or isinstance(item, (int, float, str)):
+            cleaned[name] = item
+        else:
+            return None
+    return {"id": sweep_id, "point": point, "parameters": cleaned}
+
+
+def _sweep_from_env():
+    """The sweep block the runner supplies through the environment."""
+    sweep_id = os.environ.get("DDR_SWEEP_ID")
+    if _clean(sweep_id) is None:
+        return None
+    raw = os.environ.get("DDR_SWEEP_PARAMETERS")
+    try:
+        parameters = json.loads(raw) if raw is not None else None
+    except ValueError:
+        parameters = None
+    return _sweep_block({"id": sweep_id,
+                         "point": os.environ.get("DDR_SWEEP_POINT"),
+                         "parameters": parameters})
+
+
 def build_manifest(run_dir, scenario=None, phases=(), started_at=None,
                    finished_at=None, target_commit=None, player=None,
                    environment=None, existing=None, repo_dir=None,
-                   retry=None, suite=None):
+                   retry=None, suite=None, sweep=None):
     """Assemble the manifest dict for run_dir.
 
     Explicit arguments win, then values already in the existing
@@ -282,7 +344,8 @@ def build_manifest(run_dir, scenario=None, phases=(), started_at=None,
     same order (explicit argument, the runner's environment, the
     existing manifest) and is included only for a retry run. The
     suite membership block follows the same order again and is
-    included only for a suite run.
+    included only for a suite run. The sweep block follows the
+    same order once more and is included only for a sweep run.
     """
     run_dir = Path(run_dir)
     existing = existing if existing is not None else load_manifest(run_dir)
@@ -323,6 +386,9 @@ def build_manifest(run_dir, scenario=None, phases=(), started_at=None,
     suite_block = _suite_block(suite) or _suite_from_env() \
         or _suite_block(existing.get("suite"))
 
+    sweep_block = _sweep_block(sweep) or _sweep_from_env() \
+        or _sweep_block(existing.get("sweep"))
+
     manifest = {
         "run_id": run_dir.name,
         "scenario": {"name": scenario_name, "definition": definition},
@@ -360,6 +426,8 @@ def build_manifest(run_dir, scenario=None, phases=(), started_at=None,
         manifest["retry"] = retry_block
     if suite_block is not None:
         manifest["suite"] = suite_block
+    if sweep_block is not None:
+        manifest["sweep"] = sweep_block
     return manifest
 
 
@@ -425,6 +493,20 @@ def main(argv=None):
                              "the suite's session list (default: "
                              "DDR_SUITE_INDEX, else the existing "
                              "manifest's value)")
+    parser.add_argument("--sweep-id",
+                        help="identifier of the sweep this run is a "
+                             "grid point of (Issue #293; default: "
+                             "DDR_SWEEP_ID, else the existing "
+                             "manifest's value)")
+    parser.add_argument("--sweep-point",
+                        help="the grid point's identifier (default: "
+                             "DDR_SWEEP_POINT, else the existing "
+                             "manifest's value)")
+    parser.add_argument("--sweep-parameters",
+                        help="the grid point's parameter values as "
+                             "a JSON object (default: "
+                             "DDR_SWEEP_PARAMETERS, else the "
+                             "existing manifest's value)")
     args = parser.parse_args(argv)
     player = {"scenario": args.player_scenario, "commit": args.player_commit,
               "unity_version": args.player_unity_version,
@@ -440,13 +522,23 @@ def main(argv=None):
     suite = None
     if args.suite_id is not None:
         suite = {"id": args.suite_id, "index": args.suite_index}
+    sweep = None
+    if args.sweep_id is not None:
+        parameters = None
+        if args.sweep_parameters is not None:
+            try:
+                parameters = json.loads(args.sweep_parameters)
+            except ValueError:
+                parameters = None
+        sweep = {"id": args.sweep_id, "point": args.sweep_point,
+                 "parameters": parameters}
     try:
         write_manifest(args.run_dir, scenario=args.scenario,
                        phases=args.phase, started_at=args.started_at,
                        finished_at=args.finished_at,
                        target_commit=args.target_commit, player=player,
                        environment=environment, repo_dir=Path.cwd(),
-                       retry=retry, suite=suite)
+                       retry=retry, suite=suite, sweep=sweep)
     except (OSError, ValueError) as e:
         print(f"write_run_manifest: {e}", file=sys.stderr)
         return 2

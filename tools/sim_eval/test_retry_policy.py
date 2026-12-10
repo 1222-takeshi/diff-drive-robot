@@ -299,7 +299,7 @@ class FakeComponents:
         self.calls.append("release")
         return {"state": "released", "run_id": run_id}
 
-    def player_launch(self, scenario):
+    def player_launch(self, scenario, profile=None):
         self.calls.append("player")
         return {"built": True, "pid": 4242,
                 "info": {"commit": PLAYER, "scenario": scenario,
@@ -320,7 +320,7 @@ class FakeComponents:
         self.mapping_run_id = run_id
         return 0
 
-    def run_arrival(self, run_id, scenario):
+    def run_arrival(self, run_id, scenario, env=None):
         self.calls.append("arrival")
         return 0
 

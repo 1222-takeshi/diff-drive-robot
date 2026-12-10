@@ -57,6 +57,32 @@ Each element's run_manifest.json carries the suite membership
 the session runner's environment supply (DDR_SUITE_*); the
 result summary format is unchanged.
 
+A suite directive may also carry a ``sweep`` block (stage-3
+design 2, Issue #293): the suite then runs a parameter sweep.
+The block declares the grid -- ``parameters`` maps sweep
+parameter names to their value lists (the grid is the Cartesian
+product, in declaration order) and ``combinations`` lists
+explicit assignments appended after the product points -- and
+every element is run once per grid point. A sweep parameter is
+named ``<kind>.<key>`` (sweep_params.py): ``profile.<dotted
+path>`` for the individual profile's values, and
+``base_driver`` / ``rtabmap`` / ``synthetic_grid`` /
+``go_to_goal`` for the flat keys of the sim parameter files.
+For each grid point the runner derives variant files from the
+base files at the element's own commits (the deployed target's
+contents are never rewritten), writes them under
+<archive_root>/<suite_id>-supply/, and hands them to the session
+through the directive's supply fields (``player.profile`` /
+``params``), so the concrete elements are format_version 2. A
+sweep element must state its run_id explicitly: the point's
+identifier (g1, g2, ...) becomes the run_id's suffix. A retry
+element cannot be swept. Each point's run_manifest.json carries
+the sweep block ({"sweep": {"id": ..., "point": ...,
+"parameters": {...}}}) through the session runner's environment
+supply (DDR_SWEEP_*); the grid's values are yardsticks fixed per
+execution by a pre-registration, and this runner holds no values
+of its own.
+
 Occupancy stays per session (stage-3 design 1): the suite never
 holds the container across elements, so another session may run
 in a gap. A failed element does not stop the suite -- the
@@ -89,6 +115,7 @@ but at least one element's final session returned non-zero.
 """
 
 import argparse
+import copy
 import json
 import sys
 from dataclasses import dataclass
@@ -99,6 +126,7 @@ from tools.sim_eval import player_control
 from tools.sim_eval import retry_policy
 from tools.sim_eval import run_session as rs
 from tools.sim_eval import sim_occupancy
+from tools.sim_eval import sweep_params
 
 FORMAT_VERSION = 1
 KNOWN_FORMAT_VERSIONS = (1,)
@@ -121,13 +149,17 @@ class Suite:
     """A validated suite: the id and the merged element directives.
 
     `elements` are raw session-directive dicts, already merged
-    and validated; each carries its final run_id.
+    and validated; each carries its final run_id. `sweeps` is
+    parallel to `elements`: the sweep membership ({id, point,
+    parameters}) of a grid point's element, or None for an
+    ordinary element.
     """
 
     format_version: int
     suite_id: str
     memo: str
     elements: list
+    sweeps: list = None
 
 
 # --- Loading and merging ----------------------------------------------
@@ -253,14 +285,107 @@ def generate_suite_id(memo, exists, today=None):
     return candidate
 
 
-def validate_suite(raw, components, base_dir="."):
+def _expand_sweep(sweep_block, templates, suite_id, components,
+                  base_loader=None):
+    """Expand sweep templates into per-point elements (Issue #293).
+
+    Each template is run once per grid point: the point's values
+    are substituted into variant files derived from the base
+    files at the template's own commits, written under
+    <archive_root>/<suite_id>-supply/, and the concrete element
+    (format_version 2, run_id suffixed with the point's
+    identifier) carries them as its supply fields. Returns
+    (elements, memberships), the memberships parallel to the
+    elements. Raises SuiteError for a malformed grid, an element
+    that cannot be swept, or a parameter the base files do not
+    have.
+    """
+    base_loader = base_loader or sweep_params.read_base
+    try:
+        points = sweep_params.expand_points(sweep_block)
+        sweep_id = sweep_params.sweep_id_of(sweep_block, suite_id)
+    except sweep_params.SweepError as e:
+        raise SuiteError(str(e))
+    staging_root = Path(getattr(components, "archive_root",
+                                rs.DEFAULT_ARCHIVE_ROOT)) \
+        / f"{suite_id}-supply"
+    base_cache = {}
+    elements = []
+    memberships = []
+    for index, template in enumerate(templates):
+        where = f"sessions[{index}]"
+        if template.get("retry") is not None:
+            raise SuiteError(
+                f"{where}: a sweep element cannot be a retry "
+                "session; the grid fixes what each point runs")
+        run_id = template.get("run_id")
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise SuiteError(
+                f"{where}: a sweep element must state its run_id "
+                "explicitly; the grid point's identifier becomes "
+                "its suffix")
+        target_ref = (template.get("target") or {}).get("commit")
+        player_ref = (template.get("player") or {}).get("commit")
+        target_commit = components.resolve_commit(
+            components.target_repo, str(target_ref)) \
+            if target_ref is not None else None
+        player_commit = components.resolve_commit(
+            components.player_repo, str(player_ref)) \
+            if player_ref is not None else None
+        if target_commit is None or player_commit is None:
+            raise SuiteError(
+                f"{where}: the sweep substitution needs the "
+                "element's target and player commits to resolve, "
+                "so the variants derive from the versions that "
+                "will run")
+        for point in points:
+            concrete = copy.deepcopy(template)
+            concrete["format_version"] = 2
+            concrete["run_id"] = f"{run_id}-{point['point']}"
+            by_kind = {}
+            for name, value in point["parameters"].items():
+                kind, _key = sweep_params.parse_parameter(name)
+                by_kind.setdefault(kind, {})[name] = value
+            for kind, assignments in by_kind.items():
+                cache_key = (kind, target_commit, player_commit)
+                try:
+                    if cache_key not in base_cache:
+                        base_cache[cache_key] = base_loader(
+                            kind, components.target_repo,
+                            target_commit, components.player_repo,
+                            player_commit)
+                    variant = sweep_params.variant_data(
+                        kind, base_cache[cache_key], assignments)
+                except sweep_params.SweepError as e:
+                    raise SuiteError(str(e))
+                path = sweep_params.dump_variant(
+                    variant, staging_root
+                    / f"e{index}-{point['point']}" / f"{kind}.yaml")
+                if kind == sweep_params.PROFILE_KIND:
+                    concrete.setdefault("player", {})["profile"] \
+                        = str(path)
+                else:
+                    concrete.setdefault("params", {})[kind] \
+                        = str(path)
+            elements.append(concrete)
+            memberships.append({
+                "id": sweep_id, "point": point["point"],
+                "parameters": dict(point["parameters"])})
+    return elements, memberships
+
+
+def validate_suite(raw, components, base_dir=".", base_loader=None):
     """Validate a raw suite directive; return a Suite.
 
     Every element is validated with the session runner's own
     validation (commits resolve, the player checkout matches,
     run_ids are final), so an invalid element fails the suite
     before anything runs. Two elements with the same run_id are
-    refused: their records would collide in the archive.
+    refused: their records would collide in the archive. When
+    the directive carries a sweep block, the elements are first
+    expanded over the grid (which writes the points' variant
+    files), and the concrete per-point elements are what gets
+    validated.
     """
     version = raw.get("format_version")
     if isinstance(version, bool) or not isinstance(version, int):
@@ -273,9 +398,24 @@ def validate_suite(raw, components, base_dir="."):
             f"{list(KNOWN_FORMAT_VERSIONS)}); refusing to "
             "reinterpret it")
     memo = raw.get("memo")
+    suite_id = raw.get("suite_id")
+    if suite_id is not None:
+        try:
+            suite_id = rs._validate_run_id(suite_id)
+        except rs.DirectiveError as e:
+            raise SuiteError(str(e).replace("run_id", "suite_id", 1))
+    else:
+        suite_id = generate_suite_id(
+            memo, lambda candidate: components.run_id_exists(candidate))
+    templates = build_elements(raw, base_dir)
+    memberships = [None] * len(templates)
+    if raw.get("sweep") is not None:
+        templates, memberships = _expand_sweep(
+            raw["sweep"], templates, suite_id, components,
+            base_loader=base_loader)
     elements = []
     seen_run_ids = {}
-    for index, element_raw in enumerate(build_elements(raw, base_dir)):
+    for index, element_raw in enumerate(templates):
         try:
             directive = rs.validate_directive(element_raw, components)
         except rs.DirectiveError as e:
@@ -288,21 +428,12 @@ def validate_suite(raw, components, base_dir="."):
         seen_run_ids[directive.run_id] = index
         element_raw["run_id"] = directive.run_id
         elements.append(element_raw)
-    suite_id = raw.get("suite_id")
-    if suite_id is not None:
-        try:
-            suite_id = rs._validate_run_id(suite_id)
-        except rs.DirectiveError as e:
-            raise SuiteError(str(e).replace("run_id", "suite_id", 1))
-        if suite_id in seen_run_ids:
-            raise SuiteError(
-                f"suite_id {suite_id!r} is also an element's run_id; "
-                "the suite and its runs must stay distinguishable")
-    else:
-        suite_id = generate_suite_id(
-            memo, lambda candidate: components.run_id_exists(candidate))
+    if suite_id in seen_run_ids:
+        raise SuiteError(
+            f"suite_id {suite_id!r} is also an element's run_id; "
+            "the suite and its runs must stay distinguishable")
     return Suite(format_version=version, suite_id=suite_id,
-                 memo=memo, elements=elements)
+                 memo=memo, elements=elements, sweeps=memberships)
 
 
 # --- Execution ----------------------------------------------------------
@@ -310,16 +441,16 @@ def validate_suite(raw, components, base_dir="."):
 
 def _default_session_runner(raw, components, mapping_eval_hook=None,
                             archive_hook=None, expected_minutes=None,
-                            suite=None):
+                            suite=None, sweep=None):
     return rs.run_session(raw, components,
                           mapping_eval_hook=mapping_eval_hook,
                           archive_hook=archive_hook,
                           expected_minutes=expected_minutes,
-                          suite=suite)
+                          suite=suite, sweep=sweep)
 
 
 def _run_one(raw, components, suite_membership, expected_minutes,
-             session_runner, log):
+             session_runner, log, sweep=None):
     """Run one session (an element or one of its retries)."""
     scenario = raw.get("scenario")
     hook = None
@@ -328,7 +459,7 @@ def _run_one(raw, components, suite_membership, expected_minutes,
     return session_runner(raw, components, mapping_eval_hook=hook,
                           archive_hook=components.archive,
                           expected_minutes=expected_minutes,
-                          suite=suite_membership)
+                          suite=suite_membership, sweep=sweep)
 
 
 def _archived(run_id, archive_root):
@@ -340,7 +471,8 @@ def run_suite(raw_suite, components, base_dir=".",
               max_retries=None,
               expected_minutes=rs.DEFAULT_EXPECTED_MINUTES,
               archive_root=None, session_runner=None,
-              decide_retry=None, build_retry=None, log=None):
+              decide_retry=None, build_retry=None, log=None,
+              base_loader=None):
     """Run a suite; return (exit_code, report).
 
     `max_retries` is the retry limit fixed by the F-4
@@ -372,7 +504,8 @@ def run_suite(raw_suite, components, base_dir=".",
     report["max_retries"] = max_retries
     try:
         suite = validate_suite(raw_suite, components,
-                               base_dir=base_dir)
+                               base_dir=base_dir,
+                               base_loader=base_loader)
     except SuiteError as e:
         report["result"] = "invalid"
         report["detail"] = str(e)
@@ -398,9 +531,11 @@ def run_suite(raw_suite, components, base_dir=".",
                           f"{abort['reason']}"})
             continue
         membership = {"id": suite.suite_id, "index": index}
+        sweep_membership = suite.sweeps[index] \
+            if suite.sweeps else None
         exit_code, session_report = _run_one(
             element_raw, components, membership, expected_minutes,
-            session_runner, log)
+            session_runner, log, sweep=sweep_membership)
         entry = {"index": index,
                  "run_id": session_report.get("run_id"),
                  "scenario": session_report.get("scenario"),
@@ -408,6 +543,8 @@ def run_suite(raw_suite, components, base_dir=".",
                  "result": session_report.get("result"),
                  "failure_class": session_report.get("failure_class"),
                  "session": session_report, "retries": []}
+        if sweep_membership is not None:
+            entry["sweep"] = sweep_membership
         # Retries of this element (stage-2 policy): classify the
         # archived run and re-run while the decision allows. The
         # retry sessions keep the element's suite membership.
@@ -446,7 +583,7 @@ def run_suite(raw_suite, components, base_dir=".",
                 break
             current_exit, current_report = _run_one(
                 retry_raw, components, membership, expected_minutes,
-                session_runner, log)
+                session_runner, log, sweep=sweep_membership)
             record.update({
                 "new_run_id": decision["new_run_id"],
                 "exit_code": current_exit,

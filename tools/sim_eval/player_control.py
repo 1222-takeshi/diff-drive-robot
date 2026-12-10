@@ -174,14 +174,25 @@ def player_binary(repo):
     return (app_path(repo) / "Contents" / "MacOS" / PLAYER_PRODUCT_NAME)
 
 
-def launch_player(repo, popen=None):
-    """Start the player and record its pid; returns the pid."""
+def launch_player(repo, profile=None, popen=None):
+    """Start the player and record its pid; returns the pid.
+
+    `profile` is the host path of an individual profile YAML
+    (Issue #293): the player reads it through its ``-profile``
+    command-line argument (DiffDrivePlayerConfig). Without it the
+    player runs on its built-in type defaults, exactly as before.
+    The profile is a launch-time input, not a build input, so it
+    plays no part in the build record or the skip condition.
+    """
     popen = popen or subprocess.Popen
     repo = Path(repo).expanduser()
     binary = player_binary(repo)
     if not binary.is_file():
         raise RuntimeError(f"player binary not found: {binary}")
-    process = popen([str(binary)], stdout=subprocess.DEVNULL,
+    argv = [str(binary)]
+    if profile is not None:
+        argv += ["-profile", str(profile)]
+    process = popen(argv, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, start_new_session=True)
     pid_file_path(repo).write_text(str(process.pid) + "\n")
     return process.pid
@@ -292,6 +303,10 @@ def main(argv=None):
                           default=DEFAULT_SETTLE_SEC,
                           help="settle wait after launch "
                                f"(default {DEFAULT_SETTLE_SEC})")
+    p_launch.add_argument("--profile", default=None,
+                          help="individual profile YAML passed to "
+                               "the player as -profile (Issue #293; "
+                               "default: the player's type defaults)")
     sub.add_parser("stop", help="stop the launched player")
     sub.add_parser("info", help="print the build record as JSON "
                                 "(player.* for run_manifest.json)")
@@ -311,7 +326,7 @@ def main(argv=None):
                                          unity=args.unity,
                                          force=args.force)
             stop_player(repo)
-            pid = launch_player(repo)
+            pid = launch_player(repo, profile=args.profile)
             if not wait_settled(pid, settle_sec=args.settle_sec):
                 print(f"player_control: player (pid {pid}) exited "
                       "during the settle wait", file=sys.stderr)

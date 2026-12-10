@@ -52,6 +52,13 @@ Connection points left for the follow-up split items:
   lineage (design 6). A ``retry`` block in a format_version 1
   directive is refused: the field belongs to version 2, and
   silently dropping lineage would lose the record.
+- bag recording (#296): when the operator sets DDR_RECORD_BAG=1
+  in the runner's own environment, the mapping phase also records
+  a rosbag2 (MCAP) bag into RUN_DIR/bag (passed through to
+  run_mapping.sh as RECORD_BAG=1). The directive format is
+  unchanged, and so are the CSV recording and the judgement
+  flow; bag_to_eval_input.py converts a recorded bag back into
+  the evaluation inputs.
 - suite (#290): no hook and no directive field; the suite
   runner (run_suite.py) passes a ``suite`` argument
   ({id, index}) when it runs a session as one element of a
@@ -60,6 +67,30 @@ Connection points left for the follow-up split items:
   (DDR_SUITE_*), so the run's run_manifest.json carries the
   suite membership (stage-3 design 1). A standalone session
   passes nothing and its manifest has no ``suite`` block.
+- supply (#293): a format_version 2 directive may carry a
+  ``player.profile`` (a host path to an individual profile YAML,
+  handed to the player as its ``-profile`` argument) and a
+  ``params`` mapping (parameter-file kind -> host path) naming
+  replacement sim parameter files. Before the mapping phase the
+  runner copies the files into the container's run directory
+  (/tmp/<run_id>/params/), where they are archived with the
+  run's records, and supplies their container paths to the run
+  scripts through the environment (DDR_PARAMS_*), which pass
+  them to the launches' ``params_file`` arguments. The deployed
+  target tree itself is never rewritten. In a format_version 1
+  directive the fields are refused rather than silently dropped,
+  like the retry block. Unsupplied kinds keep the registered
+  defaults, so a directive without the fields runs exactly as
+  before.
+- sweep (#293): like the suite membership, the suite runner
+  passes a ``sweep`` argument ({id, point, parameters}) when it
+  runs a session as one grid point of a sweep; the runner
+  records it in its report and supplies it to the manifest
+  writing through the environment (DDR_SWEEP_*), so the run's
+  run_manifest.json carries the sweep block (the sweep's
+  identifier and the grid point's parameter values). A
+  standalone session passes nothing and its manifest has no
+  ``sweep`` block.
 
 Failure handling (design 6): a failure in the player or deploy
 step is an infrastructure-side failure -- the session is not
@@ -88,6 +119,7 @@ evaluation tools.
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -98,7 +130,8 @@ from datetime import datetime
 from pathlib import Path
 
 from tools.sim_eval import (archive_run, deploy_target,
-                            player_control, scenario_def, sim_occupancy)
+                            player_control, scenario_def,
+                            sim_occupancy, sweep_params)
 
 FORMAT_VERSION = 2
 KNOWN_FORMAT_VERSIONS = (1, 2)
@@ -146,7 +179,11 @@ class Directive:
     format_version 1 is the original form; format_version 2 adds
     the optional ``retry`` block (design 6, Issue #266), held here
     normalized as {of_run_id, root_run_id, reason, attempt} or
-    None for an ordinary (non-retry) session.
+    None for an ordinary (non-retry) session. Format_version 2
+    also adds the optional supply fields (Issue #293):
+    ``player_profile`` (the player.profile host path, or None)
+    and ``params`` (a mapping of parameter-file kind to host
+    path, or None), the session-side supply a sweep substitutes.
     """
 
     format_version: int
@@ -159,6 +196,8 @@ class Directive:
     run_id: str = None
     memo: str = None
     retry: dict = None
+    player_profile: str = None
+    params: dict = None
 
 
 # --- Directive loading and validation -------------------------------
@@ -256,6 +295,66 @@ def _validate_retry(raw, version):
             "reason": reason, "attempt": attempt}
 
 
+def _validate_supply_file(value, where):
+    """A supplied file (profile / parameter file) must exist."""
+    if not isinstance(value, str) or not value.strip():
+        raise DirectiveError(
+            f"{where}: a path to an existing file; got {value!r}")
+    if not Path(value).expanduser().is_file():
+        raise DirectiveError(
+            f"{where}: no such file: {value}")
+    return value
+
+
+def _validate_player_profile(player, version):
+    """Validate player.profile (format_version 2, Issue #293).
+
+    The individual profile the player is launched with. Like the
+    retry block, the field belongs to format_version 2: in a
+    version 1 directive it is refused rather than silently
+    dropped, because the profile decides what the player runs.
+    """
+    profile = player.get("profile")
+    if profile is None:
+        return None
+    if version < 2:
+        raise DirectiveError(
+            "player.profile: the profile supply belongs to "
+            "format_version 2; refusing to drop it by reading "
+            "this as version 1")
+    return _validate_supply_file(profile, "player.profile")
+
+
+def _validate_params(raw, version):
+    """Validate the params supply (format_version 2, Issue #293).
+
+    A mapping of parameter-file kind (base_driver / rtabmap /
+    synthetic_grid / go_to_goal) to the host path of the
+    replacement file. Kinds not named keep the deployed defaults.
+    Returns the normalized mapping, or None when unsupplied.
+    """
+    block = raw.get("params")
+    if block is None:
+        return None
+    if version < 2:
+        raise DirectiveError(
+            "params: the parameter-file supply belongs to "
+            "format_version 2; refusing to drop it by reading "
+            "this as version 1")
+    if not isinstance(block, dict):
+        raise DirectiveError(
+            "params: required mapping of parameter-file kind to "
+            "file path")
+    params = {}
+    for kind, value in block.items():
+        if kind not in sweep_params.PARAMS_KINDS:
+            raise DirectiveError(
+                f"params.{kind}: unknown parameter-file kind "
+                f"(known: {list(sweep_params.PARAMS_KINDS)})")
+        params[kind] = _validate_supply_file(value, f"params.{kind}")
+    return params or None
+
+
 def generate_run_id(scenario, memo, exists, today=None):
     """The default run_id (design 3): the existing naming practice.
 
@@ -351,6 +450,8 @@ def validate_directive(raw, components):
     phases = _validate_phases(raw.get("phases"))
     memo = raw.get("memo")
     retry = _validate_retry(raw, version)
+    player_profile = _validate_player_profile(player, version)
+    params = _validate_params(raw, version)
     run_id = raw.get("run_id")
     if run_id is not None:
         run_id = _validate_run_id(run_id)
@@ -363,7 +464,8 @@ def validate_directive(raw, components):
                      target_commit=target_commit,
                      player_commit=player_commit,
                      player_scenario=player_scenario, phases=phases,
-                     run_id=run_id, memo=memo, retry=retry)
+                     run_id=run_id, memo=memo, retry=retry,
+                     player_profile=player_profile, params=params)
 
 
 # --- Components -------------------------------------------------------
@@ -420,8 +522,14 @@ class RealComponents:
                                      run_id=run_id)
 
     # -- player -----------------------------------------------------
-    def player_launch(self, scenario):
-        """Build (unless skippable), launch and settle the player."""
+    def player_launch(self, scenario, profile=None):
+        """Build (unless skippable), launch and settle the player.
+
+        `profile` is the host path of an individual profile YAML
+        supplied by the directive (Issue #293); the player reads
+        it through its -profile argument. None keeps the player's
+        built-in type defaults, exactly as before.
+        """
         try:
             record, built = player_control.build_player(
                 self.player_repo, scenario)
@@ -429,7 +537,8 @@ class RealComponents:
             raise InfraError(f"player build failed: {e}")
         player_control.stop_player(self.player_repo)
         try:
-            pid = player_control.launch_player(self.player_repo)
+            pid = player_control.launch_player(
+                self.player_repo, profile=profile)
         except RuntimeError as e:
             raise InfraError(f"player launch failed: {e}")
         if not player_control.wait_settled(
@@ -462,6 +571,56 @@ class RealComponents:
             run_id, container=self.container,
             archive_root=self.archive_root, docker_bin=self.docker_bin)
 
+    # -- supply (Issue #293) ------------------------------------------
+    def _docker_cp(self, host_path, container_path):
+        result = subprocess.run(
+            [self.docker_bin, "cp", str(host_path),
+             f"{self.container}:{container_path}"],
+            capture_output=True, text=True)
+        return result.returncode, result.stdout, result.stderr
+
+    def supply_files(self, run_id, profile=None, params=None):
+        """Copy the supplied files into the run's container dir.
+
+        The files land in /tmp/<run_id>/params/ -- inside the run
+        directory, so the archive keeps the exact files the run
+        used -- and their container paths are returned as
+        {"profile": path or None, "params": {kind: path}}. The
+        player reads the profile from the host path; the copy
+        here is the run's record of it. The parameter files are
+        read by the launches from the returned paths (the run
+        scripts receive them as DDR_PARAMS_*). Raises InfraError
+        when a copy fails: a session that cannot run with the
+        supplied values must not silently run with the defaults.
+        """
+        container_dir = f"/tmp/{run_id}/params"
+        returncode, _out, err = self._docker_exec(
+            ["mkdir", "-p", container_dir])
+        if returncode != 0:
+            raise InfraError(
+                f"supply: cannot create {container_dir}: "
+                f"{err.strip()}")
+        supplied = {"profile": None, "params": {}}
+        copies = []
+        if profile is not None:
+            copies.append(("profile", profile,
+                           f"{container_dir}/profile.yaml"))
+        for kind, host_path in (params or {}).items():
+            copies.append((kind, host_path,
+                           f"{container_dir}/{kind}.yaml"))
+        for kind, host_path, container_path in copies:
+            returncode, _out, err = self._docker_cp(
+                host_path, container_path)
+            if returncode != 0:
+                raise InfraError(
+                    f"supply: cannot copy the {kind} file "
+                    f"{host_path} into the container: {err.strip()}")
+            if kind == "profile":
+                supplied["profile"] = container_path
+            else:
+                supplied["params"][kind] = container_path
+        return supplied
+
     # -- container-side run scripts ---------------------------------
     def _docker_exec(self, argv, env=None):
         command = [self.docker_bin, "exec"]
@@ -481,11 +640,18 @@ class RealComponents:
         env = {"RUN_DIR": f"/tmp/{run_id}", "SCENARIO": scenario,
                "KEEP_STACK": "1"}
         env.update(manifest_env)
+        if os.environ.get("DDR_RECORD_BAG") == "1":
+            # Opt-in rosbag2 (MCAP) recording of the mapping phase
+            # (Issue #296): an operator-side switch in the runner's
+            # environment, passed through to the run script. The
+            # directive format is unchanged.
+            env["RECORD_BAG"] = "1"
         return self._run_script("run_mapping.sh", env)
 
-    def run_arrival(self, run_id, scenario):
-        env = {"RUN_DIR": f"/tmp/{run_id}", "SCENARIO": scenario}
-        return self._run_script("run_arrival.sh", env)
+    def run_arrival(self, run_id, scenario, env=None):
+        argv_env = {"RUN_DIR": f"/tmp/{run_id}", "SCENARIO": scenario}
+        argv_env.update(env or {})
+        return self._run_script("run_arrival.sh", argv_env)
 
     # -- mapping evaluation (G, #265) ------------------------------
     def _container_python(self, argv):
@@ -639,7 +805,63 @@ def _normalize_suite(suite):
     return {"id": suite_id, "index": index}
 
 
-def _manifest_env(directive, player_result, suite=None):
+def _normalize_sweep(sweep):
+    """Normalize the sweep argument (None: not a sweep point).
+
+    The suite runner (run_suite.py) is the only caller that
+    passes one; the shape is the manifest's ``sweep`` block
+    ({id, point, parameters}, stage-3 design 2). A malformed
+    value is a caller error, not a directive problem, so it
+    raises ValueError instead of producing an invalid-session
+    report.
+    """
+    if sweep is None:
+        return None
+    if not isinstance(sweep, dict):
+        raise ValueError(f"sweep: expected a mapping {{id, point, "
+                         f"parameters}}; got {sweep!r}")
+    sweep_id = sweep.get("id")
+    if not isinstance(sweep_id, str) or not sweep_id.strip():
+        raise ValueError(f"sweep.id: a non-empty string; "
+                         f"got {sweep_id!r}")
+    point = sweep.get("point")
+    if not isinstance(point, str) or not point.strip():
+        raise ValueError(f"sweep.point: a non-empty string (the "
+                         f"grid point identifier); got {point!r}")
+    parameters = sweep.get("parameters")
+    if not isinstance(parameters, dict) or not parameters:
+        raise ValueError(f"sweep.parameters: a non-empty mapping "
+                         f"of parameter name to value; "
+                         f"got {parameters!r}")
+    for name, value in parameters.items():
+        if isinstance(value, bool) \
+                or isinstance(value, (int, float, str)):
+            continue
+        raise ValueError(f"sweep.parameters[{name!r}]: value "
+                         f"{value!r} is not a scalar")
+    return {"id": sweep_id, "point": point,
+            "parameters": dict(parameters)}
+
+
+# The environment variables the run scripts read for the supplied
+# parameter files (Issue #293): each names the container path of
+# the run's copy of that kind's file.
+SUPPLY_ENV = {"base_driver": "DDR_PARAMS_BASE_DRIVER",
+              "rtabmap": "DDR_PARAMS_RTABMAP",
+              "synthetic_grid": "DDR_PARAMS_SYNTHETIC_GRID",
+              "go_to_goal": "DDR_PARAMS_GO_TO_GOAL"}
+
+
+def _supply_env(supplied):
+    """The DDR_PARAMS_* env for a supply_files result."""
+    env = {}
+    for kind, container_path in (supplied or {}).get(
+            "params", {}).items():
+        env[SUPPLY_ENV[kind]] = container_path
+    return env
+
+
+def _manifest_env(directive, player_result, suite=None, sweep=None):
     """The values the run scripts' manifest writing reads (design 3)."""
     env = {"DDR_TARGET_COMMIT": directive.target_commit}
     info = (player_result or {}).get("info") or {}
@@ -665,13 +887,23 @@ def _manifest_env(directive, player_result, suite=None):
             "DDR_SUITE_ID": suite["id"],
             "DDR_SUITE_INDEX": str(suite["index"]),
         })
+    if sweep is not None:
+        # The sweep membership of a grid point (stage-3 design
+        # 2): the manifest the run scripts write carries it as
+        # the sweep block, with the point's parameter values.
+        env.update({
+            "DDR_SWEEP_ID": sweep["id"],
+            "DDR_SWEEP_POINT": sweep["point"],
+            "DDR_SWEEP_PARAMETERS": json.dumps(
+                sweep["parameters"], ensure_ascii=False),
+        })
     return env
 
 
 def run_session(raw_directive, components, mapping_eval_hook=None,
                 archive_hook=None,
                 expected_minutes=DEFAULT_EXPECTED_MINUTES,
-                log=None, suite=None):
+                log=None, suite=None, sweep=None):
     """Run one session; return (exit_code, report).
 
     mapping_eval_hook(run_id) -> bool and archive_hook(run_id)
@@ -681,15 +913,22 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
     ({id, index}) when the suite runner (run_suite.py, #290)
     runs this session as one element of a suite; it is recorded
     in the report and supplied to the manifest writing, and is
-    None for a standalone session.
+    None for a standalone session. `sweep` is the sweep
+    membership ({id, point, parameters}) when the suite runner
+    runs this session as one grid point of a sweep (Issue #293);
+    it is recorded and supplied the same way, and is None
+    otherwise.
     """
     suite = _normalize_suite(suite)
+    sweep = _normalize_sweep(sweep)
     log = log or (lambda line: print(line, file=sys.stderr))
     report = {"tool": "tools.sim_eval.run_session",
               "started_at": now_iso(), "result": None,
               "failure_class": None, "phases": [], "cleanup": None}
     if suite is not None:
         report["suite"] = suite
+    if sweep is not None:
+        report["sweep"] = sweep
     try:
         directive = validate_directive(raw_directive, components)
     except DirectiveError as e:
@@ -703,6 +942,10 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
     report["player_commit"] = directive.player_commit
     if directive.retry:
         report["retry"] = directive.retry
+    if directive.player_profile is not None \
+            or directive.params is not None:
+        report["supply"] = {"profile": directive.player_profile,
+                            "params": directive.params}
     report["phases_selected"] = list(directive.phases)
     phases = directive.phases
     log(f"run_session: run_id={directive.run_id} "
@@ -737,11 +980,13 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
     sequence_ok = True
     player_started = False
     player_result = None
+    supply_env = {}
     try:
         if "player" in phases:
             try:
                 player_result = components.player_launch(
-                    directive.scenario)
+                    directive.scenario,
+                    profile=directive.player_profile)
                 player_started = True
                 report["phases"].append(_phase_entry(
                     "player", "ok",
@@ -770,12 +1015,39 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
                 report["failure_class"] = "infrastructure"
                 exit_code = EXIT_INFRA
                 sequence_ok = False
+        if sequence_ok and (directive.player_profile is not None
+                            or directive.params is not None) \
+                and any(p in phases for p in ("mapping", "arrival")):
+            # The supply step (Issue #293): copy the supplied
+            # files into the run's container directory before a
+            # run phase reads them. A failure here is an
+            # infrastructure failure -- running on with the
+            # defaults would silently change what is measured.
+            try:
+                supplied = components.supply_files(
+                    directive.run_id,
+                    profile=directive.player_profile,
+                    params=directive.params)
+            except Exception as e:
+                report["phases"].append(_phase_entry(
+                    "supply", "failed", detail=str(e)))
+                report["result"] = "infra_failure"
+                report["failure_class"] = "infrastructure"
+                exit_code = EXIT_INFRA
+                sequence_ok = False
+            else:
+                supply_env = _supply_env(supplied)
+                report["phases"].append(_phase_entry(
+                    "supply", "ok", detail=supplied))
+                report["supply"].update(
+                    {"container": supplied})
         if sequence_ok and "mapping" in phases:
             try:
+                env = _manifest_env(directive, player_result,
+                                    suite=suite, sweep=sweep)
+                env.update(supply_env)
                 rc = components.run_mapping(
-                    directive.run_id, directive.scenario,
-                    _manifest_env(directive, player_result,
-                                  suite=suite))
+                    directive.run_id, directive.scenario, env)
             except Exception as e:
                 report["phases"].append(_phase_entry(
                     "mapping", "failed", detail=str(e)))
@@ -820,7 +1092,8 @@ def run_session(raw_directive, components, mapping_eval_hook=None,
         if sequence_ok and "arrival" in phases:
             try:
                 rc = components.run_arrival(directive.run_id,
-                                            directive.scenario)
+                                            directive.scenario,
+                                            supply_env)
                 report["phases"].append(_phase_entry(
                     "arrival", "ok" if rc == 0 else "failed",
                     exit_code=rc))

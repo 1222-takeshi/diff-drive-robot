@@ -17,6 +17,12 @@
 # 14-point lap; obstacles drives its registered route -- the
 # square circuit plus a reverse lap, as amended on 2026-11-29)
 # and is recorded in the run directory for the evaluation.
+#
+# With RECORD_BAG=1 the mapping phase is additionally recorded
+# into a rosbag2 (MCAP) bag at $RUN/bag (Issue #296), alongside
+# the CSV recording; the CSV flow and the judgement are unchanged
+# either way. run_session.py passes RECORD_BAG through when the
+# operator sets DDR_RECORD_BAG=1 on the host.
 export ROS_DOMAIN_ID=20
 source /opt/ros/jazzy/setup.bash
 source /ddr_ws/install/setup.bash
@@ -41,11 +47,29 @@ if [ "$SCENARIO" != "plain" ]; then
   cp tools/sim_eval/scenarios/$SCENARIO.yaml $RUN/scenario.yaml
 fi
 
+# Supplied parameter files (Issue #293): the session runner copies
+# a run's replacement parameter files into $RUN/params/ and names
+# them through DDR_PARAMS_*; when a variable is unset, the
+# launches use their registered defaults, exactly as before. The
+# base_driver file is read by sim.launch.py itself from
+# DDR_PARAMS_BASE_DRIVER. The *_PARAMS_ARG variables are
+# intentionally unquoted at the use sites: each is empty or one
+# params_file:=... argument.
+RTABMAP_PARAMS_ARG=""
+if [ -n "${DDR_PARAMS_RTABMAP:-}" ]; then
+  RTABMAP_PARAMS_ARG="params_file:=$DDR_PARAMS_RTABMAP"
+fi
+GRID_PARAMS_ARG=""
+if [ -n "${DDR_PARAMS_SYNTHETIC_GRID:-}" ]; then
+  GRID_PARAMS_ARG="params_file:=$DDR_PARAMS_SYNTHETIC_GRID"
+fi
+
 cleanup_nodes() {
   pkill -9 -f "lib/ddr_base_driver/base_driver_node" 2>/dev/null
   pkill -9 -f "lib/rtabmap_slam/rtabmap" 2>/dev/null
   pkill -9 -f "lib/ddr_navigation/synthetic_grid_node" 2>/dev/null
   pkill -9 -f "tools.sim_eval.record" 2>/dev/null
+  pkill -9 -f "ros2 bag record" 2>/dev/null
   pkill -9 -f "tools.sim_eval.drive_mapping" 2>/dev/null
   pkill -9 -f "ros2 launch ddr_bringup sim.launch.py" 2>/dev/null
   pkill -9 -f "ros2 launch ddr_navigation" 2>/dev/null
@@ -86,11 +110,17 @@ if [ "$SCENARIO" = "dynamic" ]; then
   python3 -m tools.sim_eval.record_dynamic $RUN/scenario.yaml $RUN > $RUN/record_dynamic.log 2>&1 &
   PID_R6=$!
 fi
+PID_BAG=""
+if [ "${RECORD_BAG:-0}" = "1" ]; then
+  python3 -m tools.sim_eval.record_bag $RUN/bag > $RUN/record_bag.log 2>&1 &
+  PID_BAG=$!
+  echo "rosbag2 (MCAP) recording to $RUN/bag (pid $PID_BAG)"
+fi
 sleep 3
-ros2 launch ddr_navigation rtabmap_sim.launch.py database_path:=$RUN/rtabmap.db > $RUN/rtabmap_launch.log 2>&1 &
+ros2 launch ddr_navigation rtabmap_sim.launch.py database_path:=$RUN/rtabmap.db $RTABMAP_PARAMS_ARG > $RUN/rtabmap_launch.log 2>&1 &
 PID_RTAB=$!
 sleep 10
-ros2 launch ddr_navigation synthetic_grid_sim.launch.py > $RUN/grid_launch.log 2>&1 &
+ros2 launch ddr_navigation synthetic_grid_sim.launch.py $GRID_PARAMS_ARG > $RUN/grid_launch.log 2>&1 &
 PID_GRID=$!
 sleep 10
 ros2 topic list > $RUN/topics.txt 2>&1
@@ -113,6 +143,15 @@ python3 -m tools.sim_eval.record_phase_result $RUN/phase_results.json \
   || echo "warning: phase result recording failed"
 sleep 8
 kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 $PID_R6 2>/dev/null
+if [ -n "$PID_BAG" ]; then
+  kill -INT $PID_BAG 2>/dev/null
+  # Give the bag recorder a bounded window to finalize the MCAP;
+  # a slow finalize must never fail the run.
+  for _ in $(seq 1 15); do
+    kill -0 $PID_BAG 2>/dev/null || break
+    sleep 1
+  done
+fi
 sleep 3
 # Snapshot the flushed sonar placement record for this run.
 GRID_OUT=/tmp/synthetic_grid

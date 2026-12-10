@@ -1,5 +1,9 @@
+import json
+import os
+import tempfile
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,6 +50,9 @@ class FakeComponents:
         self.cleanup_result = {"ok": True, "remaining": [],
                                "detail": "no sim processes remain"}
         self.mapping_env = None
+        self.player_profile = None
+        self.arrival_env = None
+        self.supplied = None
 
     # -- git / run_id ------------------------------------------------
     def resolve_commit(self, repo, ref):
@@ -76,9 +83,10 @@ class FakeComponents:
         if self.fail_at == name:
             raise rs.InfraError(f"{name} failed (fake)")
 
-    def player_launch(self, scenario):
+    def player_launch(self, scenario, profile=None):
         self.calls.append("player")
         self._maybe_fail("player")
+        self.player_profile = profile
         return {"built": True, "pid": 4242,
                 "info": {"commit": PLAYER, "scenario": scenario,
                          "unity_version": "6000.0.85f1",
@@ -103,10 +111,22 @@ class FakeComponents:
         self.mapping_env = manifest_env
         return self.mapping_rc
 
-    def run_arrival(self, run_id, scenario):
+    def run_arrival(self, run_id, scenario, env=None):
         self.calls.append("arrival")
         self._maybe_fail("arrival")
+        self.arrival_env = env
         return self.arrival_rc
+
+    def supply_files(self, run_id, profile=None, params=None):
+        self.calls.append("supply")
+        self._maybe_fail("supply")
+        supplied = {"profile": None, "params": {}}
+        if profile is not None:
+            supplied["profile"] = f"/tmp/{run_id}/params/profile.yaml"
+        for kind in (params or {}):
+            supplied["params"][kind] = f"/tmp/{run_id}/params/{kind}.yaml"
+        self.supplied = supplied
+        return supplied
 
     # -- mapping evaluation -------------------------------------------
     def run_mapping_eval(self, run_id, scenario):
@@ -559,9 +579,11 @@ class FakeDockerComponents(rs.RealComponents):
         self.eval_rc = eval_rc
         self.result_body = result_body
         self.commands = []
+        self.envs = []
 
     def _docker_exec(self, argv, env=None):
         self.commands.append(list(argv))
+        self.envs.append(dict(env or {}))
         joined = " ".join(argv)
         if "&& python3 -m tools.sim_eval.eval_mapping" in joined:
             return self.eval_rc, "", "eval error text"
@@ -645,5 +667,178 @@ class RealMappingEval(unittest.TestCase):
             components.run_mapping_eval(self.RUN_ID, "plain")
 
 
+class SupplyValidation(unittest.TestCase):
+    """The supply fields of format_version 2 (Issue #293)."""
+
+    def setUp(self):
+        self.components = FakeComponents()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.profile = Path(self.tmp.name) / "profile.yaml"
+        self.profile.write_text("profile: x\n", encoding="utf-8")
+        self.params = Path(self.tmp.name) / "go_to_goal.yaml"
+        self.params.write_text("go_to_goal: x\n", encoding="utf-8")
+
+    def directive(self, **overrides):
+        raw = make_directive(format_version=2)
+        raw.update(overrides)
+        return raw
+
+    def test_profile_and_params_are_accepted(self):
+        raw = self.directive()
+        raw["player"]["profile"] = str(self.profile)
+        raw["params"] = {"go_to_goal": str(self.params)}
+        directive = rs.validate_directive(raw, self.components)
+        self.assertEqual(str(self.profile), directive.player_profile)
+        self.assertEqual({"go_to_goal": str(self.params)},
+                         directive.params)
+
+    def test_no_supply_by_default(self):
+        directive = rs.validate_directive(self.directive(),
+                                          self.components)
+        self.assertIsNone(directive.player_profile)
+        self.assertIsNone(directive.params)
+
+    def test_supply_in_version_1_is_refused(self):
+        raw = make_directive()
+        raw["player"]["profile"] = str(self.profile)
+        with self.assertRaises(rs.DirectiveError):
+            rs.validate_directive(raw, self.components)
+        raw = make_directive()
+        raw["params"] = {"go_to_goal": str(self.params)}
+        with self.assertRaises(rs.DirectiveError):
+            rs.validate_directive(raw, self.components)
+
+    def test_missing_files_are_refused(self):
+        raw = self.directive()
+        raw["player"]["profile"] = str(
+            Path(self.tmp.name) / "no-such.yaml")
+        with self.assertRaises(rs.DirectiveError):
+            rs.validate_directive(raw, self.components)
+        raw = self.directive()
+        raw["params"] = {"rtabmap": str(
+            Path(self.tmp.name) / "no-such.yaml")}
+        with self.assertRaises(rs.DirectiveError):
+            rs.validate_directive(raw, self.components)
+
+    def test_unknown_params_kind_is_refused(self):
+        raw = self.directive()
+        raw["params"] = {"lidar": str(self.params)}
+        with self.assertRaises(rs.DirectiveError):
+            rs.validate_directive(raw, self.components)
+
+
+class SupplyFlow(unittest.TestCase):
+    """The supply step inside a session (Issue #293)."""
+
+    def setUp(self):
+        self.components = FakeComponents()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.profile = Path(self.tmp.name) / "profile.yaml"
+        self.profile.write_text("profile: x\n", encoding="utf-8")
+        self.gtg = Path(self.tmp.name) / "go_to_goal.yaml"
+        self.gtg.write_text("go_to_goal: x\n", encoding="utf-8")
+        self.base = Path(self.tmp.name) / "base_driver.yaml"
+        self.base.write_text("base_driver: x\n", encoding="utf-8")
+
+    def directive(self):
+        raw = make_directive(format_version=2)
+        raw["player"]["profile"] = str(self.profile)
+        raw["params"] = {"go_to_goal": str(self.gtg),
+                         "base_driver": str(self.base)}
+        return raw
+
+    def test_supply_runs_before_mapping_and_feeds_both_scripts(self):
+        exit_code, report = run(self.directive(), self.components)
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        calls = self.components.calls
+        self.assertLess(calls.index("deploy"), calls.index("supply"))
+        self.assertLess(calls.index("supply"), calls.index("mapping"))
+        self.assertEqual(str(self.profile),
+                         self.components.player_profile)
+        run_id = "i145-run-20261206"
+        self.assertEqual(f"/tmp/{run_id}/params/go_to_goal.yaml",
+                         self.components.mapping_env[
+                             "DDR_PARAMS_GO_TO_GOAL"])
+        self.assertEqual(f"/tmp/{run_id}/params/base_driver.yaml",
+                         self.components.mapping_env[
+                             "DDR_PARAMS_BASE_DRIVER"])
+        self.assertEqual(f"/tmp/{run_id}/params/go_to_goal.yaml",
+                         self.components.arrival_env[
+                             "DDR_PARAMS_GO_TO_GOAL"])
+        self.assertEqual(str(self.profile), report["supply"]["profile"])
+        self.assertEqual(f"/tmp/{run_id}/params/profile.yaml",
+                         report["supply"]["container"]["profile"])
+
+    def test_no_supply_without_the_fields(self):
+        exit_code, _report = run(make_directive(), self.components)
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        self.assertNotIn("supply", self.components.calls)
+        self.assertNotIn("DDR_PARAMS_GO_TO_GOAL",
+                         self.components.mapping_env)
+
+    def test_supply_failure_is_an_infrastructure_failure(self):
+        self.components.fail_at = "supply"
+        exit_code, report = run(self.directive(), self.components)
+        self.assertEqual(rs.EXIT_INFRA, exit_code)
+        self.assertEqual("infrastructure", report["failure_class"])
+        self.assertNotIn("mapping", self.components.calls)
+
+
+class SweepArgument(unittest.TestCase):
+    """The sweep membership argument (Issue #293)."""
+
+    def setUp(self):
+        self.components = FakeComponents()
+
+    def test_sweep_is_supplied_to_the_manifest_writing(self):
+        sweep = {"id": "i293-sweep-20261210", "point": "g2",
+                 "parameters": {
+                     "profile.vehicle.wheel_diameter_m": 0.063824}}
+        exit_code, report = run(make_directive(), self.components,
+                                sweep=sweep)
+        self.assertEqual(rs.EXIT_OK, exit_code)
+        self.assertEqual(sweep, report["sweep"])
+        env = self.components.mapping_env
+        self.assertEqual("i293-sweep-20261210", env["DDR_SWEEP_ID"])
+        self.assertEqual("g2", env["DDR_SWEEP_POINT"])
+        self.assertEqual(
+            {"profile.vehicle.wheel_diameter_m": 0.063824},
+            json.loads(env["DDR_SWEEP_PARAMETERS"]))
+
+    def test_no_sweep_by_default(self):
+        _code, report = run(make_directive(), self.components)
+        self.assertNotIn("sweep", report)
+        self.assertNotIn("DDR_SWEEP_ID", self.components.mapping_env)
+
+    def test_malformed_sweep_is_a_caller_error(self):
+        for bad in ({"id": "x"}, {"point": "g1", "parameters": {}},
+                    {"id": "x", "point": "g1",
+                     "parameters": {"a.b": [1]}}):
+            with self.assertRaises(ValueError):
+                run(make_directive(), self.components, sweep=bad)
+
+
 if __name__ == "__main__":
     unittest.main()
+class RealMappingBagRecording(unittest.TestCase):
+    """DDR_RECORD_BAG passthrough to run_mapping.sh (Issue #296)."""
+
+    RUN_ID = "i296-run-20261210"
+
+    def test_record_bag_passed_through_when_requested(self):
+        components = FakeDockerComponents()
+        with mock.patch.dict(os.environ, {"DDR_RECORD_BAG": "1"}):
+            components.run_mapping(self.RUN_ID, "plain", {})
+        commands = components.commands_matching("run_mapping.sh")
+        self.assertEqual(1, len(commands))
+        self.assertEqual("1", components.envs[-1].get("RECORD_BAG"))
+
+    def test_record_bag_absent_by_default(self):
+        components = FakeDockerComponents()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            components.run_mapping(self.RUN_ID, "plain", {})
+        commands = components.commands_matching("run_mapping.sh")
+        self.assertEqual(1, len(commands))
+        self.assertNotIn("RECORD_BAG", components.envs[-1])

@@ -731,6 +731,29 @@ scripts' manifest writing through the environment
 the lineage. A `retry` block in a format_version 1 directive is
 refused rather than silently dropped.
 
+`format_version` 2 also adds the supply fields (Issue #293):
+`player.profile` (a host path to an individual profile YAML,
+handed to the player as its `-profile` argument) and `params`
+(a mapping of parameter-file kind — `base_driver`, `rtabmap`,
+`synthetic_grid`, `go_to_goal` — to a host path). Before the
+mapping phase the runner copies the supplied files into the
+container's run directory (`/tmp/<run_id>/params/`, archived
+with the run's records) and passes their container paths to
+the run scripts through the environment (`DDR_PARAMS_*`); the
+scripts forward them to the launches' `params_file` arguments,
+and `sim.launch.py` takes its `params_file` default from
+`DDR_PARAMS_BASE_DRIVER`. The deployed target tree is never
+rewritten, unsupplied kinds keep the registered defaults, and
+a supply failure is an infrastructure failure rather than a
+silent run on the defaults. Like `retry`, the fields in a
+format_version 1 directive are refused rather than dropped.
+When the suite runner runs the session as one grid point of a
+sweep, it also passes a `sweep` argument (`{id, point,
+parameters}`), recorded in the report and supplied to the
+manifest writing through the environment (`DDR_SWEEP_*`), so
+the run's `run_manifest.json` carries a `sweep` block with the
+point's parameter values.
+
 ## run_suite.py — the suite runner (Issue #290)
 
 The stage-3 suite runner (design 1 in
@@ -764,6 +787,39 @@ the decision allows, keeping the same suite membership; without
 it, no element is retried (the runner holds no limit of its
 own). The suite aggregation table is
 aggregate_suite.py (Issue #291, next section).
+
+A suite directive may carry a `sweep` block (stage-3 design 2,
+Issue #293): the suite then runs a parameter sweep. The block's
+`parameters` maps sweep parameter names to their value lists
+(the grid is the Cartesian product, in declaration order) and
+its `combinations` lists explicit assignments appended after
+the product points; `id` defaults to the suite id. Every
+element is run once per grid point: the runner derives variant
+files from the base files at the element's own commits (never
+rewriting the target's contents), writes them under
+`<archive-root>/<suite_id>-supply/`, and hands them to the
+session through the supply fields (so the concrete elements
+are format_version 2 and their `run_id` gains the point's
+identifier — `g1`, `g2`, ... — as a suffix). A sweep element
+must state its `run_id` explicitly, and a retry element cannot
+be swept. Each point's `run_manifest.json` carries the `sweep`
+block; the grid's values are yardsticks fixed per execution by
+a pre-registration, and the runner holds no values of its own.
+
+```yaml
+format_version: 1
+suite_id: i293-suite-20261210
+memo: "wheel diameter sweep, #293"
+sweep:
+  id: i293-sweep-20261210
+  parameters:
+    profile.vehicle.wheel_diameter_m: [0.067183, 0.063824]
+sessions:
+  - scenario: plain
+    run_id: i293-sweep-20261210
+    target: {commit: main}
+    player: {commit: main, scenario: plain}
+```
 
 Exit codes: 0 every element's final session completed with exit
 code 0; 1 aborted (an element was refused); 2 the suite
@@ -833,6 +889,25 @@ python3 -m tools.sim_eval.aggregate_suite \
     [--archive-root ~/workspace/ddr-wt] \
     [--out tables.json] [--markdown]
 ```
+
+## sweep_params.py — sweep parameter names and variants (Issue #293)
+
+The parameter layer of the sweep (stage-3 design 2): it parses
+sweep parameter names (`<kind>.<key>` — `profile.<dotted path>`
+for the individual profile's values under the `/**` node's
+`ros__parameters`, and `base_driver` / `rtabmap` /
+`synthetic_grid` / `go_to_goal` for the flat `ros__parameters`
+keys of the sim parameter files), expands a suite directive's
+`sweep` block into grid points (the Cartesian product of the
+`parameters` lists, then the explicit `combinations`), and
+derives variant files: a full copy of a base file with a point's
+values applied. The base files are read at the session's own
+commits with `git show` (the profile from the player repo, the
+parameter files from the target repo), and a name whose key
+does not exist in the base is refused, so a typo cannot
+silently sweep nothing. The inventory of what can be swept is
+`docs/psim-lsim-sweep-parameter-inventory.md` (Issue #292);
+this module holds no parameter values of its own.
 
 ## retry_policy.py — retries of error and invalid runs (Issue #266)
 
@@ -910,6 +985,79 @@ python3 -m tools.sim_eval.archive_run <run_id> \
     [--container-run-dir /tmp/<run_id>]
 ```
 
+## record_bag.py — rosbag2 (MCAP) recording of a sim run (Issue #296)
+
+Stage-3 design 6 (the LSim sim-side advance): alongside the CSV
+recording, a sim run can be recorded into a rosbag2 bag. The
+recording follows the recording spec (robots-unity-sim
+`docs/sim2real/recording_spec.md`): the section 4.1 common topics
+and the section 4.3 two-wheel topics, stored as MCAP, plus
+`/sim/truth` (the sim ground truth of record) and `/rtabmap/info`
+(the mapping evaluation's input, so the bag can regenerate the
+evaluation inputs). The recording side keeps the spec v1
+agreement — `/clock` is recorded; only the replay side does not
+republish it. The CSV files stay the evaluation inputs of record;
+the bag is the same run in the form the spec assumes, for
+conversion (below) and for future stack re-runs.
+
+The recording is opt-in and covers the mapping phase (the CSV
+recorders' span). For a runner session, set `DDR_RECORD_BAG=1`
+in the runner's environment — `run_session.py` passes it through
+to `run_mapping.sh` as `RECORD_BAG=1`, and the directive format
+is unchanged:
+
+```
+DDR_RECORD_BAG=1 python3 -m tools.sim_eval.run_session <directive.yaml>
+```
+
+For a manual `run_mapping.sh` run, set `RECORD_BAG=1` in the
+container instead. Either way the bag lands in `$RUN/bag`
+(the MCAP file plus `metadata.yaml`), is archived with the rest
+of the run's records, and the run's flow — recording, judgement,
+summary — is exactly the CSV one. On its own, in a ROS 2
+environment:
+
+```
+python3 -m tools.sim_eval.record_bag <output-dir>
+# stop with Ctrl-C; the bag is finalized on shutdown
+```
+
+`record_bag.py` is a thin wrapper around `ros2 bag record`: the
+command construction is ROS-free and unit-tested; only running
+it needs the `ros2` CLI.
+
+## bag_to_eval_input.py — a recorded bag back into evaluation inputs (Issue #296)
+
+The other half of #296: the conversion that lets a bag-recorded
+run enter the same evaluation flow as a live-recorded one. It
+reads the MCAP bag and regenerates the recorder outputs —
+`odom.csv`, `truth.csv`, `info.csv` + `info_stats.json`,
+`tf_samples.json`, `map_pose.csv` — by feeding the bag's
+messages through the same recorder classes that produce them
+live, so the formats are identical by construction. Files that
+are not recordings (`phases.json`, the synthetic grid snapshot)
+stay the run's own.
+
+```
+# in the ROS 2 container, against a copy of the run's records
+python3 -m tools.sim_eval.bag_to_eval_input <run-dir>/bag <derived-dir>
+# then judge the derived inputs exactly like a live recording
+python3 -m tools.sim_eval.eval_mapping \
+    --truth <derived-dir>/truth.csv --odom <derived-dir>/odom.csv \
+    --map-pose <derived-dir>/map_pose.csv --info <derived-dir>/info \
+    --grid <run-dir>/synthetic_grid.pgm --phases <run-dir>/phases.json \
+    --out <derived-dir>/mapping_result.json
+```
+
+`map_pose.csv` is the one regenerated file that is not a plain
+transcription: live, `record_map_pose.py` samples the TF buffer
+at 10 Hz on the simulation clock, so the converter tracks the
+latest `/tf` and `/tf_static` transforms and samples on the
+recorded `/clock` at the same interval, composing
+`map -> base_link` through `map -> odom` and `odom -> base_link`
+when no direct transform is published. The conversion core is
+ROS-free and unit-tested; only the bag reader needs rosbag2_py
+(the ROS 2 container).
 ## reconstruct_grid.py — the synthetic grid, rebuilt offline (Issue #297)
 
 Rebuilds a run's synthetic grid offline from the run's own records
@@ -993,7 +1141,8 @@ On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
 from #68 is implemented as aggregation plus parameterised
 judgement: the AC-B-2..4 limits themselves live in the requirements
 document outside this repository, so they are passed as CLI
-thresholds and no verdict is printed without them. Reading a bag is
-also out of scope: record the samples with `record_tf.py` first,
-then judge them here. The mapping verification set above (Issue #145) and its
+thresholds and no verdict is printed without them. The judges read the
+recording files, not bags: record the samples with
+`record_tf.py` first — or convert a recorded bag with
+`bag_to_eval_input.py` (Issue #296) — then judge them here. The mapping verification set above (Issue #145) and its
 arrival counterpart (Issue #146) are implemented.
