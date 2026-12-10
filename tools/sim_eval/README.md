@@ -712,11 +712,15 @@ refuses the operation, 2 on usage or file errors.
   yaw shortest-arc interpolated. The chassis and caster are
   provisional for the real robot, wheel diameter/separation are
   measured defaults, and wheel spheres are simulator modelling.
-  Do not use this selection for a player-profile override, whose
-  resolved wheel positions are not in the recording. Sampled
-  overlap-or-touch and separation only: no continuous check,
-  physical-contact claim, criterion or verdict, and no change to
-  `dynamic_result.json`, result summaries or aggregation.
+  The observer refuses a supplied `params/profile.yaml` or a manifest
+  sweep value that differs from either wheel geometry default. It checks
+  the run directory and its immediate parent, which covers
+  `<run>/arrival_dynamic`. Truth samples and actor sizes must be finite.
+  Overlap, touching and gaps up to 1e-12 m report zero separation.
+  Observations are sampled and planar and provide no continuous check,
+  physical-contact claim, criterion or verdict. Use `--out` for a separate
+  output path. The observer rejects `dynamic_result.json`,
+  `result_summary.json`, their aliases and multiply hard-linked targets.
 
 ## run_session.py — the batch session runner (Issue #264)
 

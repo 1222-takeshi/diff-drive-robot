@@ -9,14 +9,15 @@ each wheel collider as a sphere is a simulator modelling choice.
 An individual player profile can move the wheels without this
 recording carrying the resolved geometry, so the caller must
 explicitly select ``--vehicle-geometry sim-default`` and must not
-use it for a profile-overridden run.
+use it for a profile-overridden run. The run and its parent are
+checked for recorded profile inputs and wheel geometry overrides.
 
 Actors are the boxes declared in scenario.yaml.  At each actor
 truth sample inside the ego truth range, ego x/y are linearly
 interpolated and ego yaw is interpolated along the shortest arc.
 The result is therefore a sampled planar observation, not a
 continuous check, physical-contact record, criterion or verdict.
-Boundary touching counts as overlap-or-touch and separation is 0.
+Overlap, touching and gaps up to 1e-12 m have separation 0.
 Height is ignored.
 
 CLI: python3 -m tools.sim_eval.footprint_observation RUN_DIR
@@ -32,7 +33,7 @@ import sys
 from bisect import bisect_left
 from pathlib import Path
 
-from tools.sim_eval import scenario_def
+from tools.sim_eval import scenario_def, write_run_manifest
 from tools.sim_eval.eval_mapping import load_pose_csv
 from tools.sim_eval.summarize_dynamic import load_ego_truth_csv
 
@@ -44,7 +45,8 @@ SIM_DEFAULT = {
     "caster_radius_m": 0.015,
     "caster_forward_m": 0.08,
 }
-EPS = 1e-12
+TOUCH_TOLERANCE_M = 1e-12
+PROTECTED_OUTPUT_NAMES = {"dynamic_result.json", "result_summary.json"}
 
 
 def _rotate(point, yaw):
@@ -83,18 +85,23 @@ def _rectangles_intersect(a, b):
             axis = (-(end[1] - start[1]), end[0] - start[0])
             pa = [p[0] * axis[0] + p[1] * axis[1] for p in a]
             pb = [p[0] * axis[0] + p[1] * axis[1] for p in b]
-            if max(pa) < min(pb) - EPS or max(pb) < min(pa) - EPS:
+            if max(pa) < min(pb) or max(pb) < min(pa):
                 return False
     return True
+
+
+def _touch_separation(distance):
+    return 0.0 if distance <= TOUCH_TOLERANCE_M else distance
 
 
 def rectangle_separation(a, b):
     """Separation of two closed rectangles; 0 if they touch/overlap."""
     if _rectangles_intersect(a, b):
         return 0.0
-    return min(_point_segment_distance(p, s, e)
-               for points, other in ((a, b), (b, a))
-               for p in points for s, e in _edges(other))
+    distance = min(_point_segment_distance(p, s, e)
+                   for points, other in ((a, b), (b, a))
+                   for p in points for s, e in _edges(other))
+    return _touch_separation(distance)
 
 
 def circle_rectangle_separation(center, radius, rect_center, yaw, size):
@@ -102,7 +109,7 @@ def circle_rectangle_separation(center, radius, rect_center, yaw, size):
                      center[1] - rect_center[1]), -yaw)
     dx = max(abs(local[0]) - size[0] / 2.0, 0.0)
     dy = max(abs(local[1]) - size[1] / 2.0, 0.0)
-    return max(math.hypot(dx, dy) - radius, 0.0)
+    return _touch_separation(math.hypot(dx, dy) - radius)
 
 
 def interpolated_pose(series, sim_time):
@@ -149,8 +156,8 @@ def actor_observation(actor, ego, series):
     if actor.get("kind") != "box":
         raise ValueError(f"actor {actor.get('name')}: only box is supported")
     size = tuple(float(v) for v in actor["size"])
-    if len(size) != 2 or min(size) <= 0:
-        raise ValueError(f"actor {actor['name']}: size must be positive")
+    if len(size) != 2 or not all(math.isfinite(v) and v > 0 for v in size):
+        raise ValueError(f"actor {actor['name']}: size must be finite and positive")
     compared = []
     for sim_time, x, y, yaw in series:
         ego_pose = interpolated_pose(ego, sim_time)
@@ -171,14 +178,40 @@ def actor_observation(actor, ego, series):
     return {
         "declared_size_m": list(size),
         "compared_sample_count": len(compared),
-        "overlap_or_touch_sample_count": sum(v[0] <= EPS for v in compared),
+        "overlap_or_touch_sample_count": sum(v[0] == 0.0 for v in compared),
         "min_separation_m": separation, "sim_time": sim_time,
         "ego_component": component, "ego_pose": pose(ego_pose),
         "actor_pose": pose(actor_pose)}
 
 
+def _check_sim_default(run_dir):
+    for directory in (run_dir, run_dir.parent):
+        profile = directory / "params" / "profile.yaml"
+        if profile.exists() or profile.is_symlink():
+            raise ValueError(f"{profile}: supplied profile precludes sim-default")
+        manifest = write_run_manifest.load_manifest(directory)
+        sweep = manifest.get("sweep", {})
+        parameters = sweep.get("parameters", {}) if isinstance(sweep, dict) else None
+        manifest_path = directory / write_run_manifest.MANIFEST_NAME
+        if not isinstance(parameters, dict):
+            raise ValueError(f"{manifest_path}: invalid sweep metadata")
+        for wheel in ("wheel_diameter_m", "wheel_separation_m"):
+            key = f"profile.vehicle.{wheel}"
+            if key in parameters and parameters[key] != SIM_DEFAULT[wheel]:
+                raise ValueError(f"{manifest_path}: {key} differs from sim-default")
+
+
+def _load_finite_truth(path, loader):
+    samples = loader(path)
+    for sim_time, x, y, yaw in samples:
+        if not all(math.isfinite(v) for v in (sim_time, x, y, yaw)):
+            raise ValueError(f"{path}: non-finite truth sample at time {sim_time}")
+    return samples
+
+
 def observe(run_dir, ego_truth_path=None):
-    run_dir = Path(run_dir)
+    run_dir = Path(run_dir).resolve()
+    _check_sim_default(run_dir)
     scenario_path = run_dir / "scenario.yaml"
     if not scenario_path.is_file():
         raise ValueError(f"{scenario_path}: no scenario declaration")
@@ -190,19 +223,20 @@ def observe(run_dir, ego_truth_path=None):
         run_dir / "truth.csv")
     if not truth_path.is_file():
         raise ValueError(f"{truth_path}: no ego truth recording")
-    ego = load_ego_truth_csv(truth_path)
+    ego = _load_finite_truth(truth_path, load_ego_truth_csv)
     actors = {}
     for actor in doc.get("actors") or []:
         path = run_dir / f"actor_{actor['name']}.csv"
         actors[actor["name"]] = (actor_observation(
-            actor, ego, load_pose_csv(path)) if path.is_file() else None)
+            actor, ego, _load_finite_truth(path, load_pose_csv))
+            if path.is_file() else None)
     return {
         "scenario": doc["scenario"],
         "method": {
             "sample_times": "actor truth samples inside ego truth range",
             "ego_interpolation": "linear x/y; shortest-arc yaw",
             "plane": "map x/y projection; height ignored",
-            "boundary": "touching is overlap-or-touch, separation 0",
+            "boundary": "overlap or gap at most 1e-12 m has separation 0",
             "limits": "sampled observation only; not continuous, "
                       "physical contact, a criterion or a verdict"},
         "vehicle_geometry": {
@@ -213,6 +247,23 @@ def observe(run_dir, ego_truth_path=None):
                           "defaults, wheel spheres are simulator "
                           "modelling; do not use for profile overrides"},
         "ego_truth_file": truth_path.name, "actors": actors}
+
+
+def _output_path(out, run_dir):
+    resolved = out.resolve()
+    run = Path(run_dir).resolve()
+    protected = {(directory / name).resolve()
+                 for directory in (run, run.parent)
+                 for name in PROTECTED_OUTPUT_NAMES}
+    if {out.name, resolved.name} & PROTECTED_OUTPUT_NAMES or resolved in protected:
+        raise ValueError(f"{out}: output would replace a protected result")
+    try:
+        links = resolved.stat().st_nlink
+    except FileNotFoundError:
+        return resolved
+    if links > 1:
+        raise ValueError(f"{out}: output has multiple hard links")
+    return resolved
 
 
 def main(argv=None):
@@ -228,9 +279,11 @@ def main(argv=None):
     out = Path(args.out) if args.out else (
         Path(args.run_dir) / "footprint_observation.json")
     try:
+        resolved_out = _output_path(out, args.run_dir)
         result = observe(args.run_dir, args.ego_truth)
-        out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    except (ValueError, OSError, KeyError, TypeError) as exc:
+        resolved_out.write_text(json.dumps(result, indent=2, allow_nan=False)
+                                + "\n", encoding="utf-8")
+    except (ValueError, OSError, KeyError, TypeError, OverflowError) as exc:
         print(f"footprint_observation: {exc}", file=sys.stderr)
         return 2
     print(f"wrote {out}: scenario={result['scenario']}")
