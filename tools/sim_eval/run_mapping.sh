@@ -160,6 +160,15 @@ if ! python3 -m tools.sim_eval.check_rtabmap_started $RUN/rtabmap_launch.log; th
   for topic in /camera/image_raw /camera/camera_info /odom /rtabmap/info /tf; do
     echo "=== $topic"
     ros2 topic info -v $topic
+    # One header per RTAB-Map input, when one arrives within the
+    # timeout: endpoints alone cannot tell "not published" from
+    # "published with stamps the approximate sync never matches".
+    case $topic in
+      /camera/image_raw|/camera/camera_info|/odom)
+        echo "--- one header (8 s timeout)"
+        timeout 8 ros2 topic echo --once --field header $topic || echo "(none received)"
+        ;;
+    esac
   done > $RUN/rtabmap_startup_diagnostics.txt 2>&1 || true
   kill -INT $PID_R1 $PID_R2 $PID_R3 $PID_R4 $PID_R5 $PID_R6 2>/dev/null
   sleep 3

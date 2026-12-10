@@ -47,6 +47,7 @@ class CheckRtabmapStartedTest(unittest.TestCase):
         self.assertIn("rtabmap_startup_diagnostics.txt", script)
         self.assertIn("/camera/image_raw /camera/camera_info /odom",
                       script)
+        self.assertIn("topic echo --once --field header", script)
 
 
 if __name__ == "__main__":
