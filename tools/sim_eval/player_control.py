@@ -43,8 +43,12 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
+
+if __package__:
+    from . import wall_clock
+else:
+    import wall_clock
 
 SCENARIOS = ("plain", "obstacles", "house", "dynamic",
              "dynamic_probe", "dynamic_crossing_probe")
@@ -139,10 +143,12 @@ def build_player(repo, scenario, unity=None, runner=None, now=None,
     """Build the player for scenario unless the skip condition holds.
 
     Returns (record, built): the build record in both cases, and
-    whether a build actually ran. Raises RuntimeError on failure.
+    whether a build actually ran. Raises RuntimeError on a Unity
+    failure. Errors during the build carry the current timing and
+    attempted steps in their ``build`` attribute.
     """
     runner = runner or _default_runner
-    now = now or (lambda: datetime.now(timezone.utc))
+    now = now or wall_clock.utc_now
     repo = Path(repo).expanduser()
     version = unity_version(repo)
     unity = Path(unity) if unity else default_unity_editor(version)
@@ -151,24 +157,39 @@ def build_player(repo, scenario, unity=None, runner=None, now=None,
     if not force and not needs_build(record, commit, scenario,
                                      app_path(repo).is_dir()):
         return record, False
-    project_dir = repo / "unity"
-    for env, argv in build_commands(unity, project_dir, scenario):
-        result = runner(argv, env=env)
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"Unity batchmode failed ({argv[-1]}): "
-                f"exit {result.returncode}")
-    if not app_path(repo).is_dir():
-        raise RuntimeError("BuildMacPlayer finished but "
-                           f"{app_path(repo)} was not created")
-    record = {
-        "commit": commit,
-        "scenario": scenario,
-        "unity_version": version,
-        "built_at": now().isoformat(),
-        "app": str(app_path(repo)),
-    }
-    write_build_record(repo, record)
+    started = wall_clock.start(now)
+    steps = []
+    try:
+        for env, argv in build_commands(unity, repo / "unity", scenario):
+            step_started = wall_clock.start(now)
+            rc = None
+            try:
+                rc = runner(argv, env=env).returncode
+            finally:
+                steps.append({"name": argv[-3].rsplit(".", 1)[-1],
+                              "status": "ok" if rc == 0 else "failed",
+                              "exit_code": rc,
+                              "timing": wall_clock.finish(step_started, now)})
+            if rc != 0:
+                raise RuntimeError(
+                    f"Unity batchmode failed ({argv[-1]}): exit {rc}")
+        if not app_path(repo).is_dir():
+            raise RuntimeError("BuildMacPlayer finished but "
+                               f"{app_path(repo)} was not created")
+        timing = wall_clock.finish(started, now)
+        record = {
+            "commit": commit,
+            "scenario": scenario,
+            "unity_version": version,
+            "built_at": timing["finished_at"],
+            "app": str(app_path(repo)),
+            "timing": timing,
+            "steps": steps,
+        }
+        write_build_record(repo, record)
+    except Exception as e:
+        e.build = {"timing": wall_clock.finish(started, now), "steps": steps}
+        raise
     return record, True
 
 

@@ -255,6 +255,38 @@ class LoadingTest(unittest.TestCase):
             run_ids = {e["run"]["run_id"] for e in entries}
             self.assertEqual(run_ids, {"el-1-retry1", "el-2"})
 
+            expected = agg.build_tables(entries, generated_at="t")
+            session = {"result": "completed",
+                       "phases": [{"phase": "player", "status": "ok",
+                                   "exit_code": None,
+                                   "detail": {"built": True, "pid": 42}},
+                                  {"phase": "mapping", "status": "ok",
+                                   "exit_code": 0, "detail": None}],
+                       "cleanup": {"container": {"ok": True},
+                                   "player_stopped": True}}
+            report["elements"][0].update({
+                "session": session,
+                "retries": [{"of_run_id": "el-1",
+                             "new_run_id": "el-1-retry1",
+                             "session": session}]})
+            write_json(report_path, report)
+            before = agg.collect_entries([], [str(report_path)], archive)
+            timing = {"clock": "wall",
+                      "started_at": "2026-12-10T12:00:00+09:00",
+                      "finished_at": "2026-12-10T12:00:01+09:00",
+                      "duration_sec": 1.0}
+            for phase in session["phases"]:
+                phase["timing"] = timing
+            session["phases"][0]["build"] = {
+                "timing": timing,
+                "steps": [{"name": "BuildScene", "status": "ok",
+                           "exit_code": 0, "timing": timing}]}
+            session["cleanup"]["timing"] = timing
+            write_json(report_path, report)
+            after = agg.collect_entries([], [str(report_path)], archive)
+            self.assertEqual(expected, agg.build_tables(before, generated_at="t"))
+            self.assertEqual(expected, agg.build_tables(after, generated_at="t"))
+
     def test_duplicate_run_is_aggregated_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp) / "run-1"

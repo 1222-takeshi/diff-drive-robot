@@ -142,6 +142,18 @@ class FakeComponents:
         return dict(self.cleanup_result)
 
 
+def assert_timing(test, entry, executed=True):
+    timing = entry["timing"]
+    test.assertEqual("wall", timing["clock"])
+    if executed:
+        for field in ("started_at", "finished_at"):
+            test.assertIsNotNone(datetime.fromisoformat(timing[field]).utcoffset())
+        test.assertGreaterEqual(timing["duration_sec"], 0)
+    else:
+        for field in ("started_at", "finished_at", "duration_sec"):
+            test.assertIsNone(timing[field])
+
+
 def run(raw, components, **kwargs):
     kwargs.setdefault("log", lambda line: None)
     return rs.run_session(raw, components, **kwargs)
@@ -382,6 +394,56 @@ class RunSession(unittest.TestCase):
         statuses = {p["phase"]: p["status"] for p in report["phases"]}
         self.assertEqual("not_connected", statuses["mapping_eval"])
         self.assertEqual("not_connected", statuses["archive"])
+        for entry in report["phases"]:
+            assert_timing(self, entry, entry["status"] != "not_connected")
+        assert_timing(self, report["cleanup"])
+
+    def test_real_player_phase_reports_only_current_build(self):
+        pc = rs.player_control
+        real = rs.RealComponents(player_repo=self.components.player_repo)
+        self.components.player_launch = real.player_launch
+        build = {"timing": rs.wall_clock.finish(rs.wall_clock.start()),
+                 "steps": [{"name": "BuildScene"}]}
+        error = RuntimeError("Unity failed")
+        error.build = build
+        empty = {"timing": rs.wall_clock.finish(), "steps": []}
+        cases = [
+            ("built", (build, True), None, True, rs.EXIT_OK,
+             {"built": True, "pid": 42}, build),
+            ("skip", ({**build}, False), None, True, rs.EXIT_OK,
+             {"built": False, "pid": 42},
+             empty),
+            ("skip launch failure", ({**build}, False),
+             OSError("launch"), True, rs.EXIT_INFRA,
+             "player launch failed: launch", empty),
+            ("pre-build failure", ValueError("version"), None, True,
+             rs.EXIT_INFRA, "player build failed: version", empty),
+            ("build failure", error, None, True, rs.EXIT_INFRA,
+             "player build failed: Unity failed", build),
+            ("launch failure", (build, True), RuntimeError("launch"), True,
+             rs.EXIT_INFRA, "player launch failed: launch", build),
+            ("settle failure", (build, True), None, False, rs.EXIT_INFRA,
+             "player (pid 42) exited during the settle wait", build),
+        ]
+        for name, result, launch_error, settled, code, detail, expected in cases:
+            with (
+                self.subTest(name=name),
+                patch.object(pc, "build_player", side_effect=(
+                    result if isinstance(result, Exception) else None),
+                    return_value=result),
+                patch.object(pc, "stop_player"),
+                patch.object(pc, "launch_player", return_value=42,
+                             side_effect=launch_error),
+                patch.object(pc, "wait_settled", return_value=settled),
+                patch.object(pc, "player_info", return_value={}),
+            ):
+                exit_code, report = run(make_directive(phases=["player"]),
+                                        self.components)
+                self.assertEqual(code, exit_code)
+                entry = report["phases"][0]
+                self.assertEqual(expected, entry["build"])
+                self.assertEqual(detail, entry["detail"])
+                assert_timing(self, entry)
 
     def test_occupied_refuses_before_anything(self):
         self.components.occupied = True
@@ -456,6 +518,8 @@ class RunSession(unittest.TestCase):
         self.assertNotIn("arrival", self.components.calls)
         statuses = {p["phase"]: p["status"] for p in report["phases"]}
         self.assertEqual("skipped", statuses["arrival"])
+        arrival = next(p for p in report["phases"] if p["phase"] == "arrival")
+        assert_timing(self, arrival, executed=False)
         self.assertIn("cleanup", self.components.calls)
 
     def test_mapping_eval_gate_opens_on_pass(self):
@@ -516,8 +580,11 @@ class RunSession(unittest.TestCase):
         self.assertEqual("completed", report["result"])
         entry = [p for p in report["phases"]
                  if p["phase"] == "arrival"][0]
-        self.assertEqual(1, entry["exit_code"])
-        self.assertEqual("failed", entry["status"])
+        assert_timing(self, entry)
+        self.assertEqual(
+            {"phase": "arrival", "status": "failed", "exit_code": 1,
+             "detail": None},
+            {key: value for key, value in entry.items() if key != "timing"})
 
     def test_cleanup_failure_is_reported_separately(self):
         self.components.cleanup_result = {
@@ -531,15 +598,21 @@ class RunSession(unittest.TestCase):
         self.assertFalse(report["cleanup"]["container"]["ok"])
         self.assertIn("release", self.components.calls)
 
-    def test_archive_hook_is_called_when_connected(self):
-        archived = []
-        exit_code, report = run(
-            make_directive(), self.components,
-            archive_hook=archived.append)
+    def test_archive_hook_is_called_after_cleanup_timing_ends(self):
+        def archive(run_id):
+            self.components.calls.append("archive")
+            return {"run_id": run_id}
+        with patch("time.monotonic", side_effect=[0, 1, 2, 5, 6, 10]):
+            exit_code, report = run(
+                make_directive(phases=["player", "archive"]), self.components,
+                archive_hook=archive)
         self.assertEqual(rs.EXIT_OK, exit_code)
-        self.assertEqual(["i145-run-20261206"], archived)
-        statuses = {p["phase"]: p["status"] for p in report["phases"]}
-        self.assertEqual("ok", statuses["archive"])
+        self.assertEqual(["cleanup", "player_stop", "archive", "release"],
+                         self.components.calls[-4:])
+        self.assertEqual(3, report["cleanup"]["timing"]["duration_sec"])
+        archive = report["phases"][-1]
+        self.assertEqual(("archive", "ok"), (archive["phase"], archive["status"]))
+        self.assertEqual(4, archive["timing"]["duration_sec"])
 
     def test_archive_hook_result_becomes_the_phase_detail(self):
         record = {"destination": "/archive/i145-run-20261206",
@@ -761,8 +834,14 @@ class SupplyFlow(unittest.TestCase):
         return raw
 
     def test_supply_runs_before_mapping_and_feeds_both_scripts(self):
-        exit_code, report = run(self.directive(), self.components)
+        exit_code, report = run(
+            self.directive(), self.components,
+            mapping_eval_hook=lambda run_id: True,
+            archive_hook=lambda run_id: {"run_id": run_id})
         self.assertEqual(rs.EXIT_OK, exit_code)
+        for entry in report["phases"]:
+            self.assertEqual("ok", entry["status"])
+            assert_timing(self, entry)
         calls = self.components.calls
         self.assertLess(calls.index("deploy"), calls.index("supply"))
         self.assertLess(calls.index("supply"), calls.index("mapping"))
