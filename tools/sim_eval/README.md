@@ -1302,6 +1302,28 @@ python3 -m tools.sim_eval.record_inventory RUN_DIR [RUN_DIR ...] \
 python3 -m unittest tools.sim_eval.test_record_inventory -v
 ```
 
+## record_fingerprint.py — record fingerprints (Issue #356)
+
+```sh
+python3 -m tools.sim_eval.record_fingerprint create RECORD_DIR --out PATH
+python3 -m tools.sim_eval.record_fingerprint compare RECORD_DIR PATH
+```
+
+Create writes deterministic JSON with entries sorted by relative POSIX path.
+Regular files are hashed with SHA-256 in 1 MiB chunks without a size limit.
+A file that changes during hashing causes an error. Symlinks are recorded
+with their literal target strings and are never followed during the scan.
+Symlinked record roots and special files are rejected. Directories have no
+entries, so empty directories are undetected.
+
+The output must be outside the record after resolving the output parent.
+Create opens the output exclusively and leaves any existing path intact.
+Compare prints JSON with added and removed paths and previous and current
+entries for changed paths. Create exits 0 on success. Compare exits 0 for
+identical entries and 1 for differences. Both exit 2 on input, validation,
+or I/O errors. Fingerprints report observed differences and cannot determine
+record correctness or explain why something changed.
+
 ## Scope
 
 On the judgement side, `check_tf` (AC-B-5), `verify_nav2`
