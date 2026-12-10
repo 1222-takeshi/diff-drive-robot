@@ -106,9 +106,13 @@ class RecordInventoryTest(unittest.TestCase):
             "runs": 1, "with_manifest": 1, "with_phase_results": 1,
             "with_result_summary": 1, "with_supplied_reference": 0,
             "result_summary_entries_total": 1,
+            "by_record_type": {"sim_run": 1},
         })
         rec = data["runs"][0]
         self.assertEqual(rec["run_dir"], "run-full-01")
+        self.assertEqual(rec["record_type"], "sim_run")
+        self.assertEqual(rec["inventory_scope"], "sim_run")
+        self.assertEqual(rec["signature_files"], ["phase_results.json", "run_manifest.json"])
         self.assertIsNone(rec["supplied_reference"])
         self.assertEqual(set(rec["files"]), EXPECTED_FILES)
         self.assertTrue(all(rec["files"].values()))
@@ -173,7 +177,10 @@ class RecordInventoryTest(unittest.TestCase):
         )
         r0, r1, r2 = data["runs"]
         self.assertFalse(any(r0["files"].values()))
-        self.assertEqual(r0["missing_files"], sorted(EXPECTED_FILES))
+        self.assertEqual(r0["record_type"], "unknown")
+        self.assertEqual(r0["inventory_scope"], "not_applicable")
+        self.assertEqual(r0["signature_files"], [])
+        self.assertIsNone(r0["missing_files"])
         self.assertIsNone(r0["arrival_dynamic_files"])
         self.assertEqual(r0["actor_csv_files"], [])
         self.assertIsNone(r0["manifest"])
@@ -181,6 +188,10 @@ class RecordInventoryTest(unittest.TestCase):
 
         self.assertFalse(r1["files"]["params"])
         self.assertFalse(r1["files"]["run_manifest.json"])
+        self.assertEqual(r1["signature_files"], ["phase_results.json"])
+        self.assertEqual(r1["missing_files"], sorted(EXPECTED_FILES - {
+            "arrival_dynamic", "truth.csv", "phase_results.json", "result_summary.json",
+        }))
         self.assertEqual(r1["arrival_dynamic_files"], [])
         self.assertEqual(r1["phase_results"], [])
         self.assertIsNone(r1["phase_results_error"])
@@ -189,6 +200,7 @@ class RecordInventoryTest(unittest.TestCase):
         self.assertEqual(r1["result_summary"]["criterion_ref_documents"], [])
 
         self.assertIsNone(r2["manifest"]["run_id"])
+        self.assertEqual(r2["signature_files"], ["run_manifest.json"])
         self.assertEqual(r2["manifest"]["scenario_name"], "plain")
         self.assertFalse(r2["manifest"]["has_suite"])
         self.assertFalse(r2["manifest"]["has_sweep"])
@@ -196,6 +208,50 @@ class RecordInventoryTest(unittest.TestCase):
         self.assertEqual(data["counts"]["with_manifest"], 1)
         self.assertEqual(data["counts"]["with_phase_results"], 1)
         self.assertEqual(data["counts"]["with_result_summary"], 1)
+        self.assertEqual(list(data["counts"]["by_record_type"].items()),
+                         [("sim_run", 2), ("unknown", 1)])
+
+    def test_specific_record_types_use_presence_and_keep_structural_facts(self):
+        cases = {
+            "reevaluation": ("reeval_result.json", "run_manifest.json",
+                             "result_summary.json", "mapping_result.json"),
+            "loop_report": ("loop-report.json", "loop.yaml", "baseline.json", "loop-summary.md"),
+            "ros_scenario_collection": ("deploy_record.json", "run/"),
+            "ros_scenario_trial": ("scenario_record.json", "odom_result.json",
+                                   "odom.csv", "truth.csv", "reset.json"),
+        }
+        with TemporaryDirectory() as tmp:
+            paths = []
+            for record_type, names in cases.items():
+                path = Path(tmp) / record_type
+                path.mkdir()
+                paths.append(path)
+                for name in names:
+                    if name == "run/":
+                        for scenario in ("S01", "S02", "S03", "S04"):
+                            (path / name / scenario).mkdir(parents=True)
+                    else:
+                        (path / name).write_text(
+                            "unparseable" if name == names[0] else "{}", encoding="utf-8")
+            wrong_shape = Path(tmp) / "wrong-shape"
+            wrong_shape.mkdir()
+            (wrong_shape / "deploy_record.json").touch()
+            (wrong_shape / "run").touch()
+            data = inventory.build_inventory([*paths, wrong_shape])
+
+        assert_no_verdict_keys(self, data)
+        self.assertEqual(data["counts"]["by_record_type"], dict.fromkeys((*cases, "unknown"), 1))
+        self.assertEqual(data["runs"][-1]["record_type"], "unknown")
+        for rec, (record_type, names) in zip(data["runs"], cases.items()):
+            with self.subTest(record_type=record_type):
+                self.assertEqual(rec["record_type"], record_type)
+                self.assertEqual(rec["inventory_scope"], "not_applicable")
+                self.assertEqual(rec["signature_files"], sorted(n.rstrip("/") for n in names))
+                self.assertIsNone(rec["missing_files"])
+        reeval = data["runs"][0]
+        self.assertTrue(reeval["files"]["mapping_result.json"])
+        self.assertIsNotNone(reeval["manifest"])
+        self.assertEqual(reeval["result_summary"]["entries_count"], 0)
 
     def test_unparseable_records_report_errors_without_failing(self):
         with TemporaryDirectory() as tmp:
