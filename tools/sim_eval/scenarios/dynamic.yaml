@@ -1,0 +1,48 @@
+# Canonical verification scenario for dynamic scenario support (Issue #295).
+# This scenario is outside registered evaluation and has no registered
+# pass/fail criteria. Coordinates are in the map frame (m / rad).
+# The Unity mirror is robots-unity-sim DiffDriveScenario.cs. Update both together.
+scenario: dynamic
+
+room:
+  inner_width: 4.0
+  inner_depth: 4.0
+  wall_thickness: 0.05
+  wall_height: 1.0
+
+objects:
+  - name: B1
+    kind: box
+    center: [1.20, -1.20]
+    size: [0.30, 0.30]
+    height: 0.40
+    initially_hidden: true
+
+actors:
+  - name: M1
+    kind: box
+    size: [0.30, 0.30]
+    height: 0.40
+    waypoints:
+      - [-1.50, 0.80]
+      - {at: [1.50, 0.80], dwell: 2.0}
+    speed: 0.25
+    mode: pingpong
+    start: {type: at_start}
+
+events:
+  - name: E1
+    trigger: {type: time, at: 30.0}
+    actions:
+      - {type: show, target: B1}
+
+mapping_route:
+  lap_waypoints:
+    - [1.2, 0.0]
+    - [1.2, 1.2]
+    - [-1.2, 1.2]
+    - [-1.2, -1.2]
+    - [1.2, -1.2]
+    - [1.2, 0.0]
+    - [0.0, 0.0]
+  laps: 2
