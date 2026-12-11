@@ -181,7 +181,7 @@ def load_loop(path):
     """Read a loop directive YAML file into a dict."""
     try:
         text = Path(path).read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         raise LoopError(f"cannot read loop directive {path}: {e}")
     return _parse_loop_yaml(text, str(path))
 
@@ -464,7 +464,7 @@ def load_baseline(path, archive_root):
     recorded problem, not an error."""
     try:
         text = Path(path).read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         raise LoopError(f"cannot read baseline definition "
                         f"{path}: {e}")
     try:
