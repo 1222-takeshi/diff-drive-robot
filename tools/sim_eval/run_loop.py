@@ -674,13 +674,18 @@ def _default_suite_runner(raw_suite, components, base_dir,
 
 
 def _current_run_ids(suite_report):
-    """The final run of each suite element that ran, in order."""
+    """Final run IDs and malformed-element problems, in suite order."""
     run_ids = []
+    problems = []
     for element in suite_report.get("elements") or []:
+        if not isinstance(element, dict):
+            problems.append({"run_id": None,
+                                 "problem": "malformed_element"})
+            continue
         run_id = element.get("final_run_id")
         if run_id is not None and run_id not in run_ids:
             run_ids.append(run_id)
-    return run_ids
+    return run_ids, problems
 
 
 def run_loop(raw_loop, components, base_dir=".",
@@ -736,6 +741,7 @@ def run_loop(raw_loop, components, base_dir=".",
         return EXIT_INVALID, report
 
     aborted = False
+    element_problems = []
     if loop.mode == "replay":
         report["mode"] = "replay"
         current_ids = list(loop.replay_current_runs)
@@ -801,11 +807,12 @@ def run_loop(raw_loop, components, base_dir=".",
         aborted = suite_exit in (run_suite.EXIT_REFUSED,
                                  run_suite.EXIT_INFRA_ABORT)
 
-        current_ids = _current_run_ids(suite_report)
+        current_ids, element_problems = _current_run_ids(suite_report)
     current_entries, current_problems = load_run_entries(
         current_ids, archive_root)
+    # Malformed elements first (suite order), then loading problems.
     report["current"] = {"runs": current_ids,
-                         "problems": current_problems}
+                         "problems": element_problems + current_problems}
     cells, superseded = compare_entry_sets(baseline["entries"],
                                            current_entries)
     findings, notes = detect_regressions(cells, loop.metric_rules)
