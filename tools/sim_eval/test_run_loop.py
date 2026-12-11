@@ -553,6 +553,61 @@ class TestRunLoop(LoopTestCase):
             [cell["current"]["run_id"] for cell in cells],
             ["cur-1", "cur-1"])
 
+    def run_with_elements(self, suite_exit=run_suite.EXIT_OK, **fields):
+        """One round whose suite report carries exactly `fields`
+        in place of the fabricated elements list."""
+        runner = FakeSuiteRunner(self.archive, suite_exit, [CUR_OK])
+
+        def suite_runner(*args, **kwargs):
+            exit_code, report = runner(*args, **kwargs)
+            del report["elements"]
+            report.update(fields)
+            return exit_code, report
+
+        return self.run_loop(suite_runner)
+
+    def test_malformed_suite_elements_container_is_one_problem(self):
+        self.write_baseline_runs([BASE_RUN])
+        empty_exit, empty = self.run_with_elements(elements=[])
+        for value in (23, 1.5, True, "raw", {"final_run_id": "cur-1"},
+                      0, False, "", {}):
+            with self.subTest(elements=value):
+                exit_code, report = self.run_with_elements(elements=value)
+                self.assertEqual(exit_code, empty_exit)
+                self.assertEqual(report["result"], empty["result"])
+                self.assertEqual(report["current"], {
+                    "runs": [],
+                    "problems": [{"run_id": None,
+                                  "problem": "malformed_elements"}],
+                })
+                self.assertEqual(report["comparison"], empty["comparison"])
+                self.assertEqual(report["findings"], empty["findings"])
+
+    def test_absent_or_none_suite_elements_are_not_a_problem(self):
+        self.write_baseline_runs([BASE_RUN])
+        for fields in ({}, {"elements": None}):
+            with self.subTest(fields=fields):
+                _, report = self.run_with_elements(**fields)
+                self.assertEqual(report["current"],
+                                 {"runs": [], "problems": []})
+
+    def test_tuple_suite_elements_are_scanned(self):
+        self.write_baseline_runs([BASE_RUN])
+        exit_code, report = self.run_with_elements(
+            elements=({"final_run_id": "cur-1"},))
+        self.assertEqual(exit_code, run_loop.EXIT_OK)
+        self.assertEqual(report["current"],
+                         {"runs": ["cur-1"], "problems": []})
+
+    def test_suite_aborted_with_malformed_elements_stays_aborted(self):
+        self.write_baseline_runs([BASE_RUN])
+        exit_code, report = self.run_with_elements(
+            suite_exit=run_suite.EXIT_REFUSED, elements=23)
+        self.assertEqual(exit_code, run_loop.EXIT_ABORTED)
+        self.assertEqual(report["result"], "aborted")
+        self.assertEqual(report["current"]["problems"],
+                         [{"run_id": None, "problem": "malformed_elements"}])
+
     def test_status_regression(self):
         self.write_baseline_runs([BASE_RUN])
         cur = ("cur-1", "plain", SHA_B, "2026-12-10T00:00:00+00:00",
