@@ -82,6 +82,7 @@ from pathlib import Path
 from tools.sim_eval import convert_result_summary as csr
 from tools.sim_eval import run_session as rs
 from tools.sim_eval import write_run_manifest
+from tools.sim_eval.run_id import validate_run_id
 
 RETRYABLE_STATES = ("error", "invalid")
 STATE_VOCABULARY = ("pass", "fail", "invalid", "unjudged", "error")
@@ -277,6 +278,23 @@ def classify_run(run_dir):
 # --- Decision -----------------------------------------------------------
 
 
+def _validate_ids(decision):
+    """Refuse a decision carrying an ID outside the run_id grammar.
+
+    The IDs come from the run's records and end up in paths, the
+    report and the retry directive. new_run_id exists only when
+    the retry is allowed.
+    """
+    validate_run_id(decision["run_id"], RetryError)
+    lineage = decision.get("lineage") or {}
+    if "of_run_id" in lineage:
+        validate_run_id(lineage["of_run_id"], RetryError)
+    validate_run_id(lineage.get("root_run_id") or decision["run_id"],
+                    RetryError)
+    if decision["allowed"]:
+        validate_run_id(decision["new_run_id"], RetryError)
+
+
 def decide(run_dir, max_retries):
     """The retry decision for one run under a supplied limit.
 
@@ -304,6 +322,7 @@ def decide(run_dir, max_retries):
                        if allowed else None),
         "note": REGISTERED_PRIORITY_NOTE,
     })
+    _validate_ids(decision)
     if not decision["eligible"]:
         decision["blocked_by"] = (
             f"state is {decision['state']}; only error and invalid "
@@ -327,6 +346,7 @@ def build_retry_directive(raw_directive, decision):
     """
     if not decision["allowed"]:
         raise RetryError("the decision does not allow a retry")
+    _validate_ids(decision)
     scenario = decision.get("scenario")
     if scenario and raw_directive.get("scenario") != scenario:
         raise RetryError(
