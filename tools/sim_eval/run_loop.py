@@ -390,9 +390,8 @@ def load_run_entries(run_ids, archive_root):
     """Read the canonical entries of the named archived runs.
 
     Returns (entries, problems): entries are normalized views of
-    every canonical entry found; problems records, per run, why
-    a run contributed nothing (e.g., invalid run ID, missing or
-    unreadable summary).
+    canonical entries whose run ID matches the requested ID.
+    Problems include skipped entries and runs with no usable entries.
     A problem never aborts the round by itself; the caller
     decides what an empty side means. Each view also carries
     the run's retry attempt ordinal (see _run_attempt)."""
@@ -432,6 +431,10 @@ def load_run_entries(run_ids, archive_root):
             if view is None:
                 problems.append({"run_id": run_id,
                                  "problem": "malformed_entry"})
+                continue
+            if view["run_id"] != run_id:
+                problems.append({"run_id": run_id,
+                                 "problem": "run_id_mismatch"})
                 continue
             view["attempt"] = attempt
             entries.append(view)
