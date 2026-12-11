@@ -674,10 +674,12 @@ def _default_suite_runner(raw_suite, components, base_dir,
 
 
 def _current_run_ids(suite_report):
-    """Final run IDs and malformed-element problems, in suite order.
+    """Final run IDs and suite report problems, in suite order.
 
     An absent or None `elements` is empty; any other non-list,
     non-tuple value is recorded as one problem."""
+    if not isinstance(suite_report, dict):
+        return [], [{"run_id": None, "problem": "malformed_suite_report"}]
     run_ids = []
     problems = []
     elements = suite_report.get("elements")
@@ -857,8 +859,8 @@ def render_summary(report):
                      "読み取り専用比較。スイートは実行して"
                      "いない）")
     suite = report.get("suite") or {}
-    inner = suite.get("report") or {}
-    if inner.get("suite_id"):
+    inner = suite.get("report")
+    if isinstance(inner, dict) and inner.get("suite_id"):
         lines.append(f"- スイート: {inner['suite_id']}"
                      f"（終了コード {suite.get('exit_code')}）")
     baseline = report.get("baseline") or {}

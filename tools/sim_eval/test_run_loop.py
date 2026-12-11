@@ -583,6 +583,46 @@ class TestRunLoop(LoopTestCase):
                 self.assertEqual(report["comparison"], empty["comparison"])
                 self.assertEqual(report["findings"], empty["findings"])
 
+    def run_with_suite_report(self, value, suite_exit=run_suite.EXIT_OK):
+        return self.run_loop(lambda *args, **kwargs: (suite_exit, value))
+
+    def test_malformed_suite_report_is_one_problem(self):
+        self.write_baseline_runs([BASE_RUN])
+        empty_exit, empty = self.run_with_elements(elements=[])
+        for value in ("raw report", ["raw list"], 23, None, True, False):
+            with self.subTest(suite_report=value):
+                exit_code, report = self.run_with_suite_report(value)
+                self.assertEqual(exit_code, empty_exit)
+                self.assertEqual(report["result"], empty["result"])
+                self.assertEqual(report["current"], {
+                    "runs": [],
+                    "problems": [{"run_id": None,
+                                  "problem": "malformed_suite_report"}],
+                })
+                self.assertEqual(report["comparison"], empty["comparison"])
+                self.assertEqual(report["findings"], empty["findings"])
+                self.assertNotIn("- スイート:", run_loop.render_summary(report))
+
+    def test_suite_aborted_with_malformed_report_stays_aborted(self):
+        self.write_baseline_runs([BASE_RUN])
+        exit_code, report = self.run_with_suite_report(
+            "raw report", suite_exit=run_suite.EXIT_REFUSED)
+        self.assertEqual(exit_code, run_loop.EXIT_ABORTED)
+        self.assertEqual(report["result"], "aborted")
+        self.assertEqual(report["current"]["problems"], [
+            {"run_id": None, "problem": "malformed_suite_report"},
+        ])
+
+    def test_suite_invalid_with_malformed_report_stays_invalid(self):
+        self.write_baseline_runs([BASE_RUN])
+        exit_code, report = self.run_with_suite_report(
+            "raw report", suite_exit=run_suite.EXIT_INVALID)
+        self.assertEqual(exit_code, run_loop.EXIT_INVALID)
+        self.assertEqual(report["result"], "invalid")
+        summary = run_loop.render_summary(report)
+        self.assertIn("- 結果: invalid", summary)
+        self.assertNotIn("- スイート:", summary)
+
     def test_absent_or_none_suite_elements_are_not_a_problem(self):
         self.write_baseline_runs([BASE_RUN])
         for fields in ({}, {"elements": None}):
