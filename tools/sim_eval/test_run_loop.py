@@ -284,6 +284,15 @@ class TestValidateLoop(LoopTestCase):
                     base_dir=str(self.root))
 
 
+class TestLoadLoop(LoopTestCase):
+    def test_non_utf8_directive_is_a_loop_error(self):
+        path = self.root / "loop.yaml"
+        path.write_bytes(b"memo: \xff\n")
+        with self.assertRaisesRegex(run_loop.LoopError,
+                                    "cannot read loop directive"):
+            run_loop.load_loop(path)
+
+
 class TestLoadBaseline(LoopTestCase):
     def test_entries_and_problems(self):
         self.write_baseline_runs([BASE_RUN])
@@ -303,6 +312,13 @@ class TestLoadBaseline(LoopTestCase):
         with self.assertRaises(run_loop.LoopError):
             run_loop.load_baseline(self.root / "baseline.json",
                                    self.archive)
+
+    def test_non_utf8_definition_is_a_loop_error(self):
+        path = self.root / "baseline.json"
+        path.write_bytes(b'{"memo": "\xff"}')
+        with self.assertRaisesRegex(run_loop.LoopError,
+                                    "cannot read baseline definition"):
+            run_loop.load_baseline(path, self.archive)
 
     def test_rejects_invalid_run_ids_before_reading_any_run(self):
         path = self.root / "baseline.json"
@@ -912,6 +928,17 @@ class TestRunLoop(LoopTestCase):
         exit_code, report = self.run_loop(
             runner, raw=make_loop(format_version=9))
         self.assertEqual(exit_code, run_loop.EXIT_INVALID)
+        self.assertEqual(runner.calls, [])
+
+    def test_non_utf8_baseline_definition_is_invalid(self):
+        (self.root / "baseline.json").write_bytes(b"\xff")
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK,
+                                 [CUR_OK])
+        exit_code, report = self.run_loop(runner)
+        self.assertEqual(exit_code, run_loop.EXIT_INVALID)
+        self.assertEqual(report["result"], "invalid")
+        self.assertIn("cannot read baseline definition",
+                      report["detail"])
         self.assertEqual(runner.calls, [])
 
     def test_baseline_without_entries_is_invalid(self):
