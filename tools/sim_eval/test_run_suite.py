@@ -328,6 +328,76 @@ class RunSuiteRetries(unittest.TestCase):
                 "new_run_id": new_run_id,
                 "blocked_by": None if allowed else "not eligible"}
 
+    def run_with_reported_ids(self, archive_root, outcomes, reported_ids):
+        raw = make_suite([make_element("i290-a")])
+        runner = FakeSessionRunner(outcomes, archive_root)
+
+        def run(raw, *args, **kwargs):
+            code, report = runner(raw, *args, **kwargs)
+            run_id = raw["run_id"]
+            report["run_id"] = reported_ids.get(run_id, run_id)
+            return code, report
+
+        return run_suite.run_suite(
+            raw, FakeComponents(archive_root), archive_root=archive_root,
+            max_retries=2, session_runner=run, decide_retry=self.decide,
+            build_retry=self.build, log=lambda line: None)
+
+    def assert_invalid_id_record(self, records, run_id):
+        self.assertEqual(1, len(records))
+        record = records[0]
+        self.assertEqual({"of_run_id", "decision_error"}, set(record))
+        self.assertEqual(run_id, record["of_run_id"])
+        self.assertIn("run_id: invalid run identifier",
+                      record["decision_error"])
+
+    def test_invalid_reported_ids_are_refused(self):
+        root = Path(self.tmp.name)
+        outside = root / "outside"
+        outside.mkdir()
+        invalid_ids = ("../outside", str(outside), "a/b", "i290-a\n",
+                       "a..b", "-i290-a", 7, ["i290-a"])
+        for index, run_id in enumerate(invalid_ids):
+            with self.subTest(run_id=run_id):
+                self.decide_calls.clear()
+                code, report = self.run_with_reported_ids(
+                    root / f"archive-{index}", {"i290-a": ABORTED},
+                    {"i290-a": run_id})
+                self.assertEqual([], self.decide_calls)
+                self.assertEqual(run_suite.EXIT_ELEMENT_FAILED, code)
+                self.assertEqual("completed", report["result"])
+                entry = report["elements"][0]
+                self.assertEqual(rs.EXIT_ABORTED, entry["final_exit_code"])
+                self.assertEqual("aborted", entry["final_result"])
+                self.assertEqual(run_id, entry["run_id"])
+                self.assertEqual(run_id, entry["final_run_id"])
+                self.assert_invalid_id_record(entry["retries"], run_id)
+
+    def test_invalid_id_reported_by_retry_is_refused(self):
+        self.decisions["i290-a"] = self.decision(
+            "i290-a", "error", True, "i290-a-retry1")
+        code, report = self.run_with_reported_ids(
+            self.tmp.name, {"i290-a": ABORTED, "i290-a-retry1": OK},
+            {"i290-a-retry1": "i290-a-retry1\n"})
+        self.assertEqual(["i290-a"], self.decide_calls)
+        self.assertEqual(run_suite.EXIT_OK, code)
+        entry = report["elements"][0]
+        self.assertEqual(rs.EXIT_OK, entry["final_exit_code"])
+        self.assertEqual("i290-a-retry1\n", entry["final_run_id"])
+        self.assertEqual("i290-a-retry1", entry["retries"][0]["new_run_id"])
+        self.assert_invalid_id_record(entry["retries"][1:],
+                                      "i290-a-retry1\n")
+
+    def test_missing_or_unarchived_reported_id_skips_retry(self):
+        for index, run_id in enumerate((None, "unarchived")):
+            with self.subTest(run_id=run_id):
+                code, report = self.run_with_reported_ids(
+                    Path(self.tmp.name) / f"archive-{index}",
+                    {"i290-a": OK}, {"i290-a": run_id})
+                self.assertEqual(run_suite.EXIT_OK, code)
+                self.assertEqual([], self.decide_calls)
+                self.assertEqual([], report["elements"][0]["retries"])
+
     def test_eligible_element_is_retried_with_same_membership(self):
         raw = make_suite([make_element("i290-a")])
         outcomes = {"i290-a": ABORTED, "i290-a-retry1": OK}

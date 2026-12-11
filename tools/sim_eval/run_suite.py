@@ -124,6 +124,7 @@ from pathlib import Path
 
 from tools.sim_eval import player_control
 from tools.sim_eval import retry_policy
+from tools.sim_eval.run_id import validate_run_id
 from tools.sim_eval import run_session as rs
 from tools.sim_eval import sim_occupancy
 from tools.sim_eval import sweep_params
@@ -553,7 +554,16 @@ def run_suite(raw_suite, components, base_dir=".",
         current_report = session_report
         while max_retries is not None:
             run_id = current_report.get("run_id")
-            if run_id is None or not _archived(run_id, archive_root):
+            if run_id is None:
+                break
+            # The session report can differ from the validated directive.
+            try:
+                validate_run_id(run_id, ValueError)
+            except ValueError as e:
+                entry["retries"].append(
+                    {"of_run_id": run_id, "decision_error": str(e)})
+                break
+            if not _archived(run_id, archive_root):
                 break
             try:
                 decision = decide_retry(Path(archive_root) / run_id,
