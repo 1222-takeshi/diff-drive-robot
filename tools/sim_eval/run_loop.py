@@ -115,6 +115,7 @@ from tools.sim_eval import player_control
 from tools.sim_eval import run_session as rs
 from tools.sim_eval import run_suite
 from tools.sim_eval import sim_occupancy
+from tools.sim_eval.run_id import validate_run_id
 
 FORMAT_VERSION = 1
 KNOWN_FORMAT_VERSIONS = (1, 2)
@@ -288,6 +289,9 @@ def validate_loop(raw, base_dir="."):
                            for r in current_runs):
             raise LoopError("replay.current_runs: a non-empty "
                             "list of run_id strings is required")
+        # Each ID must be a single archive path component.
+        for run_id in current_runs:
+            validate_run_id(run_id, LoopError)
         if len(set(current_runs)) != len(current_runs):
             raise LoopError("replay.current_runs: run_id values "
                             "must not repeat")
@@ -459,6 +463,9 @@ def load_baseline(path, archive_root):
             or not all(isinstance(r, str) and r for r in runs):
         raise LoopError(f"baseline definition {path}: runs must "
                         f"be a non-empty list of run_id strings")
+    # Check every ID before any run is read.
+    for run_id in runs:
+        validate_run_id(run_id, LoopError)
     entries, problems = load_run_entries(runs, archive_root)
     return {"manifest": data, "runs": list(runs),
             "entries": entries, "problems": problems}

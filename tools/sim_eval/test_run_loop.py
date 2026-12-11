@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -11,6 +12,9 @@ from tools.sim_eval import run_suite
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
+INVALID_RUN_IDS = ("abc\n", "../escape", "a/b", "/tmp/abc", "a..b",
+                   "-abc", ".abc", "_abc")
+VALID_RUN_IDS = ["a.b_c-1", "cur-1-retry1", "1run"]
 
 
 def write_summary(run_dir, run_id, scenario, subject, started_at,
@@ -238,6 +242,21 @@ class TestValidateLoop(LoopTestCase):
             with self.assertRaises(run_loop.LoopError):
                 run_loop.validate_loop(raw, base_dir=str(self.root))
 
+    def test_replay_rejects_invalid_run_ids(self):
+        for bad in INVALID_RUN_IDS:
+            with self.subTest(run_id=bad):
+                raw = make_replay(
+                    replay={"current_runs": ["cur-1", bad]})
+                with self.assertRaisesRegex(run_loop.LoopError,
+                                            "invalid run identifier"):
+                    run_loop.validate_loop(raw,
+                                           base_dir=str(self.root))
+
+    def test_replay_accepts_valid_run_ids(self):
+        raw = make_replay(replay={"current_runs": VALID_RUN_IDS})
+        loop = run_loop.validate_loop(raw, base_dir=str(self.root))
+        self.assertEqual(loop.replay_current_runs, VALID_RUN_IDS)
+
     def test_execute_refuses_a_replay_block(self):
         raw = make_loop(format_version=2,
                         replay={"current_runs": ["cur-1"]})
@@ -284,6 +303,24 @@ class TestLoadBaseline(LoopTestCase):
         with self.assertRaises(run_loop.LoopError):
             run_loop.load_baseline(self.root / "baseline.json",
                                    self.archive)
+
+    def test_rejects_invalid_run_ids_before_reading_any_run(self):
+        path = self.root / "baseline.json"
+        for bad in INVALID_RUN_IDS:
+            with self.subTest(run_id=bad):
+                write_baseline(path, ["base-1", bad])
+                with patch.object(run_loop, "load_run_entries") as load:
+                    with self.assertRaisesRegex(
+                            run_loop.LoopError,
+                            "invalid run identifier"):
+                        run_loop.load_baseline(path, self.archive)
+                    load.assert_not_called()
+
+    def test_accepts_valid_run_ids(self):
+        path = self.root / "baseline.json"
+        write_baseline(path, VALID_RUN_IDS)
+        loaded = run_loop.load_baseline(path, self.archive)
+        self.assertEqual(loaded["runs"], VALID_RUN_IDS)
 
     def test_non_canonical_entries_are_skipped(self):
         run_dir = self.archive / "base-1"
@@ -497,6 +534,43 @@ class TestRunLoop(LoopTestCase):
                                  [CUR_OK])
         exit_code, report = self.run_loop(runner)
         self.assertEqual(exit_code, run_loop.EXIT_INVALID)
+        self.assertEqual(runner.calls, [])
+
+    def write_outside_run(self):
+        """A readable run beside the archive root, reachable only
+        through traversal."""
+        write_summary(self.root / "outside", "outside", "plain",
+                      SHA_A, "2026-12-09T00:00:00+00:00",
+                      BASE_RUN[4])
+
+    def test_escaping_baseline_run_is_invalid_before_the_suite(self):
+        self.write_outside_run()
+        write_baseline(self.root / "baseline.json", ["../outside"])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK,
+                                 [CUR_OK])
+        with patch.object(run_loop, "load_run_entries") as load:
+            exit_code, report = self.run_loop(runner)
+        self.assertEqual(exit_code, run_loop.EXIT_INVALID)
+        self.assertEqual(report["result"], "invalid")
+        self.assertIn("invalid run identifier", report["detail"])
+        load.assert_not_called()
+        self.assertEqual(runner.calls, [])
+
+    def test_escaping_replay_run_is_invalid_before_reading(self):
+        self.write_baseline_runs([BASE_RUN])
+        self.write_outside_run()
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK, [])
+        with patch.object(run_loop, "load_run_entries") as load, \
+                patch.object(run_loop, "file_sha256") as digest:
+            exit_code, report = self.run_loop(
+                runner,
+                raw=make_replay(
+                    replay={"current_runs": ["../outside"]}))
+        self.assertEqual(exit_code, run_loop.EXIT_INVALID)
+        self.assertEqual(report["result"], "invalid")
+        self.assertIn("invalid run identifier", report["detail"])
+        load.assert_not_called()
+        digest.assert_not_called()
         self.assertEqual(runner.calls, [])
 
     def suite_digest(self):
