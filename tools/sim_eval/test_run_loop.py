@@ -416,6 +416,28 @@ class TestLoadBaseline(LoopTestCase):
             {"run_id": "base-1", "problem": "run_id_mismatch"},
         ])
 
+    def test_non_string_scenario_or_kind_is_a_malformed_entry(self):
+        self.write_baseline_runs([BASE_RUN])
+        path = self.archive / "base-1" / run_loop.SUMMARY_NAME
+        for field in ("scenario", "kind"):
+            for value in (["x"], {"x": 1}, 3, None):
+                with self.subTest(field=field, value=value):
+                    summary = json.loads(path.read_text(encoding="utf-8"))
+                    first = summary["entries"][0]
+                    if field == "scenario":
+                        first["run"]["scenario"]["name"] = value
+                    else:
+                        first["evaluation"]["kind"] = value
+                    path.write_text(json.dumps(summary), encoding="utf-8")
+                    entries, problems = run_loop.load_run_entries(
+                        ["base-1"], self.archive)
+                    self.assertEqual([e["kind"] for e in entries],
+                                     ["arrival"])
+                    self.assertEqual(problems, [
+                        {"run_id": "base-1",
+                         "problem": "malformed_entry"}])
+                    self.write_baseline_runs([BASE_RUN])
+
     def test_attempt_comes_from_the_manifest_lineage(self):
         self.write_baseline_runs([BASE_RUN])
         entries, _ = run_loop.load_run_entries(["base-1"],

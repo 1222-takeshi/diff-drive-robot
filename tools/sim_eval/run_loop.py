@@ -354,6 +354,11 @@ def _entry_view(entry):
         }
     except (KeyError, TypeError):
         return None
+    # Scenario and kind key the comparison cells; they must be
+    # strings to be hashed and ordered there.
+    if not isinstance(view["scenario"], str) \
+            or not isinstance(view["kind"], str):
+        return None
     return view
 
 
