@@ -803,9 +803,23 @@ def run_loop(raw_loop, components, base_dir=".",
             report["detail"] = f"suite directive: {e}"
             report["finished_at"] = rs.now_iso()
             return EXIT_INVALID, report
-        suite_exit, suite_report = suite_runner(
+        suite_outcome = suite_runner(
             raw_suite, components, str(loop.suite_path.parent),
             max_retries, expected_minutes, archive_root)
+        suite_exit = None
+        if isinstance(suite_outcome, (list, tuple)) and len(suite_outcome) == 2:
+            suite_exit = suite_outcome[0]
+        if (type(suite_exit) is not int
+                or suite_exit not in (
+                    run_suite.EXIT_OK, run_suite.EXIT_REFUSED,
+                    run_suite.EXIT_INVALID, run_suite.EXIT_INFRA_ABORT,
+                    run_suite.EXIT_ELEMENT_FAILED)):
+            report["suite"] = suite_info
+            report["result"] = "invalid"
+            report["detail"] = "the suite runner returned an invalid outcome"
+            report["finished_at"] = rs.now_iso()
+            return EXIT_INVALID, report
+        suite_report = suite_outcome[1]
         suite_info["exit_code"] = suite_exit
         suite_info["report"] = suite_report
         report["suite"] = suite_info
