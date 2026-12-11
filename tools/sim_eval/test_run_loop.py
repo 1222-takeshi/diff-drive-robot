@@ -347,6 +347,20 @@ class TestLoadBaseline(LoopTestCase):
                                                self.archive)
         self.assertEqual([e["attempt"] for e in entries], [2, 2])
 
+    def test_invalid_run_ids_are_skipped_before_loading(self):
+        for run_dir in (self.archive, self.root / "outside"):
+            write_summary(run_dir, *BASE_RUN)
+        invalid_ids = ("", "../outside", str(self.root / "outside"),
+                       "a/b", "abc\n", "a..b", 7, ["cur-1"])
+
+        for run_id in invalid_ids:
+            with self.subTest(run_id=run_id):
+                entries, problems = run_loop.load_run_entries(
+                    [run_id], self.archive)
+                self.assertEqual(entries, [])
+                self.assertEqual(problems, [
+                    {"run_id": run_id, "problem": "invalid_run_id"}])
+
     def test_run_attempt_reading(self):
         run_dir = self.archive / "run-x"
         self.assertEqual(run_loop._run_attempt(run_dir), 0)
@@ -489,6 +503,30 @@ class TestRunLoop(LoopTestCase):
         self.assertEqual(report["findings"], [])
         self.assertEqual(report["current"]["runs"], ["cur-1"])
         self.assertEqual(len(runner.calls), 1)
+
+    def test_invalid_current_run_id_does_not_prevent_comparison(self):
+        self.write_baseline_runs([BASE_RUN])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK,
+                                 [CUR_OK])
+
+        def suite_runner(*args, **kwargs):
+            exit_code, report = runner(*args, **kwargs)
+            report["elements"][:0] = [
+                {"final_run_id": 7}, {}, {"final_run_id": None}]
+            return exit_code, report
+
+        exit_code, report = self.run_loop(suite_runner)
+        self.assertEqual(exit_code, run_loop.EXIT_OK)
+        self.assertEqual(report["current"], {
+            "runs": [7, "cur-1"],
+            "problems": [{"run_id": 7, "problem": "invalid_run_id"}],
+        })
+        cells = report["comparison"]["cells"]
+        self.assertEqual(
+            [(cell["kind"], cell["baseline"]["run_id"],
+              cell["current"]["run_id"]) for cell in cells],
+            [("arrival", "base-1", "cur-1"),
+             ("mapping", "base-1", "cur-1")])
 
     def test_status_regression(self):
         self.write_baseline_runs([BASE_RUN])

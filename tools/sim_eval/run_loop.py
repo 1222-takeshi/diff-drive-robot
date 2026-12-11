@@ -391,13 +391,20 @@ def load_run_entries(run_ids, archive_root):
 
     Returns (entries, problems): entries are normalized views of
     every canonical entry found; problems records, per run, why
-    a run contributed nothing (missing or unreadable summary).
+    a run contributed nothing (e.g., invalid run ID, missing or
+    unreadable summary).
     A problem never aborts the round by itself; the caller
     decides what an empty side means. Each view also carries
     the run's retry attempt ordinal (see _run_attempt)."""
     entries = []
     problems = []
     for run_id in run_ids:
+        try:
+            validate_run_id(run_id, LoopError)
+        except LoopError:
+            problems.append({"run_id": run_id,
+                             "problem": "invalid_run_id"})
+            continue
         path = Path(archive_root) / run_id / SUMMARY_NAME
         if not path.is_file():
             problems.append({"run_id": run_id,
