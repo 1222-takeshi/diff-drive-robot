@@ -528,6 +528,31 @@ class TestRunLoop(LoopTestCase):
             [("arrival", "base-1", "cur-1"),
              ("mapping", "base-1", "cur-1")])
 
+    def test_malformed_suite_elements_do_not_prevent_comparison(self):
+        self.write_baseline_runs([BASE_RUN])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK, [CUR_OK])
+
+        def suite_runner(*args, **kwargs):
+            exit_code, report = runner(*args, **kwargs)
+            report["elements"][:0] = ["raw element", 23, {"final_run_id": 7}]
+            report["elements"].extend([["raw list"], None, True,
+                                       {"final_run_id": "cur-1"}])
+            return exit_code, report
+
+        exit_code, report = self.run_loop(suite_runner)
+        self.assertEqual(exit_code, run_loop.EXIT_OK)
+        self.assertEqual(report["result"], "no_regressions")
+        # Element problems come first, followed by archive-loading problems.
+        self.assertEqual(report["current"], {
+            "runs": [7, "cur-1"],
+            "problems": [{"run_id": None, "problem": "malformed_element"}] * 5
+            + [{"run_id": 7, "problem": "invalid_run_id"}],
+        })
+        cells = report["comparison"]["cells"]
+        self.assertEqual(
+            [cell["current"]["run_id"] for cell in cells],
+            ["cur-1", "cur-1"])
+
     def test_status_regression(self):
         self.write_baseline_runs([BASE_RUN])
         cur = ("cur-1", "plain", SHA_B, "2026-12-10T00:00:00+00:00",
