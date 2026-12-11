@@ -883,7 +883,11 @@ def render_summary(report):
                      + ", ".join(baseline["runs"]))
     current = report.get("current") or {}
     if current.get("runs"):
-        lines.append("- 今回の run: " + ", ".join(current["runs"]))
+        # A substituted suite runner can leave non-string IDs here;
+        # they are reported as problems, not transcribed.
+        lines.append("- 今回の run: " + ", ".join(
+            r if isinstance(r, str) else "（非文字列の run ID）"
+            for r in current["runs"]))
     lines.append("")
     findings = report.get("findings") or []
     lines.append(f"## 退行（findings）: {len(findings)} 件")

@@ -582,6 +582,66 @@ class TestRunLoop(LoopTestCase):
             [("arrival", "base-1", "cur-1"),
              ("mapping", "base-1", "cur-1")])
 
+    def current_runs_line(self, report):
+        lines = [line for line in
+                 run_loop.render_summary(report).splitlines()
+                 if line.startswith("- 今回の run: ")]
+        self.assertEqual(len(lines), 1)
+        return lines[0]
+
+    def test_non_string_current_run_ids_render_as_placeholder(self):
+        self.write_baseline_runs([BASE_RUN])
+        raw_ids = [987654321, True, ["raw-list-id"],
+                   {"raw-dict-key": "raw-dict-value"}]
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK, [CUR_OK])
+
+        def suite_runner(*args, **kwargs):
+            exit_code, report = runner(*args, **kwargs)
+            elements = [{"final_run_id": raw} for raw in raw_ids]
+            report["elements"][:0] = elements[:2]
+            report["elements"].extend(elements[2:])
+            return exit_code, report
+
+        exit_code, report = self.run_loop(suite_runner)
+        self.assertEqual(exit_code, run_loop.EXIT_OK)
+        self.assertEqual(report["result"], "no_regressions")
+        runs = raw_ids[:2] + ["cur-1"] + raw_ids[2:]
+        self.assertEqual(report["current"], {
+            "runs": runs,
+            "problems": [{"run_id": raw, "problem": "invalid_run_id"}
+                         for raw in raw_ids],
+        })
+        placeholder = "（非文字列の run ID）"
+        self.assertEqual(
+            self.current_runs_line(report),
+            "- 今回の run: " + ", ".join(
+                [placeholder, placeholder, "cur-1",
+                 placeholder, placeholder]))
+        summary = run_loop.render_summary(report)
+        for raw_text in ("987654321", "raw-list-id", "raw-dict-key",
+                         "raw-dict-value"):
+            self.assertNotIn(raw_text, summary)
+        # Rendering leaves the report itself untouched.
+        self.assertEqual(report["current"]["runs"], runs)
+
+    def test_only_non_string_current_run_id_still_renders(self):
+        self.write_baseline_runs([BASE_RUN])
+        empty_exit, empty = self.run_with_elements(elements=[])
+        exit_code, report = self.run_with_elements(
+            elements=[{"final_run_id": 987654321}])
+        self.assertEqual(exit_code, empty_exit)
+        self.assertEqual(report["result"], empty["result"])
+        self.assertEqual(report["comparison"], empty["comparison"])
+        self.assertEqual(report["findings"], empty["findings"])
+        self.assertEqual(report["current"], {
+            "runs": [987654321],
+            "problems": [{"run_id": 987654321,
+                          "problem": "invalid_run_id"}],
+        })
+        self.assertEqual(self.current_runs_line(report),
+                         "- 今回の run: （非文字列の run ID）")
+        self.assertNotIn("987654321", run_loop.render_summary(report))
+
     def test_malformed_suite_elements_do_not_prevent_comparison(self):
         self.write_baseline_runs([BASE_RUN])
         runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK, [CUR_OK])
