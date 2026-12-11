@@ -334,6 +334,37 @@ class TestLoadBaseline(LoopTestCase):
         self.assertEqual(entries[0]["status"], "pass")
         self.assertEqual(problems, [])
 
+    def test_run_id_mismatch_leaves_no_canonical_entries(self):
+        for internal_id in ("Base-1", 7):
+            with self.subTest(internal_id=internal_id):
+                write_summary(self.archive / "base-1", internal_id,
+                              *BASE_RUN[1:4], [("mapping", "pass", {})])
+                entries, problems = run_loop.load_run_entries(
+                    ["base-1"], self.archive)
+                self.assertEqual(entries, [])
+                self.assertEqual(problems, [
+                    {"run_id": "base-1", "problem": "run_id_mismatch"},
+                    {"run_id": "base-1", "problem": "no_canonical_entries"},
+                ])
+
+    def test_mismatches_preserve_matching_entry_order(self):
+        self.write_baseline_runs([BASE_RUN])
+        path = self.archive / "base-1" / run_loop.SUMMARY_NAME
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        first, last = summary["entries"]
+        mismatch = {**first, "run": {**first["run"], "run_id": "other"}}
+        summary["entries"] = [
+            first, mismatch, {**mismatch, "canonical": False}, last]
+        path.write_text(json.dumps(summary), encoding="utf-8")
+
+        entries, problems = run_loop.load_run_entries(["base-1"], self.archive)
+        self.assertEqual([(e["kind"], e["run_id"]) for e in entries],
+                         [(e["evaluation"]["kind"], "base-1")
+                          for e in (first, last)])
+        self.assertEqual(problems, [
+            {"run_id": "base-1", "problem": "run_id_mismatch"},
+        ])
+
     def test_attempt_comes_from_the_manifest_lineage(self):
         self.write_baseline_runs([BASE_RUN])
         entries, _ = run_loop.load_run_entries(["base-1"],
