@@ -364,17 +364,19 @@ def _run_attempt(run_dir):
     Mirrors retry_policy's reading of run_manifest.json: a run
     produced by a retry records a ``retry`` block holding its
     attempt ordinal, and an original run records no block.
-    Returns the recorded ordinal for a retry run and 0 for an
-    original run; a missing or unreadable manifest also reads
-    as 0. The attempt is report provenance, never a detection
-    input, so an unreadable manifest is not a problem entry."""
+    Uses retry lineage only when the manifest's run_id exactly
+    matches the directory name. Returns the recorded ordinal
+    for a retry run, or 1 if its attempt is invalid. Returns 0
+    for an original run or a missing, unreadable, or nonmatching
+    manifest. The attempt is report provenance only."""
+    run_dir = Path(run_dir)
     try:
         data = json.loads(
-            (Path(run_dir) / MANIFEST_NAME).read_text(
+            (run_dir / MANIFEST_NAME).read_text(
                 encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return 0
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or data.get("run_id") != run_dir.name:
         return 0
     block = data.get("retry")
     if not isinstance(block, dict) or not block.get("of_run_id"):

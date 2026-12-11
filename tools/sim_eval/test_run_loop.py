@@ -378,6 +378,18 @@ class TestLoadBaseline(LoopTestCase):
                                                self.archive)
         self.assertEqual([e["attempt"] for e in entries], [2, 2])
 
+    def test_attempt_ignores_manifest_for_another_run(self):
+        self.write_baseline_runs([BASE_RUN])
+        other_run = self.archive / "base-2"
+        write_manifest(other_run, retry={"of_run_id": "base-0", "attempt": 2})
+        manifest = other_run / run_loop.MANIFEST_NAME
+        (self.archive / "base-1" / manifest.name).write_bytes(
+            manifest.read_bytes())
+
+        entries, problems = run_loop.load_run_entries(["base-1"], self.archive)
+        self.assertEqual([e["attempt"] for e in entries], [0, 0])
+        self.assertEqual(problems, [])
+
     def test_invalid_run_ids_are_skipped_before_loading(self):
         for run_dir in (self.archive, self.root / "outside"):
             write_summary(run_dir, *BASE_RUN)
@@ -402,6 +414,17 @@ class TestLoadBaseline(LoopTestCase):
         self.assertEqual(run_loop._run_attempt(run_dir), 3)
         write_manifest(run_dir, retry={"of_run_id": "run-w"})
         self.assertEqual(run_loop._run_attempt(run_dir), 1)
+
+    def test_run_attempt_requires_exact_manifest_identity(self):
+        run_dir = self.archive / "7"
+        run_dir.mkdir()
+        manifest = run_dir / run_loop.MANIFEST_NAME
+        for identity in ({}, {"run_id": 7}, {"run_id": "7 "}):
+            with self.subTest(identity=identity):
+                manifest.write_text(json.dumps({
+                    **identity, "retry": {"of_run_id": "6", "attempt": 3},
+                }), encoding="utf-8")
+                self.assertEqual(run_loop._run_attempt(run_dir), 0)
 
 
 class TestCompareAndDetect(unittest.TestCase):
