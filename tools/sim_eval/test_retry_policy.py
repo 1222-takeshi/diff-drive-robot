@@ -282,6 +282,51 @@ class Decide(unittest.TestCase):
                              decision["lineage"]["root_run_id"])
 
 
+INVALID_IDS = ("../escape", "a/b", "/abs/path", "abc\n", "a..b", 7)
+
+
+def make_recorded_run(directory, run_id="i187-run-20261206", retry=None,
+                      arrival=None):
+    """A run (invalid unless `arrival` says otherwise) with a manifest."""
+    return make_run_dir(
+        directory,
+        files={"arrival_result.json": arrival_payload(
+            arrival or overall(False, invalid=1, successes=8))},
+        manifest=make_manifest(name=run_id, retry=retry))
+
+
+class RecordIdValidation(unittest.TestCase):
+    """IDs read from the run's records follow the run_id grammar."""
+
+    def assert_refused(self, **kwargs):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_recorded_run(directory, **kwargs)
+            with self.assertRaisesRegex(rp.RetryError,
+                                        "invalid run identifier"):
+                rp.decide(run_dir, 2)
+
+    def test_invalid_manifest_run_id_is_refused(self):
+        for bad in INVALID_IDS:
+            with self.subTest(run_id=bad):
+                self.assert_refused(run_id=bad)
+
+    def test_invalid_lineage_id_is_refused(self):
+        for key in ("of_run_id", "root_run_id"):
+            for bad in ("../escape", 7):
+                with self.subTest(key=key, value=bad):
+                    retry = {"of_run_id": "base", "root_run_id": "base",
+                             "reason": "invalid", "attempt": 1, key: bad}
+                    self.assert_refused(retry=retry)
+
+    def test_invalid_id_is_refused_even_when_not_eligible(self):
+        for arrival in (overall(True), overall(False, successes=5)):
+            with self.subTest(ok=arrival["ok"]):
+                self.assert_refused(run_id="../escape", arrival=arrival)
+                self.assert_refused(
+                    retry={"of_run_id": "../escape", "attempt": 1},
+                    arrival=arrival)
+
+
 class BuildRetryDirective(unittest.TestCase):
     def _decision(self, directory):
         run_dir = make_run_dir(directory, files={
@@ -307,6 +352,25 @@ class BuildRetryDirective(unittest.TestCase):
             # The original is not modified.
             self.assertEqual(1, raw["format_version"])
             self.assertNotIn("retry", raw)
+
+    def test_substituted_invalid_id_is_refused(self):
+        lineage = {"of_run_id": "base", "root_run_id": "base",
+                   "reason": "invalid", "attempt": 1}
+        substitutions = (
+            {"new_run_id": "../escape-retry1"},
+            {"new_run_id": None},
+            {"run_id": "../escape"},
+            {"lineage": dict(lineage, of_run_id="../escape")},
+            {"lineage": dict(lineage, root_run_id="../escape")},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            decision = self._decision(directory)
+            for substitution in substitutions:
+                with self.subTest(**substitution):
+                    with self.assertRaisesRegex(rp.RetryError,
+                                                "invalid run identifier"):
+                        rp.build_retry_directive(
+                            RAW_DIRECTIVE, dict(decision, **substitution))
 
     def test_scenario_mismatch_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -428,6 +492,17 @@ class ExecuteRetry(unittest.TestCase):
                 run_dir, RAW_DIRECTIVE, 3, components)
             self.assertEqual(rp.EXIT_NOT_ALLOWED, exit_code)
             self.assertEqual("not_retried", report["result"])
+            self.assertEqual([], components.calls)
+
+    def test_invalid_record_id_never_reaches_the_collision_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = make_recorded_run(directory, run_id="../escape")
+            components = FakeComponents()
+            checked = []
+            components.run_id_exists = checked.append
+            with self.assertRaises(rp.RetryError):
+                rp.execute_retry(run_dir, RAW_DIRECTIVE, 1, components)
+            self.assertEqual([], checked)
             self.assertEqual([], components.calls)
 
     def test_taken_run_id_is_refused(self):
