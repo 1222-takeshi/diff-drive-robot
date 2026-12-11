@@ -390,6 +390,31 @@ class TestLoadBaseline(LoopTestCase):
         self.assertEqual([e["attempt"] for e in entries], [0, 0])
         self.assertEqual(problems, [])
 
+    def test_non_utf8_summary_is_an_unreadable_summary(self):
+        self.write_baseline_runs([BASE_RUN])
+        bad = self.archive / "bad-1"
+        bad.mkdir()
+        # Cut in the middle of a multibyte character.
+        (bad / run_loop.SUMMARY_NAME).write_bytes(
+            '{"memo": "あ'.encode("utf-8")[:-1])
+
+        entries, problems = run_loop.load_run_entries(
+            ["bad-1", "base-1"], self.archive)
+        self.assertEqual([e["run_id"] for e in entries],
+                         ["base-1", "base-1"])
+        self.assertEqual(
+            [(p["run_id"], p["problem"]) for p in problems],
+            [("bad-1", "unreadable_summary")])
+
+    def test_non_utf8_manifest_reads_as_attempt_zero(self):
+        self.write_baseline_runs([BASE_RUN])
+        (self.archive / "base-1" / run_loop.MANIFEST_NAME).write_bytes(
+            b"\xff")
+
+        entries, problems = run_loop.load_run_entries(["base-1"], self.archive)
+        self.assertEqual([e["attempt"] for e in entries], [0, 0])
+        self.assertEqual(problems, [])
+
     def test_invalid_run_ids_are_skipped_before_loading(self):
         for run_dir in (self.archive, self.root / "outside"):
             write_summary(run_dir, *BASE_RUN)

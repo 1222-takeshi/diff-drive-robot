@@ -374,7 +374,7 @@ def _run_attempt(run_dir):
         data = json.loads(
             (run_dir / MANIFEST_NAME).read_text(
                 encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return 0
     if not isinstance(data, dict) or data.get("run_id") != run_dir.name:
         return 0
@@ -413,7 +413,7 @@ def load_run_entries(run_ids, archive_root):
             continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as e:
+        except (OSError, ValueError) as e:
             problems.append({"run_id": run_id,
                              "problem": "unreadable_summary",
                              "detail": str(e)})
