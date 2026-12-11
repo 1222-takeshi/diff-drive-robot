@@ -504,6 +504,60 @@ class TestRunLoop(LoopTestCase):
         self.assertEqual(report["current"]["runs"], ["cur-1"])
         self.assertEqual(len(runner.calls), 1)
 
+    def assert_invalid_suite_return(self, value):
+        exit_code, report = self.run_loop(lambda *args, **kwargs: value)
+        self.assertEqual(exit_code, run_loop.EXIT_INVALID)
+        self.assertEqual(report["result"], "invalid")
+        self.assertEqual(report["detail"],
+                         "the suite runner returned an invalid outcome")
+        self.assertIn("finished_at", report)
+        for field in ("current", "comparison", "findings", "notes"):
+            self.assertNotIn(field, report)
+        suite_path = self.root / "suite.yaml"
+        self.assertEqual(report["suite"], {
+            "directive": str(suite_path),
+            "sha256": {"actual": run_loop.file_sha256(suite_path)},
+        })
+        self.assertIn("- 結果: invalid", run_loop.render_summary(report))
+
+    def test_malformed_suite_return_shape_is_invalid(self):
+        self.write_baseline_runs([BASE_RUN])
+        for value in (None, 23, "ab", {"a": 1, "b": 2}, (), (0,),
+                      (0, {}, "extra"), {0, 1}):
+            with self.subTest(suite_return=value):
+                self.assert_invalid_suite_return(value)
+
+    def test_malformed_suite_exit_code_is_invalid(self):
+        class IntSubclass(int):
+            pass
+
+        self.write_baseline_runs([BASE_RUN])
+        for code in (True, False, 2.0, "0", None, 99, -1,
+                     IntSubclass(run_suite.EXIT_OK)):
+            with self.subTest(suite_exit=code):
+                self.assert_invalid_suite_return((code, {"elements": []}))
+
+    def test_list_suite_return_compares_normally(self):
+        self.write_baseline_runs([BASE_RUN])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK, [CUR_OK])
+        exit_code, report = self.run_loop(lambda *args: list(runner(*args)))
+        self.assertEqual(exit_code, run_loop.EXIT_OK)
+        self.assertEqual(report["result"], "no_regressions")
+        self.assertEqual(report["suite"]["exit_code"], run_suite.EXIT_OK)
+        self.assertEqual(report["suite"]["report"]["result"], "completed")
+        self.assertEqual(report["current"]["runs"], ["cur-1"])
+        self.assertEqual(len(report["comparison"]["cells"]), 2)
+
+    def test_suite_element_failed_still_compares(self):
+        self.write_baseline_runs([BASE_RUN])
+        runner = FakeSuiteRunner(self.archive, run_suite.EXIT_ELEMENT_FAILED,
+                                 [CUR_OK])
+        exit_code, report = self.run_loop(runner)
+        self.assertEqual(exit_code, run_loop.EXIT_OK)
+        self.assertEqual(report["result"], "no_regressions")
+        self.assertEqual(report["current"]["runs"], ["cur-1"])
+        self.assertEqual(len(report["comparison"]["cells"]), 2)
+
     def test_invalid_current_run_id_does_not_prevent_comparison(self):
         self.write_baseline_runs([BASE_RUN])
         runner = FakeSuiteRunner(self.archive, run_suite.EXIT_OK,
