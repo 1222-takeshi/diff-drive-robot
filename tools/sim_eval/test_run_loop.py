@@ -334,6 +334,41 @@ class TestLoadBaseline(LoopTestCase):
         self.assertEqual(entries[0]["status"], "pass")
         self.assertEqual(problems, [])
 
+    def test_malformed_entries_container_is_one_problem(self):
+        self.write_baseline_runs([BASE_RUN])
+        run_dir = self.archive / "bad-run"
+        run_dir.mkdir()
+        path = run_dir / run_loop.SUMMARY_NAME
+        # Falsey non-lists previously fell back to an empty list.
+        for value in (5, True, "raw-value", {"raw-key": 1}, 0, False, ""):
+            with self.subTest(value=value):
+                path.write_text(json.dumps({
+                    "format": run_loop.SUMMARY_FORMAT, "entries": value,
+                }), encoding="utf-8")
+                entries, problems = run_loop.load_run_entries(
+                    ["bad-run", "base-1"], self.archive)
+                self.assertEqual([entry["run_id"] for entry in entries],
+                                 ["base-1", "base-1"])
+                self.assertEqual(problems, [
+                    {"run_id": "bad-run", "problem": "malformed_entries"},
+                ])
+
+    def test_absent_null_and_empty_entries_have_no_canonical_entries(self):
+        run_dir = self.archive / "base-1"
+        run_dir.mkdir()
+        path = run_dir / run_loop.SUMMARY_NAME
+        for fields in ({}, {"entries": None}, {"entries": []}):
+            with self.subTest(fields=fields):
+                path.write_text(json.dumps({
+                    "format": run_loop.SUMMARY_FORMAT, **fields,
+                }), encoding="utf-8")
+                entries, problems = run_loop.load_run_entries(
+                    ["base-1"], self.archive)
+                self.assertEqual(entries, [])
+                self.assertEqual(problems, [
+                    {"run_id": "base-1", "problem": "no_canonical_entries"},
+                ])
+
     def test_run_id_mismatch_leaves_no_canonical_entries(self):
         for internal_id in ("Base-1", 7):
             with self.subTest(internal_id=internal_id):

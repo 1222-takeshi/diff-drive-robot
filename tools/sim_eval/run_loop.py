@@ -423,9 +423,17 @@ def load_run_entries(run_ids, archive_root):
             problems.append({"run_id": run_id,
                              "problem": "unexpected_format"})
             continue
+        run_entries = data.get("entries")
+        if run_entries is None:
+            run_entries = []
+        elif not isinstance(run_entries, list):
+            # As with malformed_elements, report the container error once.
+            problems.append({"run_id": run_id,
+                             "problem": "malformed_entries"})
+            continue
         attempt = _run_attempt(Path(archive_root) / run_id)
         found = 0
-        for entry in data.get("entries") or []:
+        for entry in run_entries:
             if not isinstance(entry, dict) \
                     or entry.get("canonical") is not True:
                 continue
