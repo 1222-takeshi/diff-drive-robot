@@ -674,10 +674,19 @@ def _default_suite_runner(raw_suite, components, base_dir,
 
 
 def _current_run_ids(suite_report):
-    """Final run IDs and malformed-element problems, in suite order."""
+    """Final run IDs and malformed-element problems, in suite order.
+
+    An absent or None `elements` is empty; any other non-list,
+    non-tuple value is recorded as one problem."""
     run_ids = []
     problems = []
-    for element in suite_report.get("elements") or []:
+    elements = suite_report.get("elements")
+    if elements is None:
+        elements = []
+    elif not isinstance(elements, (list, tuple)):
+        return run_ids, [{"run_id": None,
+                          "problem": "malformed_elements"}]
+    for element in elements:
         if not isinstance(element, dict):
             problems.append({"run_id": None,
                                  "problem": "malformed_element"})
