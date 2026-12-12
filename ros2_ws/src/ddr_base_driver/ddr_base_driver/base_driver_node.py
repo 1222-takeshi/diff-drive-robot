@@ -21,16 +21,22 @@ from ddr_base_driver.odometry import (
 MAX_READ_BUFFER = 4096
 
 
-def startup_parameter_errors(encoder_period_sec, encoder_timeout_sec, odom_rate_hz):
+def startup_parameter_errors(encoder_period_sec, encoder_timeout_sec, odom_rate_hz,
+                             command_rate_hz, timeout_sec):
     """Return messages for parameter values the node cannot run with (empty if all valid)."""
     errors = []
-    if not encoder_period_sec > 0:
-        errors.append(f'encoder_period_sec must be > 0, got {encoder_period_sec}')
-    elif not encoder_timeout_sec > encoder_period_sec:
+    for name, value in (
+        ('encoder_period_sec', encoder_period_sec),
+        ('encoder_timeout_sec', encoder_timeout_sec),
+        ('odom_rate_hz', odom_rate_hz),
+        ('command_rate_hz', command_rate_hz),
+        ('timeout_sec', timeout_sec),
+    ):
+        if not math.isfinite(value) or value <= 0:
+            errors.append(f'{name} must be > 0 and finite, got {value}')
+    if 0 < encoder_timeout_sec <= encoder_period_sec < math.inf:
         errors.append(f'encoder_timeout_sec must be > encoder_period_sec ({encoder_period_sec}), '
                       f'got {encoder_timeout_sec}')
-    if not odom_rate_hz > 0:
-        errors.append(f'odom_rate_hz must be > 0, got {odom_rate_hz}')
     return errors
 
 
@@ -92,7 +98,8 @@ class BaseDriverNode(Node):
         self.startup_errors = startup_parameter_errors(
             self.get_parameter('encoder_period_sec').value,
             self.get_parameter('encoder_timeout_sec').value,
-            self.get_parameter('odom_rate_hz').value)
+            self.get_parameter('odom_rate_hz').value,
+            self.command_rate, self.timeout_sec)
         if self.startup_errors:
             for error in self.startup_errors:
                 self.get_logger().fatal(f'Invalid parameter: {error}. Not starting.')
