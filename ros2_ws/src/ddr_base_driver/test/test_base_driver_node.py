@@ -16,7 +16,7 @@ sys.path.insert(0, str(PKG))
 
 from ddr_base_driver.odometry import CommandOdometry, ImuState  # noqa: E402
 
-STUBBED = ('diagnostic_msgs', 'diagnostic_msgs.msg', 'rclpy', 'rclpy.node', 'rclpy.qos', 'geometry_msgs', 'geometry_msgs.msg',
+STUBBED = ('diagnostic_msgs', 'diagnostic_msgs.msg', 'rclpy', 'rclpy.clock', 'rclpy.node', 'rclpy.qos', 'geometry_msgs', 'geometry_msgs.msg',
            'nav_msgs', 'nav_msgs.msg', 'sensor_msgs', 'sensor_msgs.msg', 'std_msgs',
            'std_msgs.msg', 'serial', 'tf2_ros')
 CLOCK_NS = [0]
@@ -110,6 +110,7 @@ class StubNode:
 
     def __init__(self, name):
         self._params, self._logger, self.pubs, self.timers = {}, Logger(), {}, []
+        self.timer_clocks = []
         self.destroyed = False
 
     def declare_parameter(self, name, value):
@@ -131,8 +132,9 @@ class StubNode:
     def create_subscription(self, *args):
         return None
 
-    def create_timer(self, period, callback):
+    def create_timer(self, period, callback, clock=None):
         self.timers.append((period, callback))
+        self.timer_clocks.append(clock)
         return None
 
     def destroy_node(self):
@@ -160,8 +162,11 @@ def stub_modules():
     qos = types.ModuleType('rclpy.qos')
     qos.qos_profile_sensor_data = None
     qos.QoSProfile = lambda depth: None
-    rclpy.node, rclpy.qos = node, qos
-    mods = {'rclpy': rclpy, 'rclpy.node': node, 'rclpy.qos': qos}
+    clock = types.ModuleType('rclpy.clock')
+    clock.ClockType = types.SimpleNamespace(STEADY_TIME='STEADY_TIME')
+    clock.Clock = lambda clock_type=None: types.SimpleNamespace(clock_type=clock_type)
+    rclpy.node, rclpy.qos, rclpy.clock = node, qos, clock
+    mods = {'rclpy': rclpy, 'rclpy.clock': clock, 'rclpy.node': node, 'rclpy.qos': qos}
     for pkg, cls in (('geometry_msgs', 'Twist'), ('nav_msgs', 'Odometry'), ('sensor_msgs', 'Imu'),
                      ('std_msgs', 'Header')):
         msg = types.ModuleType(pkg + '.msg')
@@ -551,6 +556,22 @@ class StartupParameterCheck(unittest.TestCase):
             (0.05, node.odom_timer_callback),
             (1.0, node.diagnostics_callback),
         ])
+
+    def test_only_the_read_timer_uses_the_steady_clock(self):
+        node = make_node()
+        by_callback = {cb: clk for (_, cb), clk in zip(node.timers, node.timer_clocks)}
+        self.assertEqual(by_callback[node.read_callback].clock_type, 'STEADY_TIME')
+        for cb in (node.timer_callback, node.odom_timer_callback, node.diagnostics_callback):
+            self.assertIsNone(by_callback[cb])
+
+    def test_read_callback_reads_lines_while_the_node_clock_is_stopped(self):
+        node = make_node(odom_source='encoder')
+        node._raw_recv = lambda: b'ENC 10 10\n'
+        CLOCK_NS[0] = 0  # use_sim_time with no /clock: the node clock does not advance
+        node.read_callback()
+        self.assertEqual(node.read_buffer, b'')
+        self.assertIsNotNone(node.last_enc_time)  # the line was parsed (stamped with the node clock)
+        self.assertEqual(node.last_enc_time.nanoseconds, 0)
 
 
 class ConnectionDiagnostics(unittest.TestCase):

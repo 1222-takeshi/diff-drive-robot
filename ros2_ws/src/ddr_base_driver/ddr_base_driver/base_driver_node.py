@@ -1,4 +1,5 @@
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
@@ -138,7 +139,10 @@ class BaseDriverNode(Node):
         self.diagnostics_pub = self.create_publisher(DiagnosticArray, '/diagnostics', 10)
         self.cmd_sub = self.create_subscription(Twist, 'cmd_vel', self.cmd_vel_callback, 10)
         self.timer = self.create_timer(1.0 / self.command_rate, self.timer_callback)
-        self.read_timer = self.create_timer(0.02, self.read_callback)
+        # Serial/TCP reads must not stop when use_sim_time is true and /clock is late (#85):
+        # only this timer uses the steady clock; the others and all stamps stay on the node clock.
+        self.read_timer = self.create_timer(
+            0.02, self.read_callback, clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.odom_timer = self.create_timer(1.0 / self.odom_rate_hz, self.odom_timer_callback)
         self.diagnostics_timer = self.create_timer(1.0, self.diagnostics_callback)
         self.last_time = self.get_clock().now()
