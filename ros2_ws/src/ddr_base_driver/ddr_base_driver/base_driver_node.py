@@ -1,6 +1,7 @@
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import Twist, TransformStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
@@ -134,10 +135,12 @@ class BaseDriverNode(Node):
         odom_qos = QoSProfile(depth=10)
         self.odom_pub = self.create_publisher(Odometry, 'odom', odom_qos)
         self.imu_pub = self.create_publisher(Imu, 'imu', qos_profile_sensor_data)
+        self.diagnostics_pub = self.create_publisher(DiagnosticArray, '/diagnostics', 10)
         self.cmd_sub = self.create_subscription(Twist, 'cmd_vel', self.cmd_vel_callback, 10)
         self.timer = self.create_timer(1.0 / self.command_rate, self.timer_callback)
         self.read_timer = self.create_timer(0.02, self.read_callback)
         self.odom_timer = self.create_timer(1.0 / self.odom_rate_hz, self.odom_timer_callback)
+        self.diagnostics_timer = self.create_timer(1.0, self.diagnostics_callback)
         self.last_time = self.get_clock().now()
         self.odom_stamp = self.last_time
         self.last_enc_time = None  # node-clock time of the last ENC line
@@ -424,6 +427,23 @@ class BaseDriverNode(Node):
         odom.twist.covariance = self.twist_covariance
         self.odom_pub.publish(odom)
         self.send_tf(stamp, odom)
+
+    def diagnostics_callback(self):
+        """Publish the connection state (transport object exists) on /diagnostics."""
+        connected = (self.conn if self.use_tcp else self.ser) is not None
+        status = DiagnosticStatus()
+        status.level = DiagnosticStatus.OK if connected else DiagnosticStatus.ERROR
+        status.name = 'base_driver_node: connection'
+        status.hardware_id = 'pico'
+        status.message = 'connected' if connected else 'disconnected'
+        status.values = [
+            KeyValue(key='transport', value='tcp' if self.use_tcp else 'serial'),
+            KeyValue(key='connected', value='true' if connected else 'false'),
+        ]
+        msg = DiagnosticArray()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.status = [status]
+        self.diagnostics_pub.publish(msg)
 
     def send_tf(self, stamp, odom):
         # AC-B-13: one TF per stamp (a repeated stamp would raise TF_REPEATED_DATA)
