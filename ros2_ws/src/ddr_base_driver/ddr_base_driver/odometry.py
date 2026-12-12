@@ -23,7 +23,7 @@ class EncoderParams:
     encoder_pulses_per_rev: float = 0.0  # > 0 overrides the product above
     encoder_signed: bool = False
     encoder_timeout_sec: float = 0.3
-    encoder_period_sec: float = 0.1  # firmware control period (config.h CONTROL_PERIOD_MS)
+    encoder_period_sec: float = 0.1  # config.h PID_CONTROL_INTERVAL_US (100000 us)
 
     def pulses_per_rev(self):
         if self.encoder_pulses_per_rev > 0:
@@ -103,6 +103,12 @@ class ImuState:
         self.gz = 0.0
         self.last_time = None
         self.first_yaw = None
+        # gz * dt summed over consecutive fresh IMU lines (any yaw_source).
+        # Cleared by take_gyro(), which update_enc and CommandOdometry.update
+        # (once dt > 0) call every time. Applied to theta only in gyro mode
+        # with a fresh IMU there, or by flush_pending_gyro() (gyro mode, a
+        # previous ENC line and a fresh IMU). Not integrated across a stale
+        # gap or the first line; reset() clears it.
         self.pending_gyro = 0.0
 
     def update(self, yaw_deg, gz_deg, now):
