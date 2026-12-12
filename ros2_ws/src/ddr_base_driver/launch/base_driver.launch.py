@@ -8,7 +8,6 @@ from ddr_base_driver.config import driver_parameter_overrides
 
 
 def launch_driver(context):
-    # PICO_TCP is split here; an empty value keeps the serial port (no tcp_* passed).
     overrides = driver_parameter_overrides(
         LaunchConfiguration('use_sim_time').perform(context),
         LaunchConfiguration('pico_tcp').perform(context),
@@ -19,6 +18,8 @@ def launch_driver(context):
             executable='base_driver_node',
             name='base_driver',
             parameters=[LaunchConfiguration('params_file'), overrides],
+            # The resolved launch argument controls TCP for this process.
+            additional_env={'PICO_TCP': ''},
             output='screen',
         ),
     ]
