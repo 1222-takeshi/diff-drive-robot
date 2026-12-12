@@ -30,6 +30,43 @@ class RampAndSteadyState(unittest.TestCase):
         self.assertAlmostEqual(m.omega[1], -w, places=12)
         self.assertIn('F/P_true=1.2000', m.describe())
 
+    def test_enc_rows_are_invariant_to_true_encoder_slits(self):
+        for quantize in (False, True):
+            with self.subTest(quantize=quantize):
+                m20 = WheelModel(true_encoder_slits=20, firmware_encoder_slits=24,
+                                 quantize=quantize)
+                m24 = WheelModel(true_encoder_slits=24, firmware_encoder_slits=24,
+                                 quantize=quantize)
+                for model in (m20, m24):
+                    model.set_target(255, -128, now=0.0)
+
+                rows20 = [m20.step() for _ in range(16)]
+                rows24 = [m24.step() for _ in range(16)]
+                self.assertEqual(rows20, rows24)
+                self.assertEqual(enc_values(rows24[0]), (0.0, 0.0))
+                steady_right = 25.0 if quantize else 25.10
+                self.assertEqual(enc_values(rows24[-1]), (50.0, steady_right))
+                for omega20, omega24 in zip(m20.omega, m24.omega):
+                    self.assertAlmostEqual(omega20 / omega24, 24 / 20, places=12)
+
+    def test_nonzero_target_reversal_preserves_ramp(self):
+        m = WheelModel()
+        m.set_target(255, -255, now=0.0)
+        for _ in range(4):
+            m.step()
+        self.assertEqual(m.ramp, [20.0, 20.0])
+        self.assertGreater(m.omega[0], 0.0)
+        self.assertLess(m.omega[1], 0.0)
+
+        m.set_target(-51, 153, now=0.4)  # New ramp goals are 10 and 30 rpm.
+        self.assertEqual(enc_values(m.step()), (20.0, 20.0))
+        self.assertEqual(m.ramp, [15.0, 25.0])
+        rpm_to_omega = 24 / 20 * 2 * math.pi / 60
+        self.assertAlmostEqual(m.omega[0], -15 * rpm_to_omega, places=12)
+        self.assertAlmostEqual(m.omega[1], 25 * rpm_to_omega, places=12)
+        self.assertEqual(enc_values(m.step()), (15.0, 25.0))
+        self.assertEqual(m.ramp, [10.0, 30.0])
+
 
 class StopAndRampDown(unittest.TestCase):
     """AC-M-3: ENC rows after the stop = ceil(R_ss/5) - 1, then silence."""
@@ -98,6 +135,29 @@ class Watchdog(unittest.TestCase):
         self.assertFalse(m.check_watchdog(1.300))
         self.assertTrue(m.check_watchdog(1.301))
         self.assertEqual((m.omega, m.ramp), ([0.0, 0.0], [0.0, 0.0]))
+        self.assertIsNone(m.step())
+
+    def test_new_vel_recovers_after_watchdog_stop(self):
+        m = WheelModel()
+        m.set_target(100, -100, now=1.0)
+        for _ in range(5):
+            m.step()
+        self.assertTrue(m.check_watchdog(1.301))
+        self.assertEqual((m.ramp, m.omega), ([0.0, 0.0], [0.0, 0.0]))
+        self.assertIsNone(m.step())
+
+        m.set_target(-100, 100, now=1.4)
+        self.assertFalse(m.check_watchdog(1.4))
+        rpm_to_omega = 24 / 20 * 2 * math.pi / 60
+        for measured, ramp in ((0.0, 5.0), (5.0, 10.0)):
+            self.assertEqual(enc_values(m.step()), (measured, measured))
+            self.assertEqual(m.ramp, [ramp, ramp])
+            self.assertAlmostEqual(m.omega[0], -ramp * rpm_to_omega, places=12)
+            self.assertAlmostEqual(m.omega[1], ramp * rpm_to_omega, places=12)
+
+        self.assertFalse(m.check_watchdog(1.7))
+        self.assertTrue(m.check_watchdog(1.701))
+        self.assertEqual((m.ramp, m.omega), ([0.0, 0.0], [0.0, 0.0]))
         self.assertIsNone(m.step())
 
 
