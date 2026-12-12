@@ -171,6 +171,7 @@ class BaseDriverNode(Node):
                 sock.settimeout(0.1)
                 sock.connect((self.tcp_host, self.tcp_port))
                 self.conn = sock
+                self.read_buffer = b''
                 self.get_logger().info(f'TCP connected: {self.tcp_host}:{self.tcp_port}')
             except OSError as e:
                 self.get_logger().error(f'TCP connect failed: {e}')
@@ -180,6 +181,7 @@ class BaseDriverNode(Node):
         else:
             try:
                 self.ser = serial.Serial(self.serial_port, self.baud_rate, timeout=0.1)
+                self.read_buffer = b''
                 self.get_logger().info(f'Serial connected: {self.serial_port}')
             except serial.SerialException as e:
                 self.get_logger().error(f'Serial open failed: {e}')
@@ -263,11 +265,11 @@ class BaseDriverNode(Node):
         if not data:
             return
         self.read_buffer += data
-        if len(self.read_buffer) > MAX_READ_BUFFER:
-            self.read_buffer = self.read_buffer[-MAX_READ_BUFFER:]
         while b'\n' in self.read_buffer:
             line, self.read_buffer = self.read_buffer.split(b'\n', 1)
             self.parse_line(line.decode(errors='ignore').strip())
+        if len(self.read_buffer) > MAX_READ_BUFFER:
+            self.read_buffer = self.read_buffer[-MAX_READ_BUFFER:]
 
     def parse_line(self, line: str):
         if line.startswith('ENC '):
