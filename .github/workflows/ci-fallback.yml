@@ -88,7 +88,7 @@ jobs:
 
   fallback:
     needs: inspect
-    if: needs.inspect.outputs.decision == 'billing_fallback'
+    if: github.event.workflow_run.head_repository.full_name == github.repository && needs.inspect.outputs.decision == 'billing_fallback'
     runs-on: [self-hosted, macOS, ARM64, diff-drive-robot-fallback]
     timeout-minutes: 30
     permissions:
@@ -110,7 +110,7 @@ jobs:
 
   finalize:
     needs: [inspect, fallback]
-    if: always() && needs.inspect.outputs.decision == 'billing_fallback'
+    if: always() && github.event.workflow_run.head_repository.full_name == github.repository && needs.inspect.outputs.decision == 'billing_fallback'
     runs-on: [self-hosted, macOS, ARM64, diff-drive-robot-gate]
     timeout-minutes: 10
     permissions:
