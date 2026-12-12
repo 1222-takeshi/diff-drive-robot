@@ -532,6 +532,14 @@ class StartupParameterCheck(unittest.TestCase):
         self.assertEqual(len(node.timers), 3)
         self.assertFalse([m for level, m in node.get_logger().records if level == 'FATAL'])
 
+    def test_timer_periods_follow_their_own_rate_parameters(self):
+        node = make_node(command_rate_hz=4.0, odom_rate_hz=20.0)
+        self.assertEqual(node.timers, [
+            (0.25, node.timer_callback),
+            (0.02, node.read_callback),
+            (0.05, node.odom_timer_callback),
+        ])
+
 
 class MainShutdown(unittest.TestCase):
     """main() must not call rclpy.shutdown() on an already-shut-down context.
