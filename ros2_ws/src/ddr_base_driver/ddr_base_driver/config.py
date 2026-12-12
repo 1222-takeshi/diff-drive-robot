@@ -6,10 +6,7 @@ def tcp_parameters_from_environment(
     environment: Mapping[str, str] | None = None,
 ) -> tuple[str, int]:
     values = os.environ if environment is None else environment
-    return (
-        values.get('PICO_TCP_HOST', ''),
-        int(values.get('PICO_TCP_PORT', '0')),
-    )
+    return split_pico_tcp(values.get('PICO_TCP')) or ('', 0)
 
 
 def split_pico_tcp(value: str | None) -> tuple[str, int] | None:

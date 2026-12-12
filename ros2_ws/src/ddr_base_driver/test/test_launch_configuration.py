@@ -1,6 +1,9 @@
 import unittest
 from pathlib import Path
+import runpy
 import sys
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -46,11 +49,42 @@ class TestLaunchConfiguration(unittest.TestCase):
         self.assertEqual(tcp_parameters_from_environment({}), ("", 0))
         self.assertEqual(
             tcp_parameters_from_environment({
-                "PICO_TCP_HOST": "pico.example",
-                "PICO_TCP_PORT": "9000",
+                "PICO_TCP": "pico.example:9000",
             }),
             ("pico.example", 9000),
         )
+        self.assertEqual(
+            tcp_parameters_from_environment({"PICO_TCP_HOST": "pico", "PICO_TCP_PORT": "bad"}),
+            ("", 0),
+        )
+        with self.assertRaises(ValueError):
+            tcp_parameters_from_environment({"PICO_TCP": "invalid"})
+
+    def test_explicit_launch_arg_masks_inherited_tcp_environment(self):
+        modules = {
+            "launch": SimpleNamespace(LaunchDescription=None),
+            "launch.actions": SimpleNamespace(DeclareLaunchArgument=None, OpaqueFunction=None),
+            "launch.substitutions": SimpleNamespace(
+                EnvironmentVariable=None,
+                LaunchConfiguration=lambda name: SimpleNamespace(perform=lambda context: context[name]),
+                PathJoinSubstitution=None,
+            ),
+            "launch_ros.actions": SimpleNamespace(Node=dict),
+            "launch_ros.substitutions": SimpleNamespace(FindPackageShare=None),
+        }
+        with patch.dict(sys.modules, modules):
+            launch_driver = runpy.run_path(str(LAUNCH_FILE))["launch_driver"]
+
+        for explicit, inherited, expected in (
+            ("", "inherited:9000", {}),
+            ("explicit:9001", "invalid", {"tcp_host": "explicit", "tcp_port": 9001}),
+        ):
+            with self.subTest(explicit=explicit, inherited=inherited):
+                with patch.dict("os.environ", {"PICO_TCP": inherited}):
+                    node, = launch_driver({"use_sim_time": "false", "pico_tcp": explicit})
+                self.assertEqual(node["parameters"][1], {"use_sim_time": False, **expected})
+                child_env = {"PICO_TCP": inherited, **node.get("additional_env", {})}
+                self.assertEqual(tcp_parameters_from_environment(child_env), ("", 0))
 
     def test_split_pico_tcp(self):
         self.assertEqual(split_pico_tcp("host.docker.internal:9000"), ("host.docker.internal", 9000))
@@ -101,11 +135,10 @@ class TestLaunchConfiguration(unittest.TestCase):
         self.assertIn("from launch_ros.parameter_descriptions import ParameterValue", display)
         self.assertRegex(display, r"'robot_description': ParameterValue\(\s*Command\(\['xacro ', urdf_path\]\), value_type=str\)")
 
-    def test_compose_keeps_legacy_tcp_variables_during_transition(self):
+    def test_compose_uses_only_pico_tcp(self):
         compose = (REPO_ROOT / "docker" / "docker-compose.yml").read_text()
-        for line in ("PICO_TCP=host.docker.internal:9000", "PICO_TCP_HOST=host.docker.internal",
-                     "PICO_TCP_PORT=9000"):
-            self.assertIn(line, compose)
+        self.assertIn("PICO_TCP=host.docker.internal:9000", compose)
+        self.assertNotRegex(compose, r"PICO_TCP_(HOST|PORT)")
 
     def test_dockerfile_installs_xacro(self):
         self.assertIn("ros-jazzy-xacro", (REPO_ROOT / "docker" / "Dockerfile").read_text())
