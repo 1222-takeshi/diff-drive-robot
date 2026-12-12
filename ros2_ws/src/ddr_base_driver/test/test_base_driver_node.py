@@ -471,6 +471,18 @@ class StartupParameterCheck(unittest.TestCase):
                 self.assertEqual(node.timers, [])
                 self.assertEqual(node.pubs, {})
 
+    def test_invalid_timing_parameters(self):
+        for name in ('command_rate_hz', 'odom_rate_hz', 'encoder_timeout_sec',
+                     'timeout_sec', 'encoder_period_sec'):
+            for value in (0.0, -1.0, math.nan, math.inf, -math.inf):
+                with self.subTest(parameter=name, value=value):
+                    node = make_node(**{name: value})
+                    fatal = [m for level, m in node.get_logger().records if level == 'FATAL']
+                    self.assertEqual(len(fatal), 1)
+                    self.assertTrue(fatal[0].startswith(f'Invalid parameter: {name} '), fatal)
+                    self.assertEqual(node.timers, [])
+                    self.assertEqual(node.pubs, {})
+
     def test_main_returns_nonzero_without_spinning(self):
         for overrides, _ in self.cases:
             with self.subTest(**overrides):
