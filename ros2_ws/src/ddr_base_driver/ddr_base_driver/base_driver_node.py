@@ -15,14 +15,15 @@ import os
 
 from ddr_base_driver.config import tcp_parameters_from_environment
 from ddr_base_driver.odometry import (
-    IMU_YAW_EXTRAPOLATE_SEC, CommandOdometry, EncoderOdometry, EncoderParams, ImuState,
+    IMU_YAW_EXTRAPOLATE_SEC, YAW_SOURCES, CommandOdometry, EncoderOdometry, EncoderParams, ImuState,
     covariance, parse_enc, resolve_yaw_source)
 
 MAX_READ_BUFFER = 4096
 
 
 def startup_parameter_errors(encoder_period_sec, encoder_timeout_sec, odom_rate_hz,
-                             command_rate_hz, timeout_sec):
+                             command_rate_hz, timeout_sec, odom_source, yaw_source,
+                             pose_covariance_diagonal, twist_covariance_diagonal):
     """Return messages for parameter values the node cannot run with (empty if all valid)."""
     errors = []
     for name, value in (
@@ -37,6 +38,16 @@ def startup_parameter_errors(encoder_period_sec, encoder_timeout_sec, odom_rate_
     if 0 < encoder_timeout_sec <= encoder_period_sec < math.inf:
         errors.append(f'encoder_timeout_sec must be > encoder_period_sec ({encoder_period_sec}), '
                       f'got {encoder_timeout_sec}')
+    if odom_source not in ('command', 'encoder'):
+        errors.append(f"odom_source must be 'command' or 'encoder', got {odom_source!r}")
+    if yaw_source and yaw_source not in YAW_SOURCES:
+        errors.append(f'yaw_source must be one of {YAW_SOURCES} or empty, got {yaw_source!r}')
+    for name, diagonal in (
+        ('pose_covariance_diagonal', pose_covariance_diagonal),
+        ('twist_covariance_diagonal', twist_covariance_diagonal),
+    ):
+        if len(diagonal) != 6:
+            errors.append(f'{name} needs 6 values, got {len(diagonal)}')
     return errors
 
 
@@ -99,7 +110,11 @@ class BaseDriverNode(Node):
             self.get_parameter('encoder_period_sec').value,
             self.get_parameter('encoder_timeout_sec').value,
             self.get_parameter('odom_rate_hz').value,
-            self.command_rate, self.timeout_sec)
+            self.command_rate, self.timeout_sec,
+            self.get_parameter('odom_source').value,
+            self.get_parameter('yaw_source').value,
+            self.get_parameter('pose_covariance_diagonal').value,
+            self.get_parameter('twist_covariance_diagonal').value)
         if self.startup_errors:
             for error in self.startup_errors:
                 self.get_logger().fatal(f'Invalid parameter: {error}. Not starting.')
@@ -140,8 +155,6 @@ class BaseDriverNode(Node):
     def setup_odometry(self):
         param = lambda name: self.get_parameter(name).value  # noqa: E731
         self.odom_source = param('odom_source')
-        if self.odom_source not in ('command', 'encoder'):
-            raise ValueError(f"odom_source must be 'command' or 'encoder', got {self.odom_source!r}")
         yaw_source, warning = resolve_yaw_source(param('yaw_source'), self.use_imu_yaw)
         if warning:
             self.get_logger().warn(warning)

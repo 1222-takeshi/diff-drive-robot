@@ -459,6 +459,12 @@ class StartupParameterCheck(unittest.TestCase):
         ({'encoder_timeout_sec': 0.05}, 'encoder_timeout_sec must be > encoder_period_sec'),
         ({'odom_rate_hz': 0.0}, 'odom_rate_hz must be > 0'),
         ({'odom_rate_hz': -5.0}, 'odom_rate_hz must be > 0'),
+        ({'odom_source': 'unknown'}, 'Invalid parameter: odom_source '),
+        ({'yaw_source': 'unknown'}, 'Invalid parameter: yaw_source '),
+        ({'pose_covariance_diagonal': [0.0] * 5}, 'Invalid parameter: pose_covariance_diagonal '),
+        ({'pose_covariance_diagonal': [0.0] * 7}, 'Invalid parameter: pose_covariance_diagonal '),
+        ({'twist_covariance_diagonal': [0.0] * 5}, 'Invalid parameter: twist_covariance_diagonal '),
+        ({'twist_covariance_diagonal': [0.0] * 7}, 'Invalid parameter: twist_covariance_diagonal '),
     ]
 
     def test_invalid_values_log_fatal_and_create_nothing(self):
