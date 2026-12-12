@@ -13,7 +13,7 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG))
 
-STUBBED = ('diagnostic_msgs', 'diagnostic_msgs.msg', 'rclpy', 'rclpy.node', 'rclpy.qos', 'geometry_msgs', 'geometry_msgs.msg',
+STUBBED = ('diagnostic_msgs', 'diagnostic_msgs.msg', 'rclpy', 'rclpy.clock', 'rclpy.node', 'rclpy.qos', 'geometry_msgs', 'geometry_msgs.msg',
            'nav_msgs', 'nav_msgs.msg', 'sensor_msgs', 'sensor_msgs.msg', 'std_msgs',
            'std_msgs.msg', 'serial', 'tf2_ros')
 CLOCK_NS = [0]
@@ -98,6 +98,7 @@ class StubNode:
 
     def __init__(self, name):
         self._params, self._logger, self.pubs, self.timers = {}, Logger(), {}, []
+        self.timer_clocks = []
         self.subs = {}
         self.destroyed = False
 
@@ -121,8 +122,9 @@ class StubNode:
         self.subs[topic] = callback
         return None
 
-    def create_timer(self, period, callback):
+    def create_timer(self, period, callback, clock=None):
         self.timers.append((period, callback))
+        self.timer_clocks.append(clock)
         return None
 
     def destroy_node(self):
@@ -150,8 +152,11 @@ def stub_modules():
     qos = types.ModuleType('rclpy.qos')
     qos.qos_profile_sensor_data = None
     qos.QoSProfile = lambda depth: None
-    rclpy.node, rclpy.qos = node, qos
-    mods = {'rclpy': rclpy, 'rclpy.node': node, 'rclpy.qos': qos}
+    clock = types.ModuleType('rclpy.clock')
+    clock.ClockType = types.SimpleNamespace(STEADY_TIME='STEADY_TIME')
+    clock.Clock = lambda clock_type=None: types.SimpleNamespace(clock_type=clock_type)
+    rclpy.node, rclpy.qos, rclpy.clock = node, qos, clock
+    mods = {'rclpy': rclpy, 'rclpy.clock': clock, 'rclpy.node': node, 'rclpy.qos': qos}
     for pkg, cls in (('geometry_msgs', 'Twist'), ('nav_msgs', 'Odometry'), ('sensor_msgs', 'Imu'),
                      ('std_msgs', 'Header')):
         msg = types.ModuleType(pkg + '.msg')
