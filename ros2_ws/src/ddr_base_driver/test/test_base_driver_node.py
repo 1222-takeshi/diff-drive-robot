@@ -7,6 +7,7 @@ import sys
 import time
 import types
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -647,6 +648,72 @@ class NonBlockingRead(unittest.TestCase):
             self.assertEqual(len(self.lines), data[:k + 1].count(b'\n'))
         self.assertEqual(self.lines, ['ENC 1.00 2.00', 'IMU 1.00 0.00 0.00 0.00 0.00 2.00'])
         self.assertEqual(ser.reads, [1] * len(data))
+
+
+class ReadBufferBacklog(unittest.TestCase):
+    """A backlog larger than MAX_READ_BUFFER loses no complete line; only the partial tail is capped."""
+
+    def setUp(self):
+        self.node = make_node()
+        self.lines = []
+        self.node.parse_line = self.lines.append
+
+    def feed(self, data):
+        self.node._raw_recv = lambda: data
+        self.node.read_callback()
+
+    def test_backlog_over_cap_processes_every_line_in_order(self):
+        expected = ['ENC %d %d' % (k, k) for k in range(600)]
+        data = b''.join(l.encode() + b'\n' for l in expected)
+        self.assertGreater(len(data), bdn.MAX_READ_BUFFER)
+        self.feed(data + b'ENC 9')
+        self.assertEqual(self.lines, expected)
+        self.assertEqual(self.node.read_buffer, b'ENC 9')
+
+    def test_partial_tail_is_capped_to_most_recent_bytes(self):
+        n = bdn.MAX_READ_BUFFER
+        self.feed(b'ENC 1 1\n' + b'x' * (n + 100) + b'y' * 10)
+        self.assertEqual(self.lines, ['ENC 1 1'])
+        self.assertEqual(len(self.node.read_buffer), n)
+        self.assertTrue(self.node.read_buffer.endswith(b'x' * (n - 10) + b'y' * 10))
+
+    def test_line_longer_than_cap_without_newline_is_bounded(self):
+        self.feed(b'z' * (3 * bdn.MAX_READ_BUFFER))
+        self.assertEqual(self.lines, [])
+        self.assertEqual(len(self.node.read_buffer), bdn.MAX_READ_BUFFER)
+
+    def test_serial_reconnect_clears_stale_partial(self):
+        self.node.use_tcp = False
+        self.node.read_buffer = b'ENC 12'
+        old, bdn.serial.Serial = bdn.serial.Serial, lambda *a, **k: FakeSerial()
+        self.addCleanup(setattr, bdn.serial, 'Serial', old)
+        self.node.connect()
+        self.assertEqual(self.node.read_buffer, b'')
+        self.feed(b'ENC 3 4\n')
+        self.assertEqual(self.lines, ['ENC 3 4'])
+
+    def test_tcp_reconnect_clears_stale_partial(self):
+        class FakeSock:
+            def __init__(self, *a):
+                pass
+
+            def settimeout(self, t):
+                pass
+
+            def connect(self, addr):
+                pass
+
+        self.node.use_tcp = True
+        self.node.read_buffer = b'ENC 12'
+        with mock.patch.object(bdn.socket, 'socket', FakeSock):
+            self.node.connect()
+        self.assertEqual(self.node.read_buffer, b'')
+
+    def test_failed_connect_keeps_buffer_untouched(self):
+        self.node.use_tcp = False
+        self.node.read_buffer = b'ENC 12'
+        self.node.connect()  # stub serial raises SerialException
+        self.assertEqual(self.node.read_buffer, b'ENC 12')
 
 
 class ClockRestartStamp(unittest.TestCase):
