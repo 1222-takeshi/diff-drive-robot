@@ -24,9 +24,11 @@ class ParseEncTests(unittest.TestCase):
     def test_valid(self):
         self.assertEqual(parse_enc('ENC 12.50 0.00'), (12.5, 0.0))
         self.assertEqual(parse_enc('ENC -1.00 2.00', signed=True), (-1.0, 2.0))
+        self.assertEqual(parse_enc('ENC 1e+2 2E-1'), (100.0, 0.2))
 
     def test_invalid(self):
         for line in ('ENC 1.0', 'ENC 1 2 3', 'IMU 1 2', 'ENC a 1', 'ENC nan 1',
+                     'ENC 1_0 2', 'ENC 1 2_0', 'ENC +1 2', 'ENC 1 +2',
                      'ENC inf 1', 'ENC -1.00 2.00', 'ENC1 2 3', ''):
             with self.subTest(line=line):
                 self.assertIsNone(parse_enc(line))

@@ -40,6 +40,8 @@ def parse_enc(line, signed=False):
     parts = line.split()
     if not line.startswith('ENC ') or len(parts) != 3:
         return None
+    if any('_' in field or field.startswith('+') for field in parts[1:]):
+        return None
     try:
         values = (float(parts[1]), float(parts[2]))
     except ValueError:
