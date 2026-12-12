@@ -369,6 +369,49 @@ class Params(unittest.TestCase):
                         mock_pico.main([flag, text, '--port', '0', '--host', '127.0.0.1'])
                     self.assertEqual(cm.exception.code, 2)
 
+    def test_numeric_ranges_from_yaml(self):
+        for key, value in (('port', 70000), ('port', 10 ** 400),
+                           ('true_encoder_slits', 0), ('wheel_separation', 0),
+                           ('ramp_rpm_per_step', -1)):
+            with self.subTest(key=key, value=value):
+                args, _, err = self.resolve([], {key: value})
+                self.assertIsNone(args)
+                self.assertEqual(self.exit_code, 2)
+                self.assertEqual(len(err.splitlines()), 1)
+                self.assertIn(key, err)
+                self.assertNotIn('Traceback', err)
+
+    def test_numeric_ranges_from_cli(self):
+        for key, value in (('port', '70000'), ('wheel-separation', '0'),
+                           ('true-encoder-slits', '0'), ('imu-yaw-offset', '1e400')):
+            with self.subTest(key=key, value=value):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                    mock_pico.resolve_args(build_parser(), [f'--{key}', value])
+                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(len(err.getvalue().splitlines()), 1)
+                self.assertIn(key, err.getvalue())
+                self.assertNotIn('Traceback', err.getvalue())
+
+    def test_numeric_ranges_keep_ephemeral_port_and_signed_yaw(self):
+        args, _, err = self.resolve([], {'port': 0, 'imu_yaw_offset': -90})
+        self.assertEqual((args.port, args.imu_yaw_offset), (0, -90))
+        self.assertEqual(err, '')
+
+    def test_encoder_calculations_must_be_representable(self):
+        for loaded, key in (
+            ({'true_encoder_slits': 1e308, 'true_encoder_gear_ratio': 10}, 'true_encoder_slits'),
+            ({'true_encoder_slits': 1e-300, 'true_encoder_gear_ratio': 1e-300}, 'true_encoder_gear_ratio'),
+            ({'firmware_encoder_slits': 1e308, 'true_encoder_slits': 0.1}, 'firmware_encoder_slits'),
+            ({'quantize': True, 'firmware_encoder_slits': 1e-300, 'ctrl_period': 1e-300}, 'ctrl_period'),
+        ):
+            with self.subTest(loaded=loaded):
+                args, _, err = self.resolve([], loaded)
+                self.assertIsNone(args)
+                self.assertEqual(self.exit_code, 2)
+                self.assertEqual(len(err.splitlines()), 1)
+                self.assertIn(key, err)
+
     def test_wrong_type_exits_with_2_and_no_traceback(self):
         for loaded in ({'port': 'abc'}, {'wheel_radius': 'x'}, {'quantize': 1}, {'port': True}, [1, 2]):
             with self.subTest(loaded=loaded):
