@@ -376,6 +376,31 @@ class EncoderModeStamp(unittest.TestCase):
         self.assertEqual((stopped.header.stamp, resumed.header.stamp), (1_600_000_000, 1_650_000_000))
         self.assertGreater(resumed.twist.twist.linear.x, 0.0)
 
+    def test_stamp_follows_the_latest_enc_over_varied_intervals(self):
+        # ENC lines 20 ms, 90 ms and 40 ms apart: each publish carries the latest ENC time
+        times = (1_000_000_000, 1_020_000_000, 1_110_000_000, 1_150_000_000)
+        for ns in times:
+            self.enc(ns)
+            self.assertEqual(self.publish(ns + 10_000_000).header.stamp, ns)
+        self.enc(1_200_000_000)
+        self.enc(1_250_000_000)  # two ENC lines between publishes: the later one counts
+        self.assertEqual(self.publish(1_300_000_000).header.stamp, 1_250_000_000)
+        self.assertEqual(self.publish(1_320_000_000).header.stamp, 1_250_000_000)  # no new ENC
+
+    def test_imu_lines_do_not_move_the_stamp_including_the_first_one_that_sets_theta(self):
+        node = make_node(yaw_source='imu', **ENCODER)
+        CLOCK_NS[0] = 1_000_000_000
+        node.parse_line('ENC 20.00 20.00')
+        self.assertEqual(node.odom.theta, 0.0)
+        for ns, line in ((1_040_000_000, 'IMU 30.00 0.00 0.00 0.00 0.00 3.00'),  # first IMU
+                         (1_080_000_000, 'IMU 35.00 0.00 0.00 0.00 0.00 3.00')):
+            CLOCK_NS[0] = ns
+            node.parse_line(line)
+            CLOCK_NS[0] = ns + 10_000_000
+            node.odom_timer_callback()
+            self.assertEqual(node.pubs['odom'].msgs[-1].header.stamp, 1_000_000_000)
+        self.assertNotEqual(node.odom.theta, 0.0)  # the IMU did overwrite theta
+
 
 class CommandModeStamp(unittest.TestCase):
     def test_stamp_stays_the_integration_time(self):
