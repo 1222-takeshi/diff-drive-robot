@@ -211,8 +211,8 @@ def import_yaml():
     return yaml
 
 
-def _check_type(key, value, default):
-    """Return the value as the option type, or None when it does not fit."""
+def _check_type(parser, key, value, default):
+    """Return the value as the option type, or None for a type mismatch."""
     if isinstance(default, bool):
         return value if isinstance(value, bool) else None
     if isinstance(default, str):
@@ -223,9 +223,49 @@ def _check_type(key, value, default):
         try:
             number = float(value)
         except (OverflowError, ValueError):
-            return None
-        return number if math.isfinite(number) else None
+            _numeric_error(parser, f'params file: {key} must be representable as a float')
+        if not math.isfinite(number):
+            _numeric_error(parser, f'params file: {key} must be finite')
+        return number
     return None
+
+
+def _numeric_error(parser, message):
+    # Range errors need only a diagnostic, without argparse's usage block.
+    parser.exit(2, f'{parser.prog}: error: {message}\n')
+
+
+def _validate_numeric_args(parser, args, defaults, sources):
+    if not 0 <= args.port <= 65535:
+        key = 'port' if sources['port'] == 'yaml' else '--port'
+        _numeric_error(parser, f'{key} must be between 0 and 65535')
+
+    nonnegative = {'wheel_radius', 'target_rpm_max_fw', 'ramp_rpm_per_step'}
+    for key, default in defaults.items():
+        if type(default) not in (int, float) or key == 'port':
+            continue
+        value = getattr(args, key)
+        name = key if sources[key] == 'yaml' else '--' + key.replace('_', '-')
+        if not math.isfinite(value):
+            _numeric_error(parser, f'{name} must be finite')
+        if key in nonnegative:
+            if value < 0:
+                _numeric_error(parser, f'{name} must be nonnegative')
+        elif key != 'imu_yaw_offset' and value <= 0:
+            _numeric_error(parser, f'{name} must be positive')
+
+    p_true = args.true_encoder_slits * args.true_encoder_gear_ratio * args.encoder_edges_per_slit
+    if not math.isfinite(p_true) or p_true == 0:
+        _numeric_error(parser, 'true_encoder_slits, true_encoder_gear_ratio and '
+                       'encoder_edges_per_slit must give finite, positive pulses per revolution')
+    if not math.isfinite(args.firmware_encoder_slits / p_true):
+        _numeric_error(parser, 'firmware_encoder_slits divided by true pulses per revolution '
+                       'must be finite')
+    if args.quantize:
+        denominator = args.firmware_encoder_slits * args.ctrl_period
+        if not math.isfinite(denominator) or denominator == 0:
+            _numeric_error(parser, 'firmware_encoder_slits and ctrl_period must have '
+                           'a finite, positive product when quantize is enabled')
 
 
 def resolve_args(parser, argv):
@@ -256,12 +296,13 @@ def resolve_args(parser, argv):
             for key, value in loaded.items():
                 if key not in allowed:
                     parser.error(f'params file: unknown key {key!r}')
-                typed = _check_type(key, value, defaults[key])
+                typed = _check_type(parser, key, value, defaults[key])
                 if typed is None:
                     parser.error(f'params file: {key} has an invalid value {value!r}')
                 if key not in explicit:
                     setattr(args, key, typed)
                     sources[key] = 'yaml'
+    _validate_numeric_args(parser, args, defaults, sources)
     return args, sources
 
 
@@ -409,8 +450,6 @@ def _stop_on_sigterm(signum, frame):
 def main(argv=None):
     parser = build_parser()
     args, sources = resolve_args(parser, argv)
-    if not all(math.isfinite(v) and v > 0 for v in (args.ctrl_period, args.watchdog_sec)):
-        parser.error('--ctrl-period and --watchdog-sec must be positive')
     signal.signal(signal.SIGTERM, _stop_on_sigterm)  # same clean exit as Ctrl-C
     mock = make_mock(args, time.monotonic())
     server = Server(mock, args.host, args.port, log=lambda s: print(s, file=sys.stderr, flush=True))
