@@ -70,6 +70,24 @@ class EncoderYawSources(unittest.TestCase):
         odom.update_enc(0.0, 0.0, now=0.15)
         self.assertAlmostEqual(odom.theta, math.radians(-179.0), places=12)
 
+    def test_imu_delta_theta_is_wrapped_with_nonzero_enc(self):
+        """AC-B-8: +179 -> -179 deg is a +2 deg step, so the midpoint heading is 180 deg.
+
+        Without wrapping the step is -358 deg, the midpoint heading becomes 0
+        and x would advance the wrong way; theta alone cannot show it because
+        the final theta is wrapped anyway.
+        """
+        odom = EncoderOdometry(yaw_source='imu')
+        odom.update_imu(179.0, 0.0, now=0.0)
+        odom.update_imu(-179.0, 0.0, now=0.1)
+        odom.update_enc(20.0, 20.0, now=0.1)
+        ds = odom.wheel_speed('right', 20.0) * odom.p.encoder_period_sec
+        mid = math.radians(180.0)
+        self.assertGreater(ds, 0.0)
+        self.assertAlmostEqual(odom.x, ds * math.cos(mid), places=12)
+        self.assertAlmostEqual(odom.y, ds * math.sin(mid), places=12)
+        self.assertAlmostEqual(odom.theta, math.radians(-179.0), places=12)
+
     def test_gyro_integrates_gz(self):
         odom = EncoderOdometry(yaw_source='gyro')
         for k in range(5):
