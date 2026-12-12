@@ -13,7 +13,7 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG))
 
-STUBBED = ('rclpy', 'rclpy.node', 'rclpy.qos', 'geometry_msgs', 'geometry_msgs.msg',
+STUBBED = ('diagnostic_msgs', 'diagnostic_msgs.msg', 'rclpy', 'rclpy.node', 'rclpy.qos', 'geometry_msgs', 'geometry_msgs.msg',
            'nav_msgs', 'nav_msgs.msg', 'sensor_msgs', 'sensor_msgs.msg', 'std_msgs',
            'std_msgs.msg', 'serial', 'tf2_ros')
 CLOCK_NS = [0]
@@ -158,6 +158,9 @@ def stub_modules():
         setattr(msg, cls, Msg)
         mods[pkg], mods[pkg + '.msg'] = types.ModuleType(pkg), msg
     mods['geometry_msgs.msg'].TransformStamped = TransformStamped
+    diag = types.ModuleType('diagnostic_msgs.msg')
+    diag.DiagnosticArray = diag.DiagnosticStatus = diag.KeyValue = Msg
+    mods['diagnostic_msgs'], mods['diagnostic_msgs.msg'] = types.ModuleType('diagnostic_msgs'), diag
     mods['tf2_ros'] = types.ModuleType('tf2_ros')
     mods['tf2_ros'].TransformBroadcaster = TransformBroadcaster
     serial = types.ModuleType('serial')

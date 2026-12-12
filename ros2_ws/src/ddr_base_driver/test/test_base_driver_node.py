@@ -16,7 +16,7 @@ sys.path.insert(0, str(PKG))
 
 from ddr_base_driver.odometry import CommandOdometry, ImuState  # noqa: E402
 
-STUBBED = ('rclpy', 'rclpy.node', 'rclpy.qos', 'geometry_msgs', 'geometry_msgs.msg',
+STUBBED = ('diagnostic_msgs', 'diagnostic_msgs.msg', 'rclpy', 'rclpy.node', 'rclpy.qos', 'geometry_msgs', 'geometry_msgs.msg',
            'nav_msgs', 'nav_msgs.msg', 'sensor_msgs', 'sensor_msgs.msg', 'std_msgs',
            'std_msgs.msg', 'serial', 'tf2_ros')
 CLOCK_NS = [0]
@@ -34,6 +34,13 @@ class Msg:
 
 
 TransformStamped = type('TransformStamped', (Msg,), {})
+DiagnosticArray = type('DiagnosticArray', (Msg,), {})
+DiagnosticStatus = type('DiagnosticStatus', (Msg,), {'OK': 10, 'ERROR': 20})
+
+
+class KeyValue:
+    def __init__(self, key='', value=''):
+        self.key, self.value = key, value
 
 
 class TransformBroadcaster:
@@ -161,6 +168,10 @@ def stub_modules():
         setattr(msg, cls, Msg)
         mods[pkg], mods[pkg + '.msg'] = types.ModuleType(pkg), msg
     mods['geometry_msgs.msg'].TransformStamped = TransformStamped
+    diag = types.ModuleType('diagnostic_msgs.msg')
+    diag.DiagnosticArray, diag.DiagnosticStatus, diag.KeyValue = (
+        DiagnosticArray, DiagnosticStatus, KeyValue)
+    mods['diagnostic_msgs'], mods['diagnostic_msgs.msg'] = types.ModuleType('diagnostic_msgs'), diag
     mods['tf2_ros'] = types.ModuleType('tf2_ros')
     mods['tf2_ros'].TransformBroadcaster = TransformBroadcaster
     serial = types.ModuleType('serial')
@@ -529,7 +540,7 @@ class StartupParameterCheck(unittest.TestCase):
     def test_defaults_start(self):
         node = make_node()
         self.assertEqual(node.startup_errors, [])
-        self.assertEqual(len(node.timers), 3)
+        self.assertEqual(len(node.timers), 4)
         self.assertFalse([m for level, m in node.get_logger().records if level == 'FATAL'])
 
     def test_timer_periods_follow_their_own_rate_parameters(self):
@@ -538,7 +549,42 @@ class StartupParameterCheck(unittest.TestCase):
             (0.25, node.timer_callback),
             (0.02, node.read_callback),
             (0.05, node.odom_timer_callback),
+            (1.0, node.diagnostics_callback),
         ])
+
+
+class ConnectionDiagnostics(unittest.TestCase):
+    def published(self, node):
+        node.diagnostics_callback()
+        msg = node.pubs['/diagnostics'].msgs[-1]
+        self.assertEqual(len(msg.status), 1)
+        return msg, msg.status[0], {kv.key: kv.value for kv in msg.status[0].values}
+
+    def test_disconnected_serial_is_error(self):
+        node = make_node()  # the serial stub cannot open: node.ser is None
+        _, status, values = self.published(node)
+        self.assertEqual(status.level, DiagnosticStatus.ERROR)
+        self.assertEqual(status.message, 'disconnected')
+        self.assertEqual(values, {'transport': 'serial', 'connected': 'false'})
+
+    def test_connected_tcp_is_ok(self):
+        node = make_node()
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        node.use_tcp, node.conn = True, a
+        _, status, values = self.published(node)
+        self.assertEqual(status.level, DiagnosticStatus.OK)
+        self.assertEqual(status.message, 'connected')
+        self.assertEqual(values, {'transport': 'tcp', 'connected': 'true'})
+
+    def test_name_hardware_id_and_stamp(self):
+        node = make_node()
+        CLOCK_NS[0] = 1_234_000_000
+        msg, status, _ = self.published(node)
+        self.assertEqual(status.name, 'base_driver_node: connection')
+        self.assertEqual(status.hardware_id, 'pico')
+        self.assertEqual(msg.header.stamp, 1_234_000_000)
 
 
 class MainShutdown(unittest.TestCase):
