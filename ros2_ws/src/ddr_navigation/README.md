@@ -12,6 +12,19 @@ Nav2設定・launchパッケージ。
 
 `slam.launch.py` は `base_link`→`laser_frame` の static TF を出さない。`laser_frame` は URDF（`ddr_description/urdf/ddr.urdf.xacro`）にあり、robot_state_publisher が `/tf_static` に出す。そのため `slam.launch.py` は `ddr_bringup/robot.launch.py`（または `ddr_description/display.launch.py`）と一緒に起動する。
 
+## slam.launch.py の use_sim_time
+
+`slam.launch.py` は引数 `use_sim_time`（既定 `false`）を持ち、同じ値をこの launch が起動する 2 つのノード（`slam_toolbox` と YDLIDAR ドライバ `ydlidar_ros2_driver_node`）の `use_sim_time` パラメータに渡す。
+
+```
+ros2 launch ddr_navigation slam.launch.py use_sim_time:=true
+```
+
+- 引数を省略すれば `false` で、実機の起動は従来どおり。
+- `use_sim_time:=true` を付けても、この launch は YDLIDAR ドライバも起動する。シミュレータでは `/scan` が base driver 経由で来る（後述の `nav2_sim.launch.py` の節を参照）ため、この launch をそのまま sim の `/scan` 経路で使えるかは本 README では確認していない。
+- 同じ `/clock` を使うため、`ddr_bringup` 側も `sim.launch.py`（`use_sim_time=true` 固定）か、`robot.launch.py use_sim_time:=true` で起動して揃える。
+- 引数が 2 ノードへ渡ることは単体テスト（`test/test_launch_configuration.py`）で確認している。実際の起動（シミュレータでの TF の時刻外挿を含む）と実機での動作は未確認。
+
 ## シミュレータ用マップ（map_sim）
 
 Unity シミュレータの部屋（内寸 4.0 m × 4.0 m、壁厚 0.05 m、DiffDriveRoomBuilder がコード生成）に対応する静的マップ。`maps/map_sim.pgm` / `maps/map_sim.yaml` を map_server で読み込む。
