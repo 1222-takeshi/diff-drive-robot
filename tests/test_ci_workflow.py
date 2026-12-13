@@ -34,11 +34,11 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertEqual(workflow.count("actions/setup-python@"), 1)
         self.assertIn("bash scripts/ci/run-check.sh all", workflow)
 
-    def test_checks_run_on_the_dgx_self_hosted_runner(self):
+    def test_checks_run_on_ubuntu_latest(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
 
-        self.assertIn("runs-on: [self-hosted, Linux, ARM64, dgx-spark, diff-drive-robot]", workflow)
-        self.assertNotIn("ubuntu-latest", workflow)
+        self.assertIn("runs-on: ubuntu-latest", workflow)
+        self.assertNotIn("self-hosted", workflow)
 
     def test_checks_skip_fork_pull_requests(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
