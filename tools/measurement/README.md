@@ -79,3 +79,14 @@ python3 -m unittest discover -s tools/measurement -t . -v
 The tests synthesize a bench session from known plant parameters
 (slope, dead voltage, time constant, stall current) and check that the
 estimators recover them.
+
+### MN1 intake before block D (#126)
+
+Run `python3 -m tools.measurement.check_mn1 SESSION_DIR` on one kit export.
+It reads the #126 subset of `state.json` and checks motor photo files.
+JSON preserves the mock flag, markings, visual counts, diagnostic pulses,
+4.8 V setting and displayed readings, stall sequence including CC, board
+and cells. Missing or invalid required entries produce a nonzero exit.
+Review `missing.md` for other omissions and inspect the actual media.
+Rating, driver suitability and power selection remain separate decisions.
+Use the CSV analysis above for fitting after reading step times from video.
