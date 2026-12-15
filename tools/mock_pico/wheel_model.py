@@ -52,6 +52,9 @@ class WheelModel:
             self.target = [0, 0]
             self.ramp = [0.0, 0.0]
             self.omega = [0.0, 0.0]
+            # A stopped wheel produces no pulses: discard the fractional pulse
+            # remainder so the first ENC after a restart equals that of a fresh start.
+            self._carry = [0.0, 0.0]
             self._last_cmd = None
             return True
         return False
@@ -74,6 +77,9 @@ class WheelModel:
             self.ramp = [max(r - self.ramp_step, 0.0) for r in self.ramp]
             if self.ramp == [0.0, 0.0]:
                 self.omega = [0.0, 0.0]
+                # A stopped wheel produces no pulses: discard the fractional pulse
+                # remainder so the first ENC after a restart equals that of a fresh start.
+                self._carry = [0.0, 0.0]
                 return None
         else:
             for i in range(2):

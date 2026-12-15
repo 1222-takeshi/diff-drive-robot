@@ -174,6 +174,39 @@ class Quantize(unittest.TestCase):
         exact = sum(min(5 * k, 100 * 50 / 255) for k in range(100)) * 24 / 20 / 60 * 0.1 * 20
         self.assertLessEqual(abs(sum(rows) / unit - exact), 1.0)
 
+    def test_stop_clears_fractional_pulses(self):
+        """A restart after a ramp-down stop reports the same ENC as a fresh start."""
+        m = WheelModel(quantize=True)
+        m.set_target(100, 100, now=0.0)
+        for _ in range(2):
+            m.step()
+        m.set_target(0, 0, now=0.2)
+        # ramp 10 rpm -> 0 at 5 rpm per step: stopped within 3 steps (bound 10)
+        for _ in range(10):
+            if m.step() is None:
+                break
+        else:
+            self.fail('wheel did not stop')
+        fresh = WheelModel(quantize=True)
+        fresh.set_target(100, 100, now=1.0)
+        m.set_target(100, 100, now=1.0)
+        self.assertEqual([m.step() for _ in range(4)],
+                         [fresh.step() for _ in range(4)])
+
+    def test_watchdog_clears_fractional_pulses(self):
+        """A restart right after the watchdog stop reports the same ENC as a fresh start."""
+        m = WheelModel(quantize=True)
+        m.set_target(100, 100, now=0.0)
+        for _ in range(5):
+            m.step()
+        self.assertTrue(m.check_watchdog(0.301))
+        # no step() here: only the watchdog reset can clear the fractional pulses
+        fresh = WheelModel(quantize=True)
+        fresh.set_target(100, 100, now=0.4)
+        m.set_target(100, 100, now=0.4)
+        self.assertEqual([m.step() for _ in range(4)],
+                         [fresh.step() for _ in range(4)])
+
     def test_signed_enc(self):
         m = WheelModel(signed_enc=True)
         m.set_target(-100, 100, now=0.0)
