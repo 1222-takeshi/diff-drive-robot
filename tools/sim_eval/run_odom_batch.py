@@ -11,7 +11,12 @@ Each trial directory holds odom.csv, truth.csv, scenario_record.json,
 odom_result.json and scenario.txt (the scenario ID, which the result
 summary converter reads as the run's scenario name). A trial whose
 drive did not complete is not evaluated and not aggregated; it is
-listed in the batch output instead.
+listed in the batch output instead. Every planned trial and its status
+is also written to <out-root>/batch_results.json, so the number planned
+and the number that ran can be told apart later. A trial that raises
+(e.g. a recorder that does not stop) is recorded as "aborted" with the
+error, the remaining trials stay "not_run", and the trials evaluated so
+far are still aggregated.
 
 Run in the ROS 2 environment with the sim stack running (plain player):
 
@@ -21,7 +26,7 @@ Run in the ROS 2 environment with the sim stack running (plain player):
         [--reset-cmd "<the existing /sim/reset procedure>"] [--dry-run]
 
 Exit codes: 0 every trial evaluated, 1 some trial did not complete,
-2 invalid arguments or an existing trial directory.
+2 invalid arguments, an existing trial directory or batch output file.
 """
 
 import argparse
@@ -37,6 +42,7 @@ from tools.sim_eval import aggregate_suite
 from tools.sim_eval.drive_scenario import DIRECTIONS, SCENARIOS, TURN_MODES
 
 TABLES_NAME = "batch_tables.json"
+RESULTS_NAME = "batch_results.json"
 
 
 class SubprocessRunner:
@@ -99,20 +105,36 @@ def run_trial(runner, trial_dir, scenario, direction, turn_mode, speed,
 def run_batch(out_root, scenarios, trials, runner, direction="ccw",
               turn_mode="return", speed=0.15, rest_sec=2.0,
               reset_cmd=None):
-    """Run all trials; returns [{"trial_dir", "scenario", "status"}]."""
+    """Run all trials; returns one {"trial_dir", "scenario", "status"}
+    per planned trial. A trial that raises is "aborted" (with "error")
+    and stops the batch; the rest are "not_run"."""
     plan = [(s, n, Path(out_root) / f"{s.lower()}-t{n:02d}")
             for s in scenarios for n in range(1, trials + 1)]
     taken = [str(p) for _s, _n, p in plan if p.exists()]
+    taken += [str(Path(out_root) / n) for n in (TABLES_NAME, RESULTS_NAME)
+              if (Path(out_root) / n).exists()]
     if taken:
-        raise FileExistsError(f"trial directories already exist: {taken}")
-    results = []
-    for scenario, _n, trial_dir in plan:
+        raise FileExistsError(f"batch outputs already exist: {taken}")
+    results = [{"trial_dir": str(d), "scenario": s, "status": "not_run"}
+               for s, _n, d in plan]
+    for (scenario, _n, trial_dir), entry in zip(plan, results):
         trial_dir.mkdir(parents=True)
-        status = run_trial(runner, trial_dir, scenario, direction,
-                           turn_mode, speed, rest_sec, reset_cmd)
-        results.append({"trial_dir": str(trial_dir), "scenario": scenario,
-                        "status": status})
+        try:
+            entry["status"] = run_trial(runner, trial_dir, scenario,
+                                        direction, turn_mode, speed,
+                                        rest_sec, reset_cmd)
+        except Exception as e:  # Ctrl-C still propagates
+            entry["status"] = "aborted"
+            entry["error"] = f"{type(e).__name__}: {e}"
+            break
     return results
+
+
+def write_results(results, out_root):
+    """Write the ledger of every planned trial and its status."""
+    (Path(out_root) / RESULTS_NAME).write_text(
+        json.dumps({"trials": results}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8")
 
 
 def aggregate(results, out_root):
@@ -159,8 +181,10 @@ def main(argv=None, runner=None):
     except FileExistsError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    write_results(results, args.out_root)
     for r in results:
-        print(f"{r['scenario']} {r['trial_dir']}: {r['status']}")
+        print(f"{r['scenario']} {r['trial_dir']}: {r['status']}"
+              + (f" ({r['error']})" if "error" in r else ""))
     if any(r["status"] == "evaluated" for r in results):
         print(aggregate_suite.render_markdown(
             aggregate(results, args.out_root)))

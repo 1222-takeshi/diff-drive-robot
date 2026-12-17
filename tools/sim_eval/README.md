@@ -287,12 +287,18 @@ result summary converter reads as the scenario name; a manual trial
 directory without `scenario.txt` is named by the `scenario` field of its
 `scenario_record.json` (a manifest, result file or `scenario.txt` wins).
 A trial whose drive did not complete is listed in the output, not
-aggregated.
+aggregated. `<out-root>/batch_results.json` lists every planned trial
+with its status (`not_run` for trials never started), so the planned
+count survives next to the aggregated one. A trial that raises (for
+example a recorder that does not stop within 30 s) is `aborted` with the
+error and stops the batch; trials evaluated before it are still
+aggregated. An out-root that already holds `batch_results.json` or
+`batch_tables.json` is refused.
 The `/sim/reset` procedure is not wrapped: pass it as `--reset-cmd`.
 `--rest-sec` is wall-clock seconds, waited before and after the drive;
 the procedure asks for at least 1 s of simulation time at rest.
 Exit codes: 0 every trial evaluated, 1 a trial did not complete,
-2 invalid arguments or an existing trial directory.
+2 invalid arguments, an existing trial directory or batch output.
 
 ```
 python3 -m tools.sim_eval.run_odom_batch --out-root RUNS \
