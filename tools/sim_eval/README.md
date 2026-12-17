@@ -775,6 +775,26 @@ sim-base side's F-4).
 Exit codes: 0 on success, 1 when the current occupancy state
 refuses the operation, 2 on usage or file errors.
 
+### preflight_check.py — read-only check before a real run
+
+```
+python3 -m tools.sim_eval.preflight_check --planned-minutes N \
+    --registered-minutes N [--file PATH] [--container NAME] [--json]
+python3 -m tools.sim_eval.preflight_check --run-id RUN_ID   # during a run
+```
+
+Reports seven conditions one by one (occupancy free, no Unity /
+DDPlayer / Runner.Worker on the host, no `CHECK_PATTERN` process in
+the container, other track informed, default occupancy file and
+matching minutes, own run_id still holding, manual batch acquired /
+released). It only reads; it takes, releases and updates no
+occupancy and kills nothing. Conditions 4 and 7 are manual, so the
+exit code is never 0: 1 failed, 2 usage, 3 a check could not run
+(an unreadable or absent record, `ps` or docker failing, is never
+read as free), 4 machine checks passed, manual ones open. Process
+matching is by substring and deliberately broad: read the listed
+lines.
+
 ## Dynamic scenario verification (Issues #295, #329, #331, #333, #361)
 
 - `scenarios/dynamic.yaml` defines the verification scenario for dynamic
