@@ -364,7 +364,11 @@ def build_entry(run_block, kind, filename, payload, canonical, exit_code,
 
 
 def scenario_name(run_dir, manifest, found):
-    """Resolve the scenario name from the manifest or the records."""
+    """Resolve the scenario name from the manifest or the records.
+
+    Order: manifest, result files, scenario.txt, then (manual S01-S04
+    trial dirs) the scenario field of drive_scenario's scenario_record.json.
+    """
     if manifest:
         scenario = manifest.get("scenario")
         if isinstance(scenario, dict) and scenario.get("name"):
@@ -384,7 +388,15 @@ def scenario_name(run_dir, manifest, found):
             text = handle.read().strip()
         if text:
             return text
-    return None
+    # Manual S01-S04 trial dirs hold drive_scenario's record, not scenario.txt.
+    try:
+        with open(os.path.join(run_dir, "scenario_record.json"),
+                  encoding="utf-8") as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    name = record.get("scenario") if isinstance(record, dict) else None
+    return name if isinstance(name, str) and name else None
 
 
 def build_run(run_dir):

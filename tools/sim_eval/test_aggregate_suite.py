@@ -232,6 +232,29 @@ class LoadingTest(unittest.TestCase):
             self.assertEqual(
                 tables["counts"]["by_kind"]["mapping"]["pass"], 1)
 
+    def test_manual_trial_dirs_group_by_scenario_record(self):
+        # Manual trial dirs (no scenario.txt, no manifest) hold
+        # scenario_record.json; they must not mix into one group.
+        with tempfile.TemporaryDirectory() as tmp:
+            dirs = []
+            for name in ("S01", "S02"):
+                run_dir = Path(tmp) / name
+                run_dir.mkdir()
+                write_json(run_dir / "scenario_record.json",
+                           {"scenario": name})
+                write_json(run_dir / "odom_result.json", {
+                    "errors": {"pos_max": 0.1, "final_pos": 0.01},
+                    "overall_pass": None})
+                dirs.append(str(run_dir))
+            tables = agg.build_tables(
+                agg.collect_entries(dirs, [], Path(tmp)), generated_at="t")
+            self.assertEqual([r["scenario"] for r in tables["runs"]],
+                             ["S01", "S02"])
+            self.assertEqual([g["scenario"] for g in tables["comparison"]],
+                             ["S01", "S02"])
+            self.assertEqual(
+                tables["counts"]["by_kind"]["odometry"]["unjudged"], 2)
+
     def test_suite_report_input_takes_final_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp)
