@@ -1129,7 +1129,8 @@ Exit codes: 0 every element's final session completed with exit
 code 0; 1 aborted (an element was refused); 2 the suite
 directive is invalid; 3 aborted (two consecutive infrastructure
 failures); 4 the suite ran its course but at least one element's
-final session returned non-zero.
+final session returned non-zero; 5 (only with `--aggregate`)
+the suite exited 0 but the aggregation failed.
 
 ```
 python3 -m tools.sim_eval.run_suite <suite.yaml> \
@@ -1138,6 +1139,15 @@ python3 -m tools.sim_eval.run_suite <suite.yaml> \
     [--player-repo ~/workspace/robots-unity-sim] \
     [--expected-minutes 60] [--report suite-report.json]
 ```
+
+`--aggregate` (opt-in, needs `--report`) runs `aggregate_suite` on
+the written report in the same command: the tables JSON goes next
+to the report (`<report stem>-tables.json`) and the Markdown
+tables are printed. The suite's exit code is kept; if the
+aggregation fails (for example a final run is not under the
+archive root) the error goes to stderr and the exit code is 5
+only when the suite itself exited 0. An invalid suite is not
+aggregated.
 
 An example suite directive:
 

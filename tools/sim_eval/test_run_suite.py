@@ -1,12 +1,17 @@
+import contextlib
 import copy
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
 from tools.sim_eval import run_session as rs
 from tools.sim_eval import run_suite
+from tools.sim_eval.test_aggregate_suite import make_entry, make_summary
 
 TARGET = "a" * 40
 PLAYER = "b" * 40
@@ -579,6 +584,98 @@ class SweepExpansion(unittest.TestCase):
                   "base_driver.wheel_radius": 0.0335915}}],
             [call["sweep"] for call in runner.calls])
         self.assertEqual("g2", report["elements"][1]["sweep"]["point"])
+
+
+class MainAggregate(unittest.TestCase):
+    """--aggregate: opt-in wiring of aggregate_suite after the report."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.report_path = self.root / "suite-report.json"
+        self.tables_path = self.root / "suite-report-tables.json"
+
+    def add_run(self, run_id, status="pass"):
+        run_dir = self.root / run_id
+        run_dir.mkdir()
+        (run_dir / "result_summary.json").write_text(json.dumps(
+            make_summary([make_entry(run_id, "mapping", status,
+                                     path=str(run_dir))])))
+
+    def main(self, final_run_id, exit_code, *flags):
+        report = {"tool": "tools.sim_eval.run_suite", "elements": [
+            {"index": 0, "final_run_id": final_run_id},
+            {"index": 1, "status": "not_run"}]}
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(run_suite, "load_suite",
+                                  return_value={}), \
+                mock.patch.object(run_suite, "run_suite",
+                                  return_value=(exit_code, report)), \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = run_suite.main(
+                ["suite.yaml", "--archive-root", str(self.root), *flags])
+        return code, out.getvalue(), err.getvalue()
+
+    def components_archive(self):
+        return mock.patch.object(
+            run_suite.rs, "RealComponents",
+            side_effect=lambda **kw: mock.Mock(
+                archive_root=kw["archive_root"]))
+
+    def test_aggregate_writes_tables_and_prints_markdown(self):
+        self.add_run("el-1", "fail")
+        with self.components_archive():
+            code, out, _ = self.main(
+                "el-1", run_suite.EXIT_ELEMENT_FAILED,
+                "--report", str(self.report_path), "--aggregate")
+        self.assertEqual(run_suite.EXIT_ELEMENT_FAILED, code)
+        tables = json.loads(self.tables_path.read_text())
+        self.assertEqual(["el-1"], [r["run_id"] for r in tables["runs"]])
+        self.assertEqual("fail", tables["runs"][0]["kinds"]["mapping"]
+                         ["status"])
+        self.assertIn("## Suite aggregation", out)
+
+    def test_default_does_not_aggregate(self):
+        self.add_run("el-1")
+        with self.components_archive():
+            code, out, _ = self.main(
+                "el-1", run_suite.EXIT_OK,
+                "--report", str(self.report_path))
+        self.assertEqual(run_suite.EXIT_OK, code)
+        self.assertFalse(self.tables_path.exists())
+        self.assertNotIn("Suite aggregation", out)
+
+    def test_aggregation_failure_keeps_suite_exit_code(self):
+        # The final run is not under the archive root.
+        with self.components_archive():
+            code, _, err = self.main(
+                "gone-1", run_suite.EXIT_OK,
+                "--report", str(self.report_path), "--aggregate")
+            self.assertEqual(run_suite.EXIT_AGGREGATE_FAILED, code)
+            self.assertIn("aggregation failed", err)
+            code, _, _ = self.main(
+                "gone-1", run_suite.EXIT_INFRA_ABORT,
+                "--report", str(self.report_path), "--aggregate")
+        self.assertEqual(run_suite.EXIT_INFRA_ABORT, code)
+        self.assertFalse(self.tables_path.exists())
+
+    def test_invalid_suite_is_not_aggregated(self):
+        with self.components_archive():
+            code, out, err = self.main(
+                "el-1", run_suite.EXIT_INVALID,
+                "--report", str(self.report_path), "--aggregate")
+        self.assertEqual(run_suite.EXIT_INVALID, code)
+        self.assertEqual("", err)
+        self.assertNotIn("Suite aggregation", out)
+        self.assertFalse(self.tables_path.exists())
+
+    def test_aggregate_needs_report(self):
+        with contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as cm:
+            run_suite.main(["suite.yaml", "--aggregate"])
+        self.assertEqual(2, cm.exception.code)
 
 
 if __name__ == "__main__":
