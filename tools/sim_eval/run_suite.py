@@ -112,6 +112,15 @@ code 0; 1 aborted (an element was refused: the container is
 occupied); 2 the suite directive is invalid; 3 aborted (two
 consecutive infrastructure failures); 4 the suite ran its course
 but at least one element's final session returned non-zero.
+
+--aggregate (opt-in, needs --report): after the suite report is
+written, the existing aggregate_suite is run on it and the tables
+are written next to the report (<report stem>-tables.json) and
+printed as Markdown. The suite's exit code is kept as is; if the
+aggregation fails (e.g. a final run is not under the archive
+root) the error goes to stderr and the exit code is 5 only when
+the suite itself exited 0. A suite that ended invalid has no
+elements and is not aggregated.
 """
 
 import argparse
@@ -122,6 +131,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from tools.sim_eval import aggregate_suite
 from tools.sim_eval import player_control
 from tools.sim_eval import retry_policy
 from tools.sim_eval.run_id import validate_run_id
@@ -139,6 +149,9 @@ EXIT_REFUSED = 1
 EXIT_INVALID = 2
 EXIT_INFRA_ABORT = 3
 EXIT_ELEMENT_FAILED = 4
+# Only with --aggregate: the suite's own exit code was 0 but the
+# aggregation failed. A non-zero suite exit code is never replaced.
+EXIT_AGGREGATE_FAILED = 5
 
 
 class SuiteError(ValueError):
@@ -690,7 +703,14 @@ def main(argv=None):
     parser.add_argument("--report", default=None,
                         help="also write the suite report JSON to "
                              "this path")
+    parser.add_argument("--aggregate", action="store_true",
+                        help="after the report is written, run "
+                             "aggregate_suite on it (needs "
+                             "--report): tables JSON next to the "
+                             "report, Markdown on stdout")
     args = parser.parse_args(argv)
+    if args.aggregate and not args.report:
+        parser.error("--aggregate needs --report")
     components = rs.RealComponents(
         target_repo=Path(args.target_repo) if args.target_repo
         else rs.default_target_repo(),
@@ -715,7 +735,28 @@ def main(argv=None):
         Path(args.report).write_text(
             json.dumps(report, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8")
+    if args.aggregate and exit_code != EXIT_INVALID:
+        if not _aggregate_report(args.report, components.archive_root):
+            return exit_code or EXIT_AGGREGATE_FAILED
     return exit_code
+
+
+def _aggregate_report(report_path, archive_root):
+    """Run aggregate_suite on a written report; True on success."""
+    report_path = Path(report_path)
+    out = report_path.with_name(report_path.stem + "-tables.json")
+    try:
+        entries = aggregate_suite.collect_entries(
+            [], [str(report_path)], archive_root)
+        tables = aggregate_suite.build_tables(entries)
+        out.write_text(json.dumps(tables, ensure_ascii=False, indent=2)
+                       + "\n", encoding="utf-8")
+    except (aggregate_suite.AggregateError, OSError) as e:
+        print(f"error: aggregation failed: {e}", file=sys.stderr)
+        return False
+    print(f"wrote {out}")
+    print(aggregate_suite.render_markdown(tables))
+    return True
 
 
 if __name__ == "__main__":
