@@ -274,6 +274,32 @@ arguments or missing ROS dependencies.
 See [Real scenario correspondence](../../docs/real-scenario-correspondence.md)
 for the per-trial recording and odometry aggregation procedure.
 
+## run_odom_batch.py — S01–S04 batch and aggregation (Issue #298)
+
+Runs the manual steps above (`record_odom`, `record_truth`,
+`drive_scenario`, `eval_odom`) for every scenario × trial, one
+directory per trial (`s01-t01`, ...), and passes the evaluated trial
+directories to `aggregate_suite` so one command ends in the
+aggregation table (`<out-root>/batch_tables.json` and Markdown on
+stdout). No threshold is given to `eval_odom`: every trial stays
+`unjudged`. The scenario ID is written to `scenario.txt`, which the
+result summary converter reads as the scenario name. A trial whose
+drive did not complete is listed in the output, not aggregated.
+The `/sim/reset` procedure is not wrapped: pass it as `--reset-cmd`.
+`--rest-sec` is wall-clock seconds, waited before and after the drive;
+the procedure asks for at least 1 s of simulation time at rest.
+Exit codes: 0 every trial evaluated, 1 a trial did not complete,
+2 invalid arguments or an existing trial directory.
+
+```
+python3 -m tools.sim_eval.run_odom_batch --out-root RUNS \
+    [--scenarios S01 S02 S03 S04] [--trials 10] [--direction ccw] \
+    [--turn-mode return] [--speed 0.15] [--rest-sec 2] \
+    [--reset-cmd "<reset procedure>"] [--dry-run]
+```
+
+Test: `python3 -m unittest tools.sim_eval.test_run_odom_batch -v`
+
 ## verify_nav2.py — Nav2 autonomous driving (Issue #115)
 
 Drives the Unity simulator through a sequence of `NavigateToPose`
