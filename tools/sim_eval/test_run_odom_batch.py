@@ -158,6 +158,69 @@ class Batch(unittest.TestCase):
             self.assertEqual(0, rc)
             self.assertEqual(1, runner.drives)
 
+    def test_ledger_keeps_every_planned_trial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = rob.main(["--out-root", tmp, "--scenarios", "S01",
+                               "--trials", "3", "--rest-sec", "0"],
+                              runner=FakeRunner({2: 1}))
+            self.assertEqual(1, rc)
+            ledger = json.loads((Path(tmp) / rob.RESULTS_NAME).read_text())
+            self.assertEqual(
+                ["evaluated", "drive_failed", "evaluated"],
+                [t["status"] for t in ledger["trials"]])
+
+    def test_raising_trial_is_aborted_and_earlier_trials_aggregate(self):
+        class StuckStop(FakeRunner):
+            def stop(self, path):
+                super().stop(path)
+                if self.drives == 2 and path.endswith("truth.csv"):
+                    raise RuntimeError("recorder did not exit")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = StuckStop()
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = rob.main(["--out-root", tmp, "--scenarios", "S01",
+                               "S02", "--trials", "2", "--rest-sec", "0"],
+                              runner=runner)
+            self.assertEqual(1, rc)
+            self.assertEqual(2, runner.drives)
+            trials = json.loads(
+                (Path(tmp) / rob.RESULTS_NAME).read_text())["trials"]
+            self.assertEqual(["evaluated", "aborted", "not_run", "not_run"],
+                             [t["status"] for t in trials])
+            self.assertIn("recorder did not exit", trials[1]["error"])
+            tables = json.loads((Path(tmp) / rob.TABLES_NAME).read_text())
+            self.assertEqual(["s01-t01"], [r["run_id"] for r in tables["runs"]])
+            total = tables["counts"]["total"]
+            self.assertEqual((0, 0, 1), (total["pass"], total["fail"],
+                                         total["unjudged"]))
+
+    def test_interrupt_is_not_swallowed(self):
+        class CtrlC(FakeRunner):
+            def run(self, argv):
+                if argv[0] not in ("true", "false") \
+                        and argv[2].endswith("drive_scenario"):
+                    raise KeyboardInterrupt
+                return super().run(argv)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(KeyboardInterrupt):
+                rob.main(["--out-root", tmp, "--scenarios", "S01",
+                          "--trials", "1", "--rest-sec", "0"],
+                         runner=CtrlC())
+
+    def test_existing_batch_output_is_refused(self):
+        for name in (rob.RESULTS_NAME, rob.TABLES_NAME):
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / name).write_text("{}")
+                runner = FakeRunner()
+                self.assertEqual(2, rob.main(
+                    ["--out-root", tmp, "--scenarios", "S01",
+                     "--trials", "1"], runner=runner))
+                self.assertEqual([], runner.calls)
+                self.assertEqual("{}", (Path(tmp) / name).read_text())
+
     def test_dry_run_runs_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             runner = FakeRunner()
