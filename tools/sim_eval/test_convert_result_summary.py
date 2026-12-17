@@ -251,6 +251,39 @@ class TestBuildRun(unittest.TestCase):
         self.assertEqual(entry["metrics"]["errors"]["pos_max"], 0.05)
         self.assertNotIn("pos_mean", entry["metrics"]["errors"])
 
+    def test_scenario_record_names_a_manual_trial_run(self):
+        # The manual S01-S04 procedure saves scenario_record.json
+        # (drive_scenario) but no scenario.txt.
+        write_json(self.run_dir, "odom_result.json", odom_payload(None))
+        write_json(self.run_dir, "scenario_record.json",
+                   {"scenario": "S03", "direction": "ccw", "segments": []})
+        run_block, _entries = build_run(self.run_dir)
+        self.assertEqual(run_block["scenario"], {"name": "S03"})
+
+    def test_scenario_txt_and_manifest_beat_scenario_record(self):
+        write_json(self.run_dir, "odom_result.json", odom_payload(None))
+        write_json(self.run_dir, "scenario_record.json",
+                   {"scenario": "S03"})
+        with open(os.path.join(self.run_dir, "scenario.txt"), "w") as f:
+            f.write("S01\n")
+        run_block, _entries = build_run(self.run_dir)
+        self.assertEqual(run_block["scenario"], {"name": "S01"})
+        write_json(self.run_dir, "run_manifest.json",
+                   {"scenario": {"name": "obstacles"}})
+        run_block, _entries = build_run(self.run_dir)
+        self.assertEqual(run_block["scenario"], {"name": "obstacles"})
+
+    def test_unusable_scenario_record_gives_no_scenario(self):
+        write_json(self.run_dir, "odom_result.json", odom_payload(None))
+        path = os.path.join(self.run_dir, "scenario_record.json")
+        for text in ("{not json", "[]", '["S01"]', '"S01"', "3", "null",
+                     '{"scenario": 3}', '{"scenario": ["S01"]}',
+                     '{"scenario": ""}', "{}"):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            run_block, _entries = build_run(self.run_dir)
+            self.assertNotIn("scenario", run_block, text)
+
     def test_missing_phase_makes_no_entry(self):
         write_json(self.run_dir, "arrival_result.json", arrival_payload())
         _run_block, entries = build_run(self.run_dir)

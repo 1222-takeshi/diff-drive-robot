@@ -283,8 +283,11 @@ directories to `aggregate_suite` so one command ends in the
 aggregation table (`<out-root>/batch_tables.json` and Markdown on
 stdout). No threshold is given to `eval_odom`: every trial stays
 `unjudged`. The scenario ID is written to `scenario.txt`, which the
-result summary converter reads as the scenario name. A trial whose
-drive did not complete is listed in the output, not aggregated.
+result summary converter reads as the scenario name; a manual trial
+directory without `scenario.txt` is named by the `scenario` field of its
+`scenario_record.json` (a manifest, result file or `scenario.txt` wins).
+A trial whose drive did not complete is listed in the output, not
+aggregated.
 The `/sim/reset` procedure is not wrapped: pass it as `--reset-cmd`.
 `--rest-sec` is wall-clock seconds, waited before and after the drive;
 the procedure asks for at least 1 s of simulation time at rest.
