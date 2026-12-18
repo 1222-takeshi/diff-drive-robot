@@ -772,6 +772,14 @@ class RealComponents:
             return {"ok": not remaining, "remaining": remaining,
                     "detail": "leftover sim processes remain"}
         if returncode == 1:
+            # pgrep exits 1 with empty stderr on "no match"; a
+            # failure of the exec itself (no such container ...)
+            # also exits 1 but writes stderr (same reading as the
+            # pre-run container check).
+            if stderr.strip():
+                return {"ok": False, "remaining": [],
+                        "detail": f"pgrep check failed (exit "
+                                  f"{returncode}): {stderr.strip()}"}
             return {"ok": True, "remaining": [],
                     "detail": "no sim processes remain"}
         return {"ok": False, "remaining": [],

@@ -773,6 +773,52 @@ class RealMappingEval(unittest.TestCase):
             components.run_mapping_eval(self.RUN_ID, "plain")
 
 
+class FakePgrepComponents(rs.RealComponents):
+    """RealComponents whose docker exec answers pgrep from a script.
+
+    pkill calls are recorded and answered with exit 1 (nothing
+    matched); the pgrep check returns (rc, stdout, stderr).
+    """
+
+    def __init__(self, pgrep_result):
+        super().__init__(target_repo=Path("/fake/target"),
+                         player_repo=Path("/fake/player"),
+                         container="fake-container",
+                         sleep=lambda seconds: None)
+        self.pgrep_result = pgrep_result
+        self.commands = []
+
+    def _docker_exec(self, argv, env=None):
+        self.commands.append(list(argv))
+        if argv[0] == "pgrep":
+            return self.pgrep_result
+        return 1, "", ""
+
+
+class RealCleanupPgrep(unittest.TestCase):
+    """cleanup_container reads pgrep exit 1 by its stderr."""
+
+    def test_exit_1_with_empty_stderr_is_no_remaining(self):
+        components = FakePgrepComponents((1, "", ""))
+        result = components.cleanup_container()
+        self.assertTrue(result["ok"])
+        self.assertEqual([], result["remaining"])
+        self.assertEqual("no sim processes remain", result["detail"])
+        # The kill step is unchanged: one pkill per pattern, then pgrep.
+        self.assertEqual(
+            len(rs.RealComponents.KILL_PATTERNS) + 1,
+            len(components.commands))
+
+    def test_exit_1_with_stderr_is_not_ok(self):
+        components = FakePgrepComponents(
+            (1, "", "Error response from daemon: no such container\n"))
+        result = components.cleanup_container()
+        self.assertFalse(result["ok"])
+        self.assertEqual([], result["remaining"])
+        self.assertIn("exit 1", result["detail"])
+        self.assertIn("no such container", result["detail"])
+
+
 class SupplyValidation(unittest.TestCase):
     """The supply fields of format_version 2 (Issue #293)."""
 
