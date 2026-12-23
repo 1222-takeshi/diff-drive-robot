@@ -14,9 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STEP_MS = 5
 
 
-def drive_hardware_free(log_dir, quantize):
+def drive_hardware_free(log_dir, quantize, extra=()):
     """Produce a run log with invalid line, straight run, stop, arc, reconnect, watchdog."""
-    argv = ['--log-dir', log_dir] + (['--quantize'] if quantize else [])
+    argv = ['--log-dir', log_dir] + (['--quantize'] if quantize else []) + list(extra)
     mock = make_mock(build_parser().parse_args(argv), 0.0)
     mock.on_connect()
     mock.event(0.0, 'connect', '127.0.0.1:1')
@@ -291,6 +291,70 @@ class FailuresAndInputErrors(Fixture):
         self.assertTrue(truth and cycles and proto and events)
         self.assertAlmostEqual(cycles[0].t_virt, 0.1, places=6)
         self.assertGreater(len(events), 1)
+
+
+class ServerLogRegressions(Fixture):
+    def changed(self, name, file_name, change, params=None):
+        source = self.make_run(quantize=False)
+        directory = self.copy_logs(source, os.path.join(self.tmp, name))
+        self.rewrite_csv(directory, file_name, change)
+        return {c.name: c for c in evaluate(directory, params)}
+
+    def test_replaced_disconnect_stamped_after_connect_passes(self):
+        # Server._drop reads the clock again, after the connect time was taken.
+        checks = self.changed('late', 'events.csv', lambda rows: [
+            [f'{float(r[0]) + 0.06:.6f}', r[1], r[2]] if r[2] == 'replaced'
+            else r for r in rows])
+        for name in ('AC-M-1', 'AC-M-7'):
+            self.assertEqual(checks[name].status, 'PASS', checks[name].line())
+
+    def test_replaced_without_connect_fails_m7(self):
+        checks = self.changed('noconnect', 'events.csv', lambda rows: [
+            r for r in rows if r[2] != '127.0.0.1:2'])
+        self.assertEqual(checks['AC-M-7'].status, 'FAIL')
+
+    def test_broken_enc_line_fails_m1_without_traceback(self):
+        for i, bad in enumerate(('ENC ', 'ENC 1.00', 'ENC a b')):
+            def change(rows):
+                next(r for r in rows if r[2].startswith('ENC '))[2] = bad
+                return rows
+
+            checks = self.changed(f'enc{i}', 'proto.csv', change)
+            self.assertEqual(checks['AC-M-1'].status, 'FAIL', bad)
+
+    def test_flipped_enc_sign_fails_m2(self):
+        def change(rows):
+            row = next(r for r in rows if r[2].startswith('ENC ')
+                       and float(r[2].split()[1]) > 0)
+            row[2] = 'ENC -' + row[2][4:]
+            return rows
+
+        checks = self.changed('sign', 'proto.csv', change)
+        self.assertEqual(checks['AC-M-2'].status, 'FAIL')
+
+    def test_signed_enc_reversal_passes_m2(self):
+        directory = os.path.join(self.tmp, 'signed')
+        argv = ['--log-dir', directory, '--signed-enc']
+        mock = make_mock(build_parser().parse_args(argv), 0.0)
+        for ms in range(0, 3001, STEP_MS):
+            now = ms / 1000.0
+            if ms % 250 == 0:
+                mock.on_rx(b'VEL 100 100\n' if ms < 1500 else b'VEL -100 -100\n', now)
+            for line in mock.tick(now):
+                mock.log_tx(now, line)
+        mock.close_logs()
+        params = read_params(self.write_params(signed_enc=True))
+        check = {c.name: c for c in evaluate(directory, params)}['AC-M-2']
+        self.assertEqual(check.status, 'PASS', check.line())
+
+    def test_periods_off_the_truth_grid_pass(self):
+        for period in (0.05, 0.11):
+            directory = os.path.join(self.tmp, str(period))
+            drive_hardware_free(directory, False, ['--ctrl-period', str(period)])
+            params = read_params(self.write_params(ctrl_period=period))
+            for check in evaluate(directory, params):
+                self.assertNotEqual(check.status, 'FAIL',
+                                    f'{period}: {check.line()}')
 
 
 if __name__ == '__main__':

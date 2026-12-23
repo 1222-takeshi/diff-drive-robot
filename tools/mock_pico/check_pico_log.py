@@ -17,7 +17,7 @@ import math
 import os
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 if __package__ in (None, ''):  # allow `python3 tools/mock_pico/check_pico_log.py`
     sys.path.insert(0, os.path.dirname(os.path.dirname(
@@ -165,7 +165,27 @@ def load_logs(directory):
     proto_rows = [(_finite(row[0], path), row[1], row[2]) for row in rows]
     path, rows = read_csv('events.csv')
     event_rows = [(_finite(row[0], path), row[1], row[2]) for row in rows]
+    cycles = _cycle_times(distinct, proto_rows)
     return truth, cycles, proto_rows, event_rows
+
+
+def _cycle_times(distinct, proto_rows):
+    """Give each cycle the time of its IMU line.
+
+    truth.csv is sampled every 20 ms, so its row may be later than the cycle.
+    A cycle without an IMU line (no client) keeps the row time.
+    """
+    imu = sorted(t for t, d, line in proto_rows
+                 if d == 'tx' and line.startswith('IMU '))
+    cycles, pos = [], 0
+    for previous, row in zip(distinct, distinct[1:]):
+        sent = None
+        while pos < len(imu) and imu[pos] <= row.t_mono + TIME_EPS:
+            if imu[pos] > previous.t_mono + TIME_EPS:
+                sent = imu[pos]
+            pos += 1
+        cycles.append(row if sent is None else replace(row, t_mono=sent))
+    return cycles
 
 
 def _clamp_step(diff, step):
@@ -180,6 +200,7 @@ def simulate(cycles, proto_rows, params):
     p_true = (params.true_encoder_slits * params.true_encoder_gear_ratio
               * params.encoder_edges_per_slit)
     target, ramp, sign = [0, 0], [0.0, 0.0], [1.0, 1.0]
+    direction = [1.0, 1.0]  # direction driven in the previous period
     last_valid = None
     rx = sorted(((t, i, line) for i, (t, d, line) in enumerate(proto_rows)
                  if d == 'rx'), key=lambda x: (x[0], x[1]))
@@ -216,7 +237,7 @@ def simulate(cycles, proto_rows, params):
         for i in range(2):
             value = ramp_before[i]
             if params.signed_enc:
-                value *= sign[i] if not (params.fw_stop_dir and used_target[i] == 0) else 1.0
+                value *= direction[i]
             measured.append(round(value, 2))
         if used_target == [0, 0]:
             ramp = [max(r - step, 0.0) for r in ramp]
@@ -230,6 +251,8 @@ def simulate(cycles, proto_rows, params):
                 diff = goal - ramp[i]
                 ramp[i] += _clamp_step(diff, step)
         enc_emitted = not (used_target == [0, 0] and omega_zero)
+        direction = [1.0 if params.fw_stop_dir and used_target[i] == 0 else sign[i]
+                     for i in range(2)]
         sim.append(SimCycle(cycle, ramp_before, list(ramp), enc_emitted,
                             segment, measured))
         if not enc_emitted:
@@ -246,8 +269,8 @@ def map_enc(sim, proto_rows):
     by_time = [(c.cycle.t_mono, c) for c in sim]
     mapped, problems = [], []
     for t, direction, line in proto_rows:
-        if direction != 'tx' or not line.startswith('ENC '):
-            continue
+        if direction != 'tx' or not valid_enc(line):
+            continue  # a malformed line is reported by AC-M-1
         match = next((c for ct, c in by_time if abs(ct - t) <= TIME_EPS), None)
         if match is None:
             problems.append(f'ENC at t={t:.6f} has no matching control cycle')
@@ -278,26 +301,42 @@ def valid_enc(line):
 
 
 def sessions_and_reconnects(event_rows):
-    sessions, reconnects, open_start, pending_replaced = [], [], None, None
+    """Return (sessions, reconnect times, replaced disconnects without a connect).
+
+    A replacement is "disconnect replaced" directly followed by "connect". The
+    server reads the clock again for the disconnect, so it may be the later one.
+    """
+    sessions, reconnects, unpaired, open_start, replaced = [], [], [], None, None
     for t, name, detail in event_rows:
+        if replaced is not None:
+            if name == 'connect':
+                reconnects.append(t)
+                if open_start is not None:
+                    sessions.append((open_start, min(replaced, t)))
+                    open_start = None
+            else:
+                unpaired.append(replaced)
+                if open_start is not None:
+                    sessions.append((open_start, replaced))
+                    open_start = None
+            replaced = None
         if name == 'connect':
             if open_start is not None:
                 sessions.append((open_start, t))
-                reconnects.append((t, pending_replaced is not None
-                                   and abs(pending_replaced - t) <= TIME_EPS))
-            elif pending_replaced is not None and abs(pending_replaced - t) <= TIME_EPS:
-                reconnects.append((t, True))
-            pending_replaced = None
             open_start = t
         elif name == 'disconnect':
-            if open_start is not None:
+            if detail == 'replaced':
+                replaced = t
+            elif open_start is not None:
                 sessions.append((open_start, t))
                 open_start = None
-            if detail == 'replaced':
-                pending_replaced = t
-    if open_start is not None:
+    if replaced is not None:
+        unpaired.append(replaced)
+        if open_start is not None:
+            sessions.append((open_start, replaced))
+    elif open_start is not None:
         sessions.append((open_start, None))
-    return sessions, reconnects
+    return sessions, reconnects, unpaired
 
 
 def check_m1(cycles, proto_rows, event_rows, sim, params, tol):
@@ -334,7 +373,7 @@ def check_m1(cycles, proto_rows, event_rows, sim, params, tol):
         if not cycle.enc_emitted:
             reasons.append('ENC sent while the simulated wheel is stopped')
             break
-    sessions, _ = sessions_and_reconnects(event_rows)
+    sessions = sessions_and_reconnects(event_rows)[0]
     if not sessions and cycles:
         # A log may have been captured without server events; check every cycle.
         sessions = [(cycles[0].t_mono, None)]
@@ -380,7 +419,7 @@ def check_m2(sim, proto_rows, params, tol):
             left, right = parse_enc(line)
             for side, seen, want in (('left', left, sc.measured[0]),
                                      ('right', right, sc.measured[1])):
-                if abs(abs(seen) - abs(want)) > tol.ramp_rpm:
+                if abs(seen - want) > tol.ramp_rpm:
                     reasons.append(f't={t:.3f}: ENC {side} {seen} != ramp {want:.4f}')
                     break
             else:
@@ -594,17 +633,11 @@ def check_m6(cycles, proto_rows, event_rows, params, tol, p_true):
 
 
 def check_m7(cycles, proto_rows, event_rows, params, tol, p_true):
-    _sessions, reconnects = sessions_and_reconnects(event_rows)
-    reconnects = [t for t, ok in reconnects if ok]
-    replaced = [t for t, name, detail in event_rows
-                if name == 'disconnect' and detail == 'replaced']
-    if not replaced and not reconnects:
+    _sessions, reconnects, unpaired = sessions_and_reconnects(event_rows)
+    if not reconnects and not unpaired:
         return Check('AC-M-7', 'SKIP', 'no reconnect in log')
-    reasons = []
-    for t_rec in replaced:
-        if not any(abs(t - t_rec) <= TIME_EPS for t in reconnects):
-            reasons.append(f'disconnect replaced at {t_rec:.3f} without a connect')
-            continue
+    reasons = [f'disconnect replaced at {t:.3f} without a connect' for t in unpaired]
+    for t_rec in reconnects:
         before = [c for c in cycles if c.t_mono < t_rec - TIME_EPS]
         after = [c for c in cycles if c.t_mono >= t_rec - TIME_EPS]
         if before and after:
