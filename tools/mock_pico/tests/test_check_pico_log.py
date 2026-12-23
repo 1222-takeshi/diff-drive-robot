@@ -332,6 +332,25 @@ class ServerLogRegressions(Fixture):
         checks = self.changed('sign', 'proto.csv', change)
         self.assertEqual(checks['AC-M-2'].status, 'FAIL')
 
+    def test_flipped_enc_sign_fails_m11_when_quantized(self):
+        for signed in (False, True):
+            directory = os.path.join(self.tmp, f'quantized-{signed}')
+            extra = ['--signed-enc'] if signed else []
+            drive_hardware_free(directory, True, extra)
+            params = read_params(self.write_params(quantize=True, signed_enc=signed))
+            check = {c.name: c for c in evaluate(directory, params)}['AC-M-11']
+            self.assertEqual(check.status, 'PASS', check.line())
+
+            def flip(rows):
+                for r in rows:
+                    if r[2].startswith('ENC '):
+                        r[2] = 'ENC %.2f %.2f' % tuple(-float(v) for v in r[2].split()[1:])
+                return rows
+
+            self.rewrite_csv(directory, 'proto.csv', flip)
+            check = {c.name: c for c in evaluate(directory, params)}['AC-M-11']
+            self.assertEqual(check.status, 'FAIL', f'signed={signed}')
+
     def test_signed_enc_reversal_passes_m2(self):
         directory = os.path.join(self.tmp, 'signed')
         argv = ['--log-dir', directory, '--signed-enc']

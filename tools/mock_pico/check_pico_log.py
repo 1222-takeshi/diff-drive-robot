@@ -687,6 +687,8 @@ def check_m11(sim, proto_rows, params, tol):
         left, right = parse_enc(line)
         for idx, value in enumerate((left, right)):
             pulses = abs(value) / unit
+            if value * (sc.measured[idx] if params.signed_enc else 1.0) < 0:
+                reasons.append(f'ENC {value} has the wrong sign')
             if abs(pulses - round(pulses)) > tol.quantum_pulses:
                 reasons.append(f'ENC {value} is not a multiple of {unit:.4f} rpm')
             seg_totals = reported_totals.setdefault(sc.segment, [0.0, 0.0])
