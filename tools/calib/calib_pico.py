@@ -105,6 +105,14 @@ def tail_correction_rpm_sec(velocity, period, target_rpm_max, ramp_step):
     return math.copysign(r_last * period, velocity)
 
 
+def _signed_integral(total, command, period, target_rpm_max, ramp_step):
+    """Sign and tail-correct an ENC integral; no ENC rows stays zero."""
+    if total == 0:
+        return 0.0
+    return math.copysign(total, command) + tail_correction_rpm_sec(
+        command, period, target_rpm_max, ramp_step)
+
+
 def _trial_firmware(target_rpm_max=FIRMWARE_TARGET_RPM_MAX,
                     ramp_rpm_per_step=FIRMWARE_RAMP_RPM_PER_STEP,
                     control_period_s=FIRMWARE_CONTROL_PERIOD_S):
@@ -197,12 +205,10 @@ def run_mock_trial(kind, velocity=DEFAULT_VELOCITY, duration_s=DEFAULT_DURATION_
         if t > duration_s + MAX_POST_STOP_SEC:
             break
 
-    correction_left = tail_correction_rpm_sec(
-        left, control_period_s, target_rpm_max, ramp_rpm_per_step)
-    correction_right = tail_correction_rpm_sec(
-        right, control_period_s, target_rpm_max, ramp_rpm_per_step)
-    signed_left = math.copysign(enc_left, left) + correction_left
-    signed_right = math.copysign(enc_right, right) + correction_right
+    signed_left = _signed_integral(
+        enc_left, left, control_period_s, target_rpm_max, ramp_rpm_per_step)
+    signed_right = _signed_integral(
+        enc_right, right, control_period_s, target_rpm_max, ramp_rpm_per_step)
     return {
         "schema": 1,
         "kind": kind,
@@ -226,6 +232,11 @@ class SerialLink:
     def __init__(self, port, baud_rate):
         import serial
         self._serial = serial.Serial(port, baud_rate, timeout=0.02)
+
+    def discard_input(self):
+        """Drop lines buffered while idle, including a half-received one."""
+        self._serial.reset_input_buffer()
+        self._serial.readline()
 
     def write(self, data):
         self._serial.write(data)
@@ -262,6 +273,17 @@ def _prompt_distance(label):
         return value
 
 
+def _confirm_start(label):
+    """Block until the operator says the robot may move."""
+    try:
+        answer = input(f"{label}: the robot will MOVE. Stand clear, then press "
+                       "Enter (q to abort): ")
+    except EOFError:
+        answer = "q"
+    if answer.strip():
+        raise ValueError("aborted before " + label)
+
+
 def run_serial_trial(link, kind, velocity=DEFAULT_VELOCITY,
                      duration_s=DEFAULT_DURATION_S, params=None,
                      target_rpm_max=FIRMWARE_TARGET_RPM_MAX,
@@ -275,6 +297,7 @@ def run_serial_trial(link, kind, velocity=DEFAULT_VELOCITY,
         params if params is not None else {}))
     left, right = ((velocity, velocity) if kind == "straight"
                    else (velocity, -velocity))
+    link.discard_input()
     start = time.monotonic()
     next_send = start
     stop_time = None
@@ -324,12 +347,10 @@ def run_serial_trial(link, kind, velocity=DEFAULT_VELOCITY,
         if now - start > duration_s + MAX_POST_STOP_SEC:
             break
 
-    correction_left = tail_correction_rpm_sec(
-        left, control_period_s, target_rpm_max, ramp_rpm_per_step)
-    correction_right = tail_correction_rpm_sec(
-        right, control_period_s, target_rpm_max, ramp_rpm_per_step)
-    signed_left = math.copysign(enc_left, left) + correction_left
-    signed_right = math.copysign(enc_right, right) + correction_right
+    signed_left = _signed_integral(
+        enc_left, left, control_period_s, target_rpm_max, ramp_rpm_per_step)
+    signed_right = _signed_integral(
+        enc_right, right, control_period_s, target_rpm_max, ramp_rpm_per_step)
     measured_distance = None
     if kind == "straight":
         measured_distance = (_finite(distance_m, positive=True)
@@ -418,6 +439,7 @@ def run_serial_session(out_dir, port, baud_rate=115200, kind="both",
             for number in range(1, trials_per_kind + 1):
                 index += 1
                 label = f"{trial_kind} trial {number}"
+                _confirm_start(label)
                 trial = run_serial_trial(
                     link, trial_kind, velocity=velocity,
                     duration_s=duration_s, params=params, label=label)
@@ -428,7 +450,10 @@ def run_serial_session(out_dir, port, baud_rate=115200, kind="both",
                       f"yaw={trial['yaw_delta_rad']:.4f} "
                       f"distance={trial['measured_distance_m']}")
     finally:
-        link.close()
+        try:
+            link.write(b"VEL 0 0\n")  # also covers Ctrl-C mid-trial
+        finally:
+            link.close()
     return paths
 
 
@@ -510,8 +535,8 @@ def summarize_trials(trials, min_trials=DEFAULT_MIN_TRIALS,
     if (_finite(max_relative_stdev, positive=True) is None):
         raise ValueError("max_relative_stdev must be a positive finite number")
 
-    estimates = {"wheel_radius": [], "wheel_separation": [],
-                 "encoder_slits": []}
+    estimates = {"wheel_radius": [], "wheel_separation": []}
+    turns = []  # (ENC difference, yaw), resolved once the radius is known
     invalid_trials = []
     session_params = None
     firmware_target = None
@@ -556,7 +581,7 @@ def summarize_trials(trials, min_trials=DEFAULT_MIN_TRIALS,
                 invalid(name, "straight trial needs a positive measured_distance_m")
                 continue
             average = (left + right) / 2.0
-            if abs(average) <= 1e-12:
+            if min(abs(left), abs(right)) <= 1e-12 or abs(average) <= 1e-12:
                 invalid(name, "straight trial ENC integral is zero")
                 continue
             radius = (distance * 60.0 * params["encoder_slits"]
@@ -578,20 +603,20 @@ def summarize_trials(trials, min_trials=DEFAULT_MIN_TRIALS,
             if difference * yaw <= 0:
                 invalid(name, "turn trial ENC difference and yaw sign differ")
                 continue
-            r_ref = params["wheel_radius"]
-            b_ref = params["wheel_separation"]
-            p_ref = params["encoder_slits"]
-            f_ref = params["firmware_encoder_slits"]
-            separation = (r_ref * 2.0 * math.pi * (f_ref / p_ref)
-                          * (difference / 60.0) / yaw)
-            slits = (r_ref * 2.0 * math.pi * f_ref * (difference / 60.0)
-                     / (b_ref * yaw))
-            if not (math.isfinite(separation) and separation > 0
-                    and math.isfinite(slits) and slits > 0):
-                invalid(name, "could not estimate turn parameters")
+            if min(abs(left), abs(right)) <= 1e-12:
+                invalid(name, "turn trial ENC integral is zero on one wheel")
                 continue
-            estimates["wheel_separation"].append(separation)
-            estimates["encoder_slits"].append(slits)
+            turns.append((difference, yaw))
+
+    if turns:
+        radii = estimates["wheel_radius"]
+        radius = (sum(radii) / len(radii) if radii
+                  else session_params["wheel_radius"])
+        ratio = (session_params["firmware_encoder_slits"]
+                 / session_params["encoder_slits"])
+        estimates["wheel_separation"] = [
+            radius * 2.0 * math.pi * ratio * (difference / 60.0) / yaw
+            for difference, yaw in turns]
 
     statistics = {key: _statistics(values) for key, values in estimates.items()}
     verdict = {}
@@ -615,9 +640,9 @@ def summarize_trials(trials, min_trials=DEFAULT_MIN_TRIALS,
 
     radius_mean = statistics["wheel_radius"]["mean"]
     separation_mean = statistics["wheel_separation"]["mean"]
-    slits_mean = statistics["encoder_slits"]["mean"]
-    encoder_slits = (int(round(slits_mean))
-                     if slits_mean is not None and slits_mean > 0 else None)
+    # P comes from the DIAG count: a turn cannot separate it from the tread.
+    encoder_slits = (_maybe_int(session_params["encoder_slits"])
+                     if session_params is not None else None)
     firmware_slits = (int(round(session_params["firmware_encoder_slits"]))
                       if session_params is not None else None)
     max_speed = None
@@ -674,13 +699,13 @@ def format_result_yaml(report):
                 "firmware_encoder_slits", "max_linear_speed"):
         lines.append(f"    {key}: {_format_scalar(candidates.get(key))}")
     lines.append("statistics:")
-    for key in ("wheel_radius", "wheel_separation", "encoder_slits"):
+    for key in ("wheel_radius", "wheel_separation"):
         stats = report["statistics"][key]
         lines.append(f"  {key}:")
         for field in STAT_KEYS:
             lines.append(f"    {field}: {_format_scalar(stats[field])}")
     lines.append("verdict:")
-    for key in ("wheel_radius", "wheel_separation", "encoder_slits"):
+    for key in ("wheel_radius", "wheel_separation"):
         lines.append(f"  {key}: {report['verdict'][key]}")
     lines.append(f"  overall: {report['verdict']['overall']}")
     lines.append("criteria:")

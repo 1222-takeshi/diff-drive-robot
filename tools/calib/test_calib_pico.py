@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if ROOT not in sys.path:
@@ -165,6 +166,72 @@ class SummarizeTest(unittest.TestCase):
             self.assertAlmostEqual(
                 parsed["base_driver"]["ros__parameters"]["wheel_radius"], 0.04)
             self.assertEqual(parsed["statistics"]["wheel_radius"]["n"], 3)
+
+
+class ReviewRegressionTest(unittest.TestCase):
+    def test_encoder_slits_is_the_reference_not_a_turn_estimate(self):
+        params = dict(PARAMS, wheel_separation=0.16)
+        turn = turn_trial(params=params)
+        turn["enc_left_rpm_sec"] *= 0.14 / 0.16  # true separation is 0.14
+        turn["enc_right_rpm_sec"] *= 0.14 / 0.16
+        report = calib_pico.summarize_trials(
+            [straight_trial(params=params), turn], min_trials=1)
+
+        self.assertEqual(report["candidates"]["encoder_slits"], 30)
+        self.assertAlmostEqual(report["candidates"]["wheel_separation"], 0.14)
+
+    def test_separation_uses_the_estimated_radius(self):
+        turn = turn_trial()
+        report = calib_pico.summarize_trials(
+            [straight_trial(r_true=0.038), turn], min_trials=1)
+
+        self.assertAlmostEqual(
+            report["candidates"]["wheel_separation"], 0.14 * 0.038 / 0.04)
+
+    def test_one_silent_encoder_is_invalid(self):
+        bad = straight_trial()
+        bad["enc_right_rpm_sec"] = 0.0
+        report = calib_pico.summarize_trials([bad], min_trials=1)
+
+        self.assertEqual(len(report["invalid_trials"]), 1)
+        self.assertIsNone(report["candidates"]["wheel_radius"])
+
+    def test_no_tail_correction_without_enc_rows(self):
+        link = FakeLink()
+        trial = calib_pico.run_serial_trial(
+            link, "turn", duration_s=0.05)
+
+        self.assertEqual(trial["enc_left_rpm_sec"], 0.0)
+        self.assertEqual(trial["enc_right_rpm_sec"], 0.0)
+        self.assertEqual(link.events[0], "discard")
+
+    def test_serial_session_waits_for_confirmation_and_stops_on_abort(self):
+        link = FakeLink()
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(calib_pico, "SerialLink", return_value=link), \
+                    mock.patch("builtins.input", return_value="q"):
+                with self.assertRaises(ValueError):
+                    calib_pico.run_serial_session(directory, "fake")
+        self.assertEqual(link.events, [b"VEL 0 0\n", "close"])
+
+
+class FakeLink:
+    """Serial link that never answers."""
+
+    def __init__(self):
+        self.events = []
+
+    def discard_input(self):
+        self.events.append("discard")
+
+    def write(self, data):
+        self.events.append(data)
+
+    def read_available(self):
+        return b""
+
+    def close(self):
+        self.events.append("close")
 
 
 class MockEndToEndTest(unittest.TestCase):

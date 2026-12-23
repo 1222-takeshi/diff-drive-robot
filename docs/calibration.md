@@ -36,6 +36,8 @@ Takeshi が一人で実施できるようにまとめたものである。
 3. 較正セッション用の新しいディレクトリを用意する（例: `/tmp/calib-20261223`）。
    既に `trial_*.json` があるディレクトリは `run` がエラーにする
    （前のセッションを上書きしないため）。セッションごとに新しいディレクトリを使う。
+4. USB ケーブルは車輪に絡まないように上方へ逃がし、直進約 0.4 m と
+   その場旋回約 1 回転（`--duration 8` の場合の目安）に足りる長さと余裕を持たせる。
 
 ## 手順 0: mock でのドライラン（AC-C-0）
 
@@ -78,6 +80,16 @@ mock の結果は手順の確認用であり、実機の較正値ではない。
 
 ## 手順 2: 実機で trial を実行する
 
+先に、車輪を浮かせた状態で回転方向と停止を確認する。初回の通電は
+`safety.md` に従い片方のモーターだけを接続して行う。確認できたら両方を接続し、
+モーター電源を入れて次を実行する（距離の入力は空欄、ディレクトリは使い捨て）。
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m tools.calib.calib_pico run \
+    --port /dev/ttyACM0 --out-dir /tmp/calib-lifted --kind straight --trials 1
+```
+
+続いてロボットを床に置き、本番の trial を実行する。
 新しいディレクトリを指定し、直進（straight）と旋回（turn）を各 3 回以上実施する。
 
 ```sh
@@ -85,19 +97,26 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m tools.calib.calib_pico run \
     --port /dev/ttyACM0 \
     --out-dir /tmp/calib-real \
     --trials 3 \
+    --duration 8 \
     --wheel-radius 0.0335915 \
     --wheel-separation 0.12873 \
     --encoder-slits 20 \
     --firmware-encoder-slits 24
 ```
 
-- 各 trial は `VEL 60 60`（直進）または `VEL 60 -60`（旋回）を 2 秒間 5 Hz で送り、
+- 各 trial の前に確認のプロンプトが出る。手と周囲の物を離してから Enter を押す
+  （`q` で中止）。押すとすぐに動き出す。
+- 各 trial は `VEL 60 60`（直進）または `VEL 60 -60`（旋回）を指定秒数 5 Hz で送り、
   `VEL 0 0` で停止する。ランプ降下の終了を待ってから次の trial に進む。
 - 直進 trial では、停止後に**実際に進んだ直線距離 [m]** を測って入力する
   （プロンプトは trial ごとに表示される。空欄にすると距離なしの trial になる）。
   車輪のスリップや直進ずれで距離が測れない場合は、無理に値を入れず再試験する。
 - 旋回 trial は IMU の yaw 変化を使うため、距離入力は求められない。
 - 途中で異常（発熱・異音・暴走）を感じたら、すぐにモーター電源を物理的に切る。
+- ENC のパルスは整数なので、走行が短いと推定がずれる。既定の 2 秒では
+  片輪約 9 パルス（1 パルス = 約 11%）しかないため、実機では 8 秒以上を使う
+  （8 秒で約 38 パルス、1 パルス = 約 3%）。同じ方向の偏りは
+  `relative_stdev` では検出できない。mock は端数パルスを返すのでこの誤差は出ない。
 - 速度・時間を変える場合は `--velocity`（1〜255）と `--duration`（秒）で指定する。
 
 ## 手順 3: 結果をまとめる
@@ -116,8 +135,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m tools.calib.calib_pico summarize \
 
 1. `base_driver.ros__parameters`: 候補値
    - `wheel_radius`: 直進 trial の平均から推定
-   - `wheel_separation`: 旋回 trial の平均から推定
-   - `encoder_slits`: 旋回 trial から推定した値（整数に丸める）
+   - `wheel_separation`: 旋回 trial の平均から推定（半径は直進 trial の推定値、
+     直進がなければ参照値を使う）
+   - `encoder_slits`: DIAG で求めて `run` に渡した参照値（推定しない。旋回だけでは
+     車輪間距離と分離できないため）
    - `firmware_encoder_slits`: 参照値（ファームウェアの F）
    - `max_linear_speed`: `target_rpm_max × 2π × wheel_radius / 60 × F / P`
 2. `statistics`: 各推定値の `n`（有効 trial 数）、`mean`、`stdev`、
@@ -140,8 +161,9 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m tools.calib.calib_pico summarize \
 
 ### FAIL / INCOMPLETE のとき
 
-- `INCOMPLETE`: trial 数を増やす、または `invalid_trials` の理由を確認して修正する
-  （例: 直進の距離入力漏れ、旋回の向きと yaw 符号の不一致）。
+- `INCOMPLETE`: `invalid_trials` の理由（距離の入力漏れ、ENC が片輪 0、旋回の
+  向きと yaw 符号の不一致など）を直し、**新しいディレクトリ**で `run` を
+  最初からやり直す（`run` は既存の trial に追記しない）。
 - `FAIL`: `statistics` のばらつきを確認し、スリップ・車線ずれ・測定ミスが
   ないか見直して再試験する。実機の再現性が悪い場合は、無理に値を採用せず
   原因（床の状態、タイヤの滑り、エンコーダの取り付けなど）を記録する。
