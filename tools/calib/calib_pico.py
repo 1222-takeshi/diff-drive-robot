@@ -47,6 +47,7 @@ DEFAULT_MAX_RELATIVE_STDEV = 0.05
 SEND_PERIOD_S = 0.2       # 5 Hz, below the 300 ms firmware command timeout
 SETTLE_SEC = 1.0          # wait this long without ENC after the stop command
 MAX_POST_STOP_SEC = 5.0
+DRAIN_SEC = 0.5
 PARAM_KEYS = ("wheel_radius", "wheel_separation", "encoder_slits",
               "firmware_encoder_slits")
 STAT_KEYS = ("n", "mean", "stdev", "min", "max", "relative_stdev")
@@ -236,6 +237,9 @@ class SerialLink:
     def discard_input(self):
         """Drop lines buffered while idle, including a half-received one."""
         self._serial.reset_input_buffer()
+        end = time.monotonic() + DRAIN_SEC  # lines still queued in the Pico
+        while time.monotonic() < end:
+            self._serial.read(256)
         self._serial.readline()
 
     def write(self, data):
@@ -275,6 +279,9 @@ def _prompt_distance(label):
 
 def _confirm_start(label):
     """Block until the operator says the robot may move."""
+    if sys.stdin.isatty():  # an earlier stray Enter must not start the motors
+        import termios
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
     try:
         answer = input(f"{label}: the robot will MOVE. Stand clear, then press "
                        "Enter (q to abort): ")

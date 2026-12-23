@@ -215,6 +215,29 @@ class ReviewRegressionTest(unittest.TestCase):
         self.assertEqual(link.events, [b"VEL 0 0\n", "close"])
 
 
+class OperatorInputTest(unittest.TestCase):
+    def test_keys_typed_before_the_confirmation_are_discarded(self):
+        events = []
+        with mock.patch.object(calib_pico.sys, "stdin") as stdin, \
+                mock.patch("termios.tcflush",
+                           side_effect=lambda *a: events.append("flush")), \
+                mock.patch("builtins.input",
+                           side_effect=lambda *a: events.append("input") or ""):
+            stdin.isatty.return_value = True
+            calib_pico._confirm_start("trial")
+        self.assertEqual(events, ["flush", "input"])
+
+    def test_discard_input_drains_late_lines(self):
+        link = calib_pico.SerialLink.__new__(calib_pico.SerialLink)
+        link._serial = mock.Mock()
+        link._serial.read.return_value = b"IMU 1.0\n"
+        with mock.patch.object(calib_pico.time, "monotonic",
+                               side_effect=[0.0, 0.1, 0.3, 0.6]):
+            link.discard_input()
+        self.assertEqual(link._serial.read.call_count, 2)
+        link._serial.readline.assert_called_once_with()
+
+
 class FakeLink:
     """Serial link that never answers."""
 
