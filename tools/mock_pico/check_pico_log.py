@@ -123,6 +123,20 @@ def read_params(path):
                     raise ValueError(f'{path}: {key} must be an integer')
             else:
                 values[key] = _finite(text, f'{path}: {key}')
+    for key in ('wheel_separation', 'true_encoder_slits',
+                'true_encoder_gear_ratio', 'encoder_edges_per_slit',
+                'firmware_encoder_slits', 'ctrl_period', 'watchdog_sec'):
+        if values[key] <= 0:
+            raise ValueError(f'{path}: {key} must be positive')
+    for key in ('wheel_radius', 'target_rpm_max_fw', 'ramp_rpm_per_step'):
+        if values[key] < 0:
+            raise ValueError(f'{path}: {key} must be nonnegative')
+    if not 0 <= values['port'] <= 65535:
+        raise ValueError(f'{path}: port must be between 0 and 65535')
+    p_true = (values['true_encoder_slits'] * values['true_encoder_gear_ratio']
+              * values['encoder_edges_per_slit'])
+    if not math.isfinite(p_true) or p_true == 0:
+        raise ValueError(f'{path}: encoder pulses per revolution must be finite and positive')
     return argparse.Namespace(**values)
 
 

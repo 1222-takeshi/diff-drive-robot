@@ -269,6 +269,12 @@ class FailuresAndInputErrors(Fixture):
         code, _, err = self.run_cli([self.make_run(False), '--params', params])
         self.assertEqual(code, 2)
         self.assertIn('unknown parameter', err)
+        for key, value in (('ctrl_period', 0), ('watchdog_sec', -1),
+                           ('port', 70000), ('quantize', 1)):
+            params = self.write_params(**{key: value})
+            code, _, err = self.run_cli([self.make_run(False), '--params', params])
+            self.assertEqual(code, 2, key)
+            self.assertNotIn('Traceback', err)
         directory = self.make_run(False)
         with open(os.path.join(directory, 'truth.csv'), 'w') as f:
             f.write('bad,header\n')
