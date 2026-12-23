@@ -19,8 +19,12 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-from tools.mock_pico.mock_pico import HEADERS, build_parser
-from tools.mock_pico.protocol import parse_vel
+if __package__ in (None, ''):  # allow `python3 tools/mock_pico/check_pico_log.py`
+    sys.path.insert(0, os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__)))))
+
+from tools.mock_pico.mock_pico import HEADERS, build_parser  # noqa: E402
+from tools.mock_pico.protocol import parse_vel  # noqa: E402
 
 TIME_EPS = 1e-6
 AC_NAMES = ('AC-M-1', 'AC-M-2', 'AC-M-3', 'AC-M-4', 'AC-M-5', 'AC-M-6',
@@ -107,9 +111,9 @@ def read_params(path):
                 raise ValueError(f'{path}: unknown parameter {key!r}')
             default = values[key]
             if isinstance(default, bool):
-                if text not in ('true', 'false'):
+                if text.lower() not in ('true', 'false'):
                     raise ValueError(f'{path}: {key} must be true or false')
-                values[key] = text == 'true'
+                values[key] = text.lower() == 'true'
             elif isinstance(default, str):
                 values[key] = text
             elif key == 'port':
@@ -169,9 +173,10 @@ def simulate(cycles, proto_rows, params):
     sim, segment = [], 0
 
     def expire(now):
-        nonlocal target, ramp, last_valid
+        nonlocal target, ramp, last_valid, segment
         if last_valid is not None and now - last_valid > wd + 1e-9:
             target, ramp, last_valid = [0, 0], [0.0, 0.0], None
+            segment += 1  # the watchdog also resets the quantize pulse carry
 
     def apply_rx(now, line):
         nonlocal target, last_valid
@@ -316,8 +321,9 @@ def check_m1(cycles, proto_rows, event_rows, sim, params, tol):
             reasons.append('ENC sent while the simulated wheel is stopped')
             break
     sessions, _ = sessions_and_reconnects(event_rows)
-    if not sessions:
-        reasons.append('no connect event')
+    if not sessions and cycles:
+        # A log may have been captured without server events; check every cycle.
+        sessions = [(cycles[0].t_mono, None)]
     for start, end in sessions:
         expected = [c for c in cycles if c.t_mono >= start - TIME_EPS
                     and (end is None or c.t_mono < end - TIME_EPS)]
@@ -330,6 +336,14 @@ def check_m1(cycles, proto_rows, event_rows, sim, params, tol):
             if abs((b - a) - params.ctrl_period) > tol.cadence_sec:
                 reasons.append(f'IMU interval {b - a:.3f} s != ctrl_period')
                 break
+        expected_enc = [sc for sc in sim if sc.enc_emitted
+                        and start - TIME_EPS <= sc.cycle.t_mono
+                        and (end is None or sc.cycle.t_mono < end - TIME_EPS)]
+        seen_enc = [t for t, _, _ in mapped if t >= start - TIME_EPS
+                    and (end is None or t < end - TIME_EPS)]
+        if len(seen_enc) != len(expected_enc):
+            reasons.append(f'session {start:.3f}: {len(seen_enc)} ENC lines, '
+                           f'expected {len(expected_enc)} moving cycles')
     if reasons:
         return Check('AC-M-1', 'FAIL', reasons=reasons)
     return Check('AC-M-1', 'PASS',
@@ -363,31 +377,31 @@ def check_m2(sim, proto_rows, params, tol):
     return Check('AC-M-2', 'PASS', f'{len(sim)} ramp rows checked')
 
 
-def check_m3(proto_rows, params, tol):
-    step = params.ramp_rpm_per_step
-    max_rpm = params.target_rpm_max_fw
-    moving, stop_vel, stop_count, segments = None, None, 0, []
-    for _t, direction, line in proto_rows:
+def check_m3(sim, proto_rows, tol):
+    moving, stop_vel, stop_time, stop_count, segments = None, None, None, 0, []
+    for t, direction, line in proto_rows:
         cmd = parse_vel(line) if direction == 'rx' else None
         if cmd is not None:
             if cmd == (0, 0):
                 if moving is not None and stop_vel is None:
-                    stop_vel, stop_count = moving, 0
+                    stop_vel, stop_time, stop_count = moving, t, 0
             else:
                 if stop_vel is not None:
-                    segments.append((stop_vel, stop_count))
-                stop_vel = None
+                    segments.append((stop_vel, stop_time, t, stop_count))
+                stop_vel, stop_time = None, None
                 moving = cmd
         elif direction == 'tx' and line.startswith('ENC ') and stop_vel is not None:
             stop_count += 1
     if stop_vel is not None:
-        segments.append((stop_vel, stop_count))
+        segments.append((stop_vel, stop_time, None, stop_count))
     if not segments:
         return Check('AC-M-3', 'SKIP', 'no stop command after a non-zero VEL')
     reasons = []
-    for cmd, count in segments:
-        r_ss = [abs(v) * max_rpm / 255.0 for v in cmd]
-        expected = max(math.ceil(r / step - 1e-9) - 1 for r in r_ss)
+    for cmd, start, end, count in segments:
+        expected = sum(
+            1 for sc in sim if sc.enc_emitted
+            and sc.cycle.t_mono >= start - TIME_EPS
+            and (end is None or sc.cycle.t_mono < end - TIME_EPS))
         if abs(count - expected) > tol.after_stop_count:
             reasons.append(f'VEL {cmd[0]} {cmd[1]}: {count} ENC rows after stop, '
                            f'expected {expected} (+-{tol.after_stop_count})')
@@ -427,7 +441,7 @@ def check_m4(cycles, proto_rows, event_rows, params, tol):
         if delta > params.watchdog_sec + tol.watchdog_sec:
             reasons.append(f'watchdog after {delta:.3f} s > '
                            f'{params.watchdog_sec} + {tol.watchdog_sec} s')
-        next_vel = min((nt for nt, cmd in nonzero if nt > t + TIME_EPS),
+        next_vel = min((nt for nt, cmd in nonzero if nt > t - TIME_EPS),
                        default=float('inf'))
         for c in cycles:
             if t - TIME_EPS <= c.t_mono < next_vel - TIME_EPS:
@@ -492,7 +506,7 @@ def _command_events(proto_rows):
     return out
 
 
-def check_m6(cycles, proto_rows, params, tol, p_true):
+def check_m6(cycles, proto_rows, event_rows, params, tol, p_true):
     commands = _command_events(proto_rows)
     if not commands or not cycles:
         return Check('AC-M-6', 'SKIP', 'no straight run in log')
@@ -526,10 +540,15 @@ def check_m6(cycles, proto_rows, params, tol, p_true):
         end_idx = next((i for i, c in enumerate(cycles)
                         if i > kB and c.t_mono >= end_time - TIME_EPS),
                        len(cycles) - 1)
+    watchdog_times = [t for t, name, _ in event_rows if name == 'watchdog']
     for i in range(kB + 1, end_idx + 1):
         if cycles[i].ramp_l < cycles[i - 1].ramp_l - tol.ramp_rpm \
                 or cycles[i].ramp_r < cycles[i - 1].ramp_r - tol.ramp_rpm:
-            end_idx = i
+            mid_watchdog = any(
+                cycles[i - 1].t_mono + TIME_EPS < w < cycles[i].t_mono - TIME_EPS
+                for w in watchdog_times)
+            if end_time is None or i < end_idx or mid_watchdog:
+                end_idx = i - 1  # the previous period was cut short by the watchdog
             break
     if end_idx <= kB:
         return Check('AC-M-6', 'FAIL', reasons=['straight run too short'])
@@ -653,10 +672,10 @@ def evaluate(directory, params=None, tolerances=None):
     checks = [
         check_m1(cycles, proto_rows, event_rows, sim, params, tol),
         check_m2(sim, proto_rows, params, tol),
-        check_m3(proto_rows, params, tol),
+        check_m3(sim, proto_rows, tol),
         check_m4(cycles, proto_rows, event_rows, params, tol),
         check_m5(cycles, proto_rows, event_rows, sim, tol),
-        check_m6(cycles, proto_rows, params, tol, p_true),
+        check_m6(cycles, proto_rows, event_rows, params, tol, p_true),
         check_m7(cycles, proto_rows, event_rows, params, tol, p_true),
         check_m11(sim, proto_rows, params, tol),
     ]
@@ -699,7 +718,7 @@ def main(argv=None):
         tol = _tolerances_from_args(args)
         params = read_params(args.params)
         checks = evaluate(args.log_dir, params, tol)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, csv.Error) as exc:
         print(f'check_pico_log: error: {exc}', file=sys.stderr)
         return 2
     for check in checks:

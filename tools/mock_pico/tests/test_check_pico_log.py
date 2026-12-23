@@ -166,6 +166,97 @@ class FailuresAndInputErrors(Fixture):
         checks = {c.name: c for c in evaluate(directory)}
         self.assertEqual(checks['AC-M-4'].status, 'FAIL')
 
+    def test_watchdog_event_window_is_tunable(self):
+        source = self.make_run(quantize=False)
+        directory = self.copy_logs(source, os.path.join(self.tmp, 'latewatch'))
+        self.rewrite_csv(directory, 'events.csv', lambda rows: [
+            [f'{float(r[0]) + 0.145:.6f}', r[1], r[2]] if r[1] == 'watchdog'
+            else r for r in rows])
+        checks = {c.name: c for c in evaluate(directory)}
+        self.assertEqual(checks['AC-M-4'].status, 'FAIL')
+        relaxed = evaluate(directory, tolerances=Tolerances(watchdog_sec=0.2))
+        self.assertEqual({c.name: c.status for c in relaxed}['AC-M-4'], 'PASS')
+
+    def test_stopped_protocol_failures_are_reported_per_criterion(self):
+        source = self.make_run(quantize=False)
+
+        def check_with(name, file_name, change):
+            directory = self.copy_logs(
+                source, os.path.join(self.tmp, f'{name}-{file_name}'))
+            self.rewrite_csv(directory, file_name, change)
+            return {c.name: c for c in evaluate(directory)}
+
+        def drop_first_enc(rows):
+            index = next(i for i, r in enumerate(rows)
+                         if r[1] == 'tx' and r[2].startswith('ENC '))
+            del rows[index]
+            return rows
+
+        checks = check_with('noenc', 'proto.csv', drop_first_enc)
+        self.assertEqual(checks['AC-M-1'].status, 'FAIL')
+
+        def bad_imu(rows):
+            for r in rows:
+                if r[1] == 'tx' and r[2].startswith('IMU '):
+                    r[2] = 'IMU 360.00 0.00 0.00 0.00 0.00 0.00'
+                    break
+            return rows
+
+        checks = check_with('badimu', 'proto.csv', bad_imu)
+        self.assertEqual(checks['AC-M-1'].status, 'FAIL')
+
+        def bad_ramp(rows):
+            for r in rows:
+                if float(r[1]) >= 0.2:
+                    r[7] = f'{float(r[7]) + 5.0:.4f}'
+                    break
+            return rows
+
+        checks = check_with('ramp', 'truth.csv', bad_ramp)
+        self.assertEqual(checks['AC-M-2'].status, 'FAIL')
+
+        def extra_enc_after_stop(rows):
+            index = next(i for i, r in enumerate(rows)
+                         if r[1] == 'rx' and r[2] == 'VEL 0 0')
+            enc = next(r for r in rows[index:] if r[1] == 'tx' and r[2].startswith('ENC '))
+            rows.insert(index + 1, list(enc))
+            return rows
+
+        checks = check_with('stopenc', 'proto.csv', extra_enc_after_stop)
+        self.assertEqual(checks['AC-M-3'].status, 'FAIL')
+
+        def drop_invalid_event(rows):
+            return [r for r in rows if r[1] != 'invalid_line']
+
+        checks = check_with('noevent', 'events.csv', drop_invalid_event)
+        self.assertEqual(checks['AC-M-5'].status, 'FAIL')
+
+        def reset_pose(rows):
+            for r in rows:
+                if float(r[0]) >= 7.55:
+                    r[2] = '0.000000000'
+                    r[3] = '0.000000000'
+                    r[4] = '0.000000000'
+            return rows
+
+        checks = check_with('reset', 'truth.csv', reset_pose)
+        self.assertEqual(checks['AC-M-7'].status, 'FAIL')
+
+    def test_quantized_enc_quantum_must_be_a_multiple(self):
+        directory = self.make_run(quantize=True)
+        params = read_params(self.write_params(quantize=True))
+
+        def bad_quantum(rows):
+            for r in rows:
+                if r[1] == 'tx' and r[2].startswith('ENC '):
+                    r[2] = 'ENC 12.34 0.00'
+                    break
+            return rows
+
+        self.rewrite_csv(directory, 'proto.csv', bad_quantum)
+        checks = {c.name: c for c in evaluate(directory, params)}
+        self.assertEqual(checks['AC-M-11'].status, 'FAIL')
+
     def test_missing_file_exits_2_without_traceback(self):
         code, out, err = self.run_cli([os.path.join(self.tmp, 'missing')])
         self.assertEqual(code, 2)
