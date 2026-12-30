@@ -17,7 +17,11 @@ sim 側は全行をオドメトリ評価の系で扱う。走行は `drive_scena
 | S03 | `(0, 0, 0)` | 180 deg 旋回 → 180 deg 旋回。CW / CCW と、同方向に 2 回か逆方向に戻すかを区別して記録 | `(0, 0, 0)` | Encoder + IMU | オドメトリ評価。 `return` は `[(turn, dπ), (turn, -dπ)]`、`same` は `[(turn, dπ), (turn, dπ)]` | 定量基準は固定せず、P2 評価用データを蓄積 | `eval_odom` で閾値なしの集計 | 対応（下記の部分対応）。`--direction` と `--turn-mode` で旋回の条件を指定し、両方を JSON に記録できる |
 | S04 | `(0, 0, 0)` | 1.0 m 前進 → 180 deg 旋回 → 1.0 m 前進 → 180 deg 旋回 | `(0, 0, 0)` | Encoder + IMU | オドメトリ評価、`[(drive, 1.0), (turn, dπ), (drive, 1.0), (turn, dπ)]` | 最終位置誤差 ≤ 0.15 m、最終 yaw 誤差 ≤ 10 deg。P2 到達判定の代表シナリオ | `eval_odom` で閾値なしの集計。実機の閾値は実機側のみで用いる | 対応（下記の部分対応）。前進と旋回を組み合わせた往復を実行できる |
 
-S03/S04 の部分対応は、エンコーダオドメトリ評価としての対応を指す。現行 sim の `/odom` は `EncoderOdometry` が生成する。IMU 融合は MN5 の範囲で、現時点では sim・実機とも未実装である。MN5 の進捗に合わせて本表を更新する。
+S03/S04 の部分対応は、エンコーダオドメトリ評価としての対応を指す。現行 sim の `/odom` は `EncoderOdometry` が生成する。
+
+現行の既定 sim 構成では、`EncoderOdometry` が車輪エンコーダから並進距離増分を求め、有効期間内の IMU yaw から向きを更新する。IMU データが無い場合や古い場合はエンコーダの旋回増分を使う。この設定（`yaw_source: imu`）は 2026-11-10 の #100 で sim 用 `params_sim.yaml` に追加された。有効期間内の IMU yaw には、受信した yaw をジャイロ z 成分で短時間外挿した値を含む。専用の sim 起動ファイルは、その後 2026-11-14 の #109 で追加された。
+
+この IMU yaw の採用はセンサごとの情報の使い分けであり、EKF / UKF による融合ではない。実機側の IMU の扱いは MN5 の計画上の位置づけである。MN5 の進捗に合わせて本表を更新する。
 
 ### 共通条件
 
@@ -32,6 +36,34 @@ S03/S04 の部分対応は、エンコーダオドメトリ評価としての対
 ### 判定の物差しの出所
 
 実機側は [Driving Validation Scenarios](driving-scenarios.md) の Acceptance criteria を参照する。AC-B-2〜4 は requirements v1.3.24 の §1・§3.6 で定める mock 専用の判定基準で、`eval_mock_odom` で判定する（Issue #358）。Unity の S01〜S04 の sim 試行に使う閾値の出所ではない。S01〜S04 の sim 試行では閾値を渡さず、集計のみを行う。出力は `OVERALL: NOT JUDGED`、結果 JSON の `overall_pass` は `null` となる。
+
+### 2センサ系統の対応一覧
+
+既存の情報を一覧化する。詳細は上の [S01〜S04 の対応表](#s01s04-の対応表)、[Driving Validation Scenarios](driving-scenarios.md)、[ロードマップ](roadmap.md) の段階表を参照する。
+
+| 系統 | センサ | sim 側の構成・根拠 | sim 側の評価 |
+|---|---|---|---|
+| 1（直近） | Encoder + IMU | 既定構成の `EncoderOdometry`。並進は車輪エンコーダ、向きは有効期間内の IMU yaw | S01〜S04 のオドメトリ評価 |
+| 2（目標） | 単眼カメラ + RTAB-Map | sim 用の `rtabmap_sim.launch.py` と `rtabmap_params_sim.yaml`（実機用の設定ではない） | 地図化は `eval_mapping`、到達は `verify_arrival` |
+
+- 系統1は、IMU データが無い場合や古い場合、エンコーダの旋回増分にフォールバックする。
+- 系統2は、Sim Cam の既定起動でも base_driver の `/odom` を共有し、RTAB-Map がループ閉じ込みと `map→odom` 補正を担う。
+- 超音波3本（`/sonar/front`・`/sonar/front_left`・`/sonar/front_right`）は、Sim Cam の到達・接触判定側の入力である。
+
+#### 段階との対応
+
+- 必要センサーは段階で異なる。実機の S01 は P0 ではセンサなし、P1 以降は Encoder で、S02 は Encoder である。
+- S01〜S04 は P0〜P2 に対応する（段階表の代表割当）。MN1〜MN5 も P0〜P2 に対応する。
+- P3 の専用マイルストーンは P2 完了時に分割予定である。P3 は MN7 の sim 資産のコアを利用する計画である。
+
+#### 記録と判定の限界
+
+- S01〜S04 の3成果物（`scenario_record.json`・`odom_result.json`・`batch_results.json`）には `yaw_source` の専用フィールドがなく、試行記録から採用した yaw 源は確認できない。
+- これは3成果物単独の限界である。セッション／スイープには供給 YAML の保存や manifest への記録の経路があり、base_driver は解決した値を起動ログに出す。
+- 実機 S04 の Metrics にある accumulated odometry error に関して、sim 側の現行 `eval_odom` には軌跡誤差の集計（推定位置誤差の平均・最大・RMS）がある。ただし、実機側の項目との対応づけには定義が必要である。
+- 最終誤差の反復統計（平均・最大・標準偏差）は、[Repetition and reporting](driving-scenarios.md#repetition-and-reporting) に由来する。
+- 実機側の期待最終姿勢・閾値は公開文書で確認できるが、実機側の算出式と sim との等価性は明示されていないため、最終誤差の同等性は未決とする。
+- S01〜S04 の sim 試行では合否を判定しない。実機側の Acceptance criteria は実機側のみで用いる。
 
 ## S10〜S14 の置き場
 
